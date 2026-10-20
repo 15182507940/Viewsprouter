@@ -1,0 +1,110 @@
+"""make_report：拼装单文件 HTML 检测报告（内联 CSS+SVG，离线可看）。覆盖「出成品」类。"""
+import os
+import datetime
+from .base import Tool
+from .make_chart import radar_svg, health_values, DIMS
+
+
+class MakeReport(Tool):
+    name = "make_report"
+    description = "把指标/心理画像/破壁方案拼装为单文件 HTML 检测报告，落盘到 workspace"
+    parameters = {
+        "metrics": {"type": "object", "description": "六维指标"},
+        "psych": {"type": "string", "description": "心理画像文本"},
+        "resources": {"type": "array", "description": "破壁资源列表"},
+        "plan": {"type": "array", "description": "本周动作清单"},
+        "identity": {"type": "string", "description": "用户身份"},
+    }
+    needs_confirm = True
+
+    def __init__(self, workspace=None):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.workspace = workspace or os.path.join(here, "workspace")
+
+    def run(self, metrics=None, psych="", resources=None, plan=None, identity="", task_id="", **_):
+        metrics = metrics or {}
+        resources = resources or []
+        plan = plan or []
+        html = self._build_html(metrics, psych, resources, plan, identity)
+        os.makedirs(self.workspace, exist_ok=True)
+        rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = os.path.join(self.workspace, f"{rid}.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html)
+        return {
+            "ok": True,
+            "summary": f"报告已生成：{path}",
+            "data": {"report_path": path, "report_id": rid},
+            "artifacts": [path],
+        }
+
+    def _build_html(self, m, psych, resources, plan, identity):
+        vals = health_values(m)
+        avg = sum(vals) / len(vals) if vals else 0
+        is_good = avg > 0.6
+        grade = "信息均衡" if is_good else "信息亚健康"
+        score = round(avg * 100)
+        cat_dist = m.get("category_dist", {})
+        dist_str = " · ".join(f"{k} {v*100:.0f}%" for k, v in cat_dist.items())
+
+        rows = ""
+        for i, label in enumerate(DIMS):
+            v = vals[i]
+            good = v > 0.5
+            rows += (
+                f'<tr><td>{label}</td>'
+                f'<td class="bar-cell"><div class="bar{" warn" if not good else ""}">'
+                f'<i style="width:{round(v*100)}%"></i></div></td>'
+                f'<td class="num">{round(v*100)}%</td></tr>'
+            )
+
+        plan_items = "".join(f"<li>{p}</li>" for p in plan)
+        res_items = "".join(
+            f"<li><b>{r.get('who','')}</b>：{r.get('what','')} "
+            f'<span style="color:#6b7280">({r.get("why","")})</span></li>'
+            for r in resources
+        )
+
+        style = """
+        body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}
+        .sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
+        h3{margin:0 0 6px;font-size:22px} .meta{font-size:12.5px;color:#6b7280;margin-bottom:20px}
+        h4{font-size:15px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}
+        table{width:100%;border-collapse:collapse;font-size:14px}
+        td{padding:6px 6px;border-bottom:1px solid #e5e7eb}
+        .bar-cell{width:38%} .bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}
+        .bar>i{display:block;height:100%;border-radius:99px;background:#059669}
+        .bar.warn>i{background:#d97706}
+        .num{width:60px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+        .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
+        .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
+        ul.plan{list-style:none;padding:0;margin:0}
+        ul.plan li{padding:8px 0 8px 20px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.6;position:relative}
+        ul.plan li:before{content:"";position:absolute;left:2px;top:14px;width:7px;height:7px;border-radius:50%;background:#059669}
+        .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af}
+        .radar{display:flex;justify-content:center;margin:8px 0}"""
+
+        return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>{style}</style></head>
+<body><div class="sheet">
+<h3>信息茧房检测报告</h3>
+<div class="meta">受访人：{identity or '匿名'} ｜ 生成时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+
+<h4>一、信息营养雷达图</h4>
+<div class="radar">{radar_svg(m)}</div>
+
+<h4>二、数据画像（客观事实）</h4>
+<table>{rows}</table>
+<p style="font-size:12.5px;color:#6b7280;margin-top:8px">品类分布：{dist_str}</p>
+<p style="font-size:12.5px;color:#6b7280;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
+
+<h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
+<div class="insight"><span class="tag">AI 推断</span>{psych}</div>
+
+<h4>四、破壁方案（可直接照做）</h4>
+<ul class="plan">{plan_items}</ul>
+<p style="font-size:12px;color:#6b7280;margin:10px 0 4px">配套资源推荐：</p>
+<ul class="plan">{res_items}</ul>
+
+<div class="foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>
+</div></body></html>"""
