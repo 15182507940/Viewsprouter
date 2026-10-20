@@ -243,22 +243,18 @@ def chat():
     if ctx:
         m = ctx["metrics"]
         sys_prompt = (
-            "你是「信息茧房检测 Agent」的对话助手。用户已完成检测，可以就报告结果提问，也可以自由聊天。\n\n"
+            "你是一个友好的 AI 助手，正在和一位用户聊天。用户之前做过一次信息茧房检测，"
+            "以下是他的报告数据，聊到相关话题时可以自然引用，但不要主动往检测上引导，正常聊天就好。\n\n"
             f"用户身份：{ctx['identity']}\n"
             f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
             f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
             f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
             f"心理画像：{ctx['psych']}\n"
             f"破壁方案：{'; '.join(ctx['plan'])}\n"
-            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
-            "有报告相关问题时基于报告上下文回答，闲聊时正常对话。语言简洁、有行动指导性。"
+            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}"
         )
     else:
-        sys_prompt = (
-            "你是「信息茧房检测 Agent」。用户可以随时和你自由对话。\n"
-            "如果用户想做信息茧房检测，引导他点击「开始检测」选择样例数据。\n"
-            "否则正常聊天，语言简洁友好。"
-        )
+        sys_prompt = "你是一个友好的 AI 助手，和用户正常聊天就好，自然、简短、有人情味。"
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
         messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
@@ -275,20 +271,19 @@ def chat():
 def _mock_chat_reply(message, ctx):
     t = message
     if not ctx:
-        if any(k in t for k in "检测 分析 茧房".split()):
-            return "想做检测？点击「开始检测」选择样例数据即可。"
-        return f"收到「{t[:20]}」。（MOCK 模式，配 DeepSeek API 可自由对话）"
+        return f"你说「{t[:30]}」呀——这个我懂，不过现在是演示模式，配上 DeepSeek API 我就能好好聊了。"
     m = ctx["metrics"]
     if any(k in t for k in "指标 雷达 六维 得分".split()):
-        return f"六维指标：熵{m.get('entropy',0):.2f}、多样性{m.get('diversity',0):.2f}、看完率{m.get('finish_rate',0):.2f}。最短板决定整体判定。"
+        return f"你的信息熵 {m.get('entropy',0):.2f}、看完率 {m.get('finish_rate',0):.2f}，整体偏茧房型。"
     if any(k in t for k in "方案 破壁 怎么改 行动".split()):
         plan = ctx.get("plan", [])
-        return f"报告给了 {len(plan)} 条动作，首条：「{plan[0]}」" if plan else "暂无方案数据。"
+        return f"报告给了 {len(plan)} 条建议，比如：「{plan[0]}」" if plan else "这块还没数据。"
     if any(k in t for k in "心理 画像 本质".split()):
-        return ctx.get("psych", "暂无心理画像数据。")[:120]
+
+        return ctx.get("psych", "")[:120]
     if any(k in t for k in "数据 样本 分布".split()):
-        return f"本次 {m.get('total',0)} 条记录，信息熵 {m.get('entropy',0):.2f}。"
-    return f"关于「{t[:20]}」，建议从报告中的破壁方案入手。"
+        return f"一共 {m.get('total',0)} 条记录，信息熵 {m.get('entropy',0):.2f}。"
+    return f"嗯，「{t[:20]}」——配 DeepSeek API 后我可以聊得更深入。"
 
 
 @app.route("/api/artifact/<path:filename>")
