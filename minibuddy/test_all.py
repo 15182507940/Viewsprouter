@@ -8,6 +8,7 @@ tests = [
     ("test_loop_mock.py", "主循环三红线验证"),
     ("test_tools.py", "工具链全链路验证"),
     ("test_backend.py", "后端路由 + SSE 双样例验证"),
+    ("test_chat.py", "对话端点 /api/chat 验证"),
 ]
 
 all_ok = True

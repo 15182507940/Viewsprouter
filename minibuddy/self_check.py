@@ -201,6 +201,7 @@ test_scripts = [
     ("test_loop_mock.py", "主循环三红线"),
     ("test_tools.py", "工具链全链路"),
     ("test_backend.py", "后端路由+SSE"),
+    ("test_chat.py", "对话端点 /api/chat"),
 ]
 all_test_ok = True
 for script, label in test_scripts:

@@ -3,6 +3,7 @@
 端点：
   POST /api/task          提交身份+数据源，返回 task_id
   GET  /api/stream/<id>   SSE 推送步骤事件
+  POST /api/chat          检测后自由对话（调 DeepSeek）
   GET  /api/artifact/<f>  报告预览/下载
   GET  /                  前端页面
 
@@ -46,6 +47,7 @@ MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
 
 app = Flask(__name__, static_folder="frontend", static_url_path="")
 tasks = {}  # task_id -> queue.Queue
+chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 
 
 def build_llm():
@@ -98,8 +100,18 @@ def run_agent(task_id, identity, sample, q):
         return
 
     report_id = None
+    ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity}
 
     def on_step(step, tool_name, args, result, duration_ms):
+        if result.get("ok"):
+            d = result.get("data", {})
+            if tool_name == "compute_metrics":
+                ctx["metrics"] = d
+            elif tool_name == "profile_psych":
+                ctx["psych"] = d.get("psych", "")
+            elif tool_name == "search_resources":
+                ctx["resources"] = d.get("resources", [])
+                ctx["plan"] = d.get("plan", [])
         q.put(("step_end", {
             "index": step, "tool": tool_name,
             "summary": result.get("summary", ""), "ok": result.get("ok", True),
@@ -107,6 +119,8 @@ def run_agent(task_id, identity, sample, q):
         }))
 
     def on_done(summary, steps):
+        if report_id:
+            chat_contexts[report_id] = dict(ctx)
         q.put(("done", {"summary": summary, "steps": steps, "report_id": report_id}))
 
     try:
@@ -166,6 +180,10 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
             "ok": result.get("ok", True), "duration_ms": duration_ms, "data": result.get("data", {}),
         }))
 
+    chat_contexts[report_id] = {
+        "metrics": metrics, "psych": psych_text,
+        "resources": resources, "plan": plan, "identity": identity,
+    }
     q.put(("done", {"summary": "MOCK 模式完成", "steps": len(steps), "report_id": report_id}))
 
 
@@ -200,6 +218,63 @@ def stream(task_id):
                 yield ": keepalive\n\n"
         tasks.pop(task_id, None)
     return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    data = request.get_json(force=True)
+    message = data.get("message", "").strip()
+    report_id = data.get("report_id", "")
+    history = data.get("history", [])
+    if not message:
+        return jsonify({"error": "消息为空"}), 400
+
+    ctx = chat_contexts.get(report_id)
+    if not ctx:
+        return jsonify({"reply": "请先完成检测，再就报告结果提问。"})
+
+    llm = build_llm()
+    if getattr(llm, "mock", False):
+        return jsonify({"reply": _mock_chat_reply(message, ctx)})
+
+    m = ctx["metrics"]
+    sys_prompt = (
+        "你是「信息茧房检测 Agent」的对话助手。用户已完成检测，现在就报告结果自由提问。\n\n"
+        f"用户身份：{ctx['identity']}\n"
+        f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
+        f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
+        f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
+        f"心理画像：{ctx['psych']}\n"
+        f"破壁方案：{'; '.join(ctx['plan'])}\n"
+        f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
+        "请基于报告上下文回答，语言简洁、具体、有行动指导性。不要编造报告外的数据。"
+    )
+    messages = [{"role": "system", "content": sys_prompt}]
+    for h in history[-10:]:
+        messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
+    messages.append({"role": "user", "content": message})
+
+    try:
+        resp = llm.chat(messages, temperature=0.7)
+        reply = resp.get("content", "") or "（模型未返回内容）"
+    except Exception as e:
+        reply = f"对话请求失败：{e}"
+    return jsonify({"reply": reply})
+
+
+def _mock_chat_reply(message, ctx):
+    m = ctx["metrics"]
+    t = message
+    if any(k in t for k in "指标 雷达 六维 得分".split()):
+        return f"六维指标：熵{m.get('entropy',0):.2f}、多样性{m.get('diversity',0):.2f}、看完率{m.get('finish_rate',0):.2f}。最短板决定整体判定。"
+    if any(k in t for k in "方案 破壁 怎么改 行动".split()):
+        plan = ctx.get("plan", [])
+        return f"报告给了 {len(plan)} 条动作，首条：「{plan[0]}」" if plan else "暂无方案数据。"
+    if any(k in t for k in "心理 画像 本质".split()):
+        return ctx.get("psych", "暂无心理画像数据。")[:120]
+    if any(k in t for k in "数据 样本 分布".split()):
+        return f"本次 {m.get('total',0)} 条记录，信息熵 {m.get('entropy',0):.2f}。"
+    return f"关于「{t[:20]}」，建议从报告中的破壁方案入手。"
 
 
 @app.route("/api/artifact/<path:filename>")

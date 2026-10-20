@@ -106,6 +106,7 @@
   let running = false, analyzed = false;
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
+  let chatHistory = [];
 
   document.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -163,6 +164,7 @@
   async function runLive() {
     if (running) return;
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    chatHistory = [];
     const identity = el.identityInput.value.trim() || "匿名用户";
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
@@ -227,6 +229,7 @@
   async function runMock() {
     if (running) return;
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    chatHistory = [];
     const s = SAMPLES[currentSample];
     const userText = el.identityInput.value.trim() || "匿名用户";
     el.timeline.innerHTML = "";
@@ -337,7 +340,32 @@
     pushMsg("user", text);
     if (!analyzed) { pushMsg("agent", "还没有检测报告——先点「开始检测」跑一份。"); return; }
     const p = pushMsg("agent", "思考中", true);
-    setTimeout(() => { p.classList.remove("typing"); p.textContent = agentReply(text); el.chatLog.scrollTop = el.chatLog.scrollHeight; }, 600 + Math.random() * 800);
+    if (ONLINE && lastReportId) {
+      chatHistory.push({ role: "user", content: text });
+      fetch(API + "/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text, report_id: lastReportId, history: chatHistory }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          p.classList.remove("typing");
+          const reply = d.reply || "（无回复）";
+          p.textContent = reply;
+          chatHistory.push({ role: "assistant", content: reply });
+          el.chatLog.scrollTop = el.chatLog.scrollHeight;
+        })
+        .catch(() => {
+          p.classList.remove("typing");
+          p.textContent = agentReply(text);
+          el.chatLog.scrollTop = el.chatLog.scrollHeight;
+        });
+    } else {
+      setTimeout(() => {
+        p.classList.remove("typing");
+        p.textContent = agentReply(text);
+        el.chatLog.scrollTop = el.chatLog.scrollHeight;
+      }, 600 + Math.random() * 800);
+    }
   }
 
   function pct(v) { return Math.round(v * 100) + "%"; }
