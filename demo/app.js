@@ -58,6 +58,7 @@
   const el = {
     chatLog: $("chatLog"), identityInput: $("identityInput"), startBtn: $("startBtn"),
     timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
+    sendBtn: $("sendBtn"),
     reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot")
   };
@@ -134,6 +135,8 @@
 
   let currentSample = "cocoon";
   let running = false;
+  let analyzed = false;
+  const talkMemory = { lastTopic: "", lastReply: "" };
 
   document.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -226,7 +229,7 @@
     return api;
   }
 
-  function pushMsg(who, text) {
+  function pushMsg(who, text, typing) {
     const wrap = document.createElement("div");
     wrap.className = "msg " + who;
     wrap.innerHTML = `
@@ -235,9 +238,12 @@
         <div class="msg-name">${who === "user" ? "你" : "信息茧房检测 Agent"}</div>
         <p></p>
       </div>`;
-    wrap.querySelector("p").textContent = text;
+    const pEl = wrap.querySelector("p");
+    pEl.textContent = typing ? "思考中" : text;
+    if (typing) pEl.classList.add("typing");
     el.chatLog.appendChild(wrap);
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    return pEl;
   }
 
   function setRunning(state) {
@@ -251,6 +257,9 @@
   async function runDemo() {
     if (running) return;
     setRunning(true);
+    analyzed = false;
+    el.sendBtn.disabled = true;
+    el.identityInput.placeholder = "分析进行中，稍后可自由提问…";
     const s = SAMPLES[currentSample];
     const userText = el.identityInput.value.trim() || "我是大三计算机专业学生，想学点新技能，也想缓解刷短视频带来的焦虑感。";
     el.timeline.innerHTML = "";
@@ -334,7 +343,10 @@
     el.timeline.appendChild(foot);
 
     const verdict = s.verdict.tone === "good" ? "均衡" : "亚健康";
-    pushMsg("agent", `检测完成（${steps.length} 步 · ${elapsed}s）。结论是「${verdict}」，报告已在右侧生成，可下载离线 HTML 保存。`);
+    pushMsg("agent", `检测完成（${steps.length} 步 · ${elapsed}s）。结论是「${verdict}」，报告已在右侧生成。现在可以就报告结果自由提问了——例如「为什么我的作者多元度低」。`);
+    analyzed = true;
+    el.sendBtn.disabled = false;
+    el.identityInput.placeholder = "就报告结果自由提问，例如：为什么我的重复率这么高？";
 
     renderReport(s);
     el.downloadBtn.disabled = false;
@@ -445,6 +457,68 @@
 
   el.startBtn.addEventListener("click", runDemo);
   el.downloadBtn.addEventListener("click", () => downloadReport(SAMPLES[currentSample]));
+  el.sendBtn.addEventListener("click", sendFree);
+  el.identityInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendFree();
+    }
+  });
+
+  /* ================= 自由对话 ================= */
+  function sendFree() {
+    const text = el.identityInput.value.trim();
+    if (!text) return;
+    el.identityInput.value = "";
+    pushMsg("user", text);
+    if (!analyzed) {
+      pushMsg("agent", "还没有检测报告可探讨——先点「开始检测」跑一份，之后我们就能就指标、心理画像和破壁方案自由聊了。");
+      return;
+    }
+    const p = pushMsg("agent", "思考中", true);
+    setTimeout(() => {
+      p.classList.remove("typing");
+      p.textContent = agentReply(text);
+      el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    }, 800 + Math.random() * 900);
+  }
+
+  function pct(v) { return Math.round(v * 100) + "%"; }
+
+  function agentReply(raw) {
+    const s = SAMPLES[currentSample];
+    const m = s.metrics;
+    const t = raw.trim();
+    const has = (...res) => res.some((r) => r.test(t));
+    let reply = "";
+
+    if (has(/感谢|谢谢|明白|好的|不错|ok|懂了/i) && !has(/怎么|为什么|多少|如何/)) {
+      reply = "不客气。之后可以随时问：某个指标为什么低、破壁方案怎么落地，或者把另一份样例跑出来对比。";
+    } else if (has(/重新|再跑|换|另一|均衡|对比/) && has(/数据|报告|跑|分析/)) {
+      reply = "可以重新检测：在左下角切换到另一份样例，再点「开始检测」。两份数据的结论对比，正好证明 Agent 是真实在算，而不是套模板。";
+    } else if (has(/雷达|六维|指标|图|得分/)) {
+      const dims = [
+        ["视野广度", m.entropy], ["内容多样", m.diversity], ["作者多元", 1 - m.repeat_rate],
+        ["时段健康", 1 - m.night_ratio], ["学习完成", m.finish_rate], ["收藏克制", 1 - m.save_watch_gap]
+      ].sort((a, b) => a[1] - b[1]);
+      reply = "六维里「" + dims[0][0] + "」(" + pct(dims[0][1]) + ")是最短板，它把总判定拉到「" + s.verdict.grade + "」；最强的是「" + dims[5][0] + "」(" + pct(dims[5][1]) + ")，说明改变方向是现成的。想让某一项升上来，对应的破壁动作在报告第四部分。";
+    } else if (has(/建议|方案|破壁|怎么改|怎么办|行动|如何改/)) {
+      reply = "报告给了 " + s.plan.length + " 条可执行动作，性价比最高的是第 1 条：「" + s.plan[0] + "」。你可以把具体动作发给我，我帮你拆成一周内可执行的小任务。";
+    } else if (has(/心理|画像|解读|本质|性格/)) {
+      reply = "心理画像的核心判断：" + (s.verdict.tone === "good" ? "你的观看是主动选择而非被动吞噬，收藏与学习互相印证，属于健康循环。" : "你处在「收藏安慰」回路里——收藏带来的即时满足替代了真实学习，越收藏越焦虑、越焦虑越收藏。") + " 想打断这个回路，就从把 20% 的收藏改成「本周必看」开始。";
+    } else if (has(/数据|样本|多少条|来源|真实|类型|分布/)) {
+      reply = "本次用了 " + s.label + "，共 " + s.records + " 条记录。品类分布：" + Object.entries(s.category_dist).map((d) => d[0] + " " + pct(d[1])).join("、") + "。（演示环境为模拟数据，正式版接入用户导出的 CSV。）";
+    } else {
+      reply = "关于「" + (t.length > 18 ? t.slice(0, 18) + "…" : t) + "」，我的建议是先从报告短板入手：" + s.plan[0] + "。你也可以换个角度问我，比如指标含义、方案优先级，或让我跑另一份数据做对比。";
+    }
+
+    const prev = (has(/刚刚|刚才|上面|之前|上文/) && talkMemory.lastTopic)
+      ? "\n（结合你上次问的「" + talkMemory.lastTopic + "」：「" + talkMemory.lastReply + "」）"
+      : "";
+    talkMemory.lastTopic = t.slice(0, 14);
+    talkMemory.lastReply = reply.slice(0, 36);
+    return reply + prev;
+  }
 
   if (window.__demoSmokeTest) window.__demoSmokeTest({ SAMPLES, radarSVG, reportHTML, addStep, pushMsg });
 })();

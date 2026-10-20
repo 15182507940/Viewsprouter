@@ -400,6 +400,28 @@ body.no-select { user-select: none; cursor: col-resize; }
 .ghost-btn:hover:not(:disabled) { color: var(--accent); border-color: rgba(52,211,153,0.4); }
 .ghost-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
+.btn-group { display: flex; align-items: center; gap: 8px; }
+.send-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12.5px; font-weight: 600; color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  cursor: pointer;
+  transition: all 0.18s;
+}
+.send-btn kbd {
+  font-family: var(--mono); font-size: 9.5px;
+  border: 1px solid var(--border-strong); border-bottom-width: 2px;
+  border-radius: 4px; padding: 0 4px; opacity: 0.75;
+}
+.send-btn:hover:not(:disabled) { color: var(--accent); border-color: rgba(52, 211, 153, 0.45); }
+.send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.msg-body p.typing::after { content: "…"; animation: blink 1s ease-in-out infinite; }
+@keyframes blink { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+
 /* scrollbars */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 99px; }

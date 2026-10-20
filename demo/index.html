@@ -50,18 +50,21 @@
           </div>
         </div>
 
-        <div class="dialog-input">
-          <textarea id="identityInput" rows="2" spellcheck="false">我是大三计算机专业学生，想学点新技能，也想缓解刷短视频带来的焦虑感。</textarea>
+<div class="dialog-input">
+          <textarea id="identityInput" rows="2" spellcheck="false" placeholder="先描述你的身份和学习目标…">我是大三计算机专业学生，想学点新技能，也想缓解刷短视频带来的焦虑感。</textarea>
           <div class="input-actions">
             <div class="sample-switch" role="group" aria-label="选择数据源">
               <span class="sample-label">数据源</span>
               <button type="button" class="chip active" data-sample="cocoon">茧房型样例</button>
               <button type="button" class="chip" data-sample="balanced">均衡型样例</button>
             </div>
-            <button type="button" id="startBtn" class="primary-btn">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2 L10 6 L14 7 L11 10 L12 14 L8 12 L4 14 L5 10 L2 7 L6 6 Z"/></svg>
-开始检测
-            </button>
+            <div class="btn-group">
+              <button type="button" id="sendBtn" class="send-btn" disabled>发送 <kbd>↵</kbd></button>
+              <button type="button" id="startBtn" class="primary-btn">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2 L10 6 L14 7 L11 10 L12 14 L8 12 L4 14 L5 10 L2 7 L6 6 Z"/></svg>
+                开始检测
+              </button>
+            </div>
           </div>
         </div>
       </section>
