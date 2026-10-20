@@ -1,0 +1,6 @@
+.codeartsdoer/
+__pycache__/
+*.pyc
+_gittest/
+_wtest*
+_wt2
