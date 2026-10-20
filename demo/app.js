@@ -391,10 +391,10 @@
 
       <h4><span class="sec-no">2</span>数据画像（客观事实）</h4>
       <table class="metrics">${barRows}</table>
-      <p style="font-size:11px;color:#6b7280;margin-top:8px">品类分布：${dist}</p>
-      <p style="font-size:11px;color:#6b7280;margin-top:4px">总体判定：<b style="color:${verdict.tone === "good" ? "#059669" : "#d97706"}">${verdict.grade}</b>（得分 ${verdict.score} / 100）</p>
+      <p style="font-size:11.5px;color:#6b7280;margin-top:8px">品类分布：${dist}</p>
+      <p style="font-size:11.5px;color:#6b7280;margin-top:4px">总体判定：<b style="color:${verdict.tone === "good" ? "#059669" : "#d97706"}">${verdict.grade}</b>（得分 ${verdict.score} / 100）</p>
 
-      <h4><span class="sec-no">3</span>心理画像（Agent 解读）<span style="font-size:9px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
+      <h4><span class="sec-no">3</span>心理画像（Agent 解读）<span style="font-size:9.5px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
       <div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
 
       <h4><span class="sec-no">4</span>破壁方案（可直接照做）</h4>
@@ -411,19 +411,19 @@
       body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}
       .sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
       h3{margin:0 0 6px;font-size:22px}
-      .meta{font-size:12px;color:#6b7280;margin-bottom:20px}
-      h4{font-size:14px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}
-      table{width:100%;border-collapse:collapse;font-size:13px}
+      .meta{font-size:12.5px;color:#6b7280;margin-bottom:20px}
+      h4{font-size:14.5px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}
+      table{width:100%;border-collapse:collapse;font-size:13.5px}
       td{padding:5px 6px;border-bottom:1px solid #e5e7eb}
       .bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}
       .bar>i{display:block;height:100%;border-radius:99px;background:#059669}
       .bar.warn>i{background:#d97706}
       .num{width:60px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
-      .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:13.5px;line-height:1.85}
+      .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.85}
       ul.plan{list-style:none;padding:0;margin:0}
-      ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:13.5px;line-height:1.6;position:relative}
+      ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:14px;line-height:1.6;position:relative}
       ul.plan li:before{content:"";position:absolute;left:2px;top:13px;width:7px;height:7px;border-radius:50%;background:#059669}
-      .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10px;padding:1px 8px;border-radius:99em;margin-right:6px}
+      .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
       .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af}`;
 
     const html = `<!DOCTYPE html>
