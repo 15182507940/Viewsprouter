@@ -4,3 +4,10 @@ __pycache__/
 _gittest/
 _wtest*
 _wt2
+
+# 运行产物
+minibuddy/.env
+minibuddy/workspace/
+cpp-engine/engine.exe
+cpp-engine/*.o
+cpp-engine/*.obj
