@@ -1,4 +1,4 @@
-/* MiniWorkBuddy 信息营养体检 Agent —— 纯前端模拟 Demo */
+/* MiniWorkBuddy 信息茧房检测 Agent —— 纯前端模拟 Demo */
 (function () {
   "use strict";
 
@@ -86,8 +86,9 @@
     ];
   }
 
-  function radarSVG(sample, size = 220) {
-    const cx = size / 2, cy = size / 2 - 6, R = size * 0.38;
+  function radarSVG(sample, size = 236) {
+    const vbW = size, vbH = size + 34, R = size * 0.335;
+    const cx = vbW / 2, cy = vbH / 2 - 4;
     const n = 6, pts = [];
     for (let i = 0; i < n; i++) {
       const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
@@ -99,20 +100,16 @@
     const fillSoft = good ? "rgba(52,211,153,0.28)" : "rgba(245,158,11,0.28)";
 
     for (const ratio of [0.25, 0.5, 0.75, 1]) {
-      let d = "";
-      for (const [px, py] of pts) {
-        d += (d ? " L" : "M") + (cx + (px - cx) * ratio) + " " + (cy + (py - cy) * ratio);
-      }
-      grid += `<polygon points="${pts.map(([x, y], i) => {
-        const rr = ratio; return (cx + (x - cx) * rr) + "," + (cy + (y - cy) * rr);
+      grid += `<polygon points="${pts.map(([x, y]) => {
+        return (cx + (x - cx) * ratio) + "," + (cy + (y - cy) * ratio);
       }).join(" ")}" fill="none" stroke="${good ? "#d9e9e0" : "#eee0cc"}" stroke-width="1"/>`;
     }
     spokes = pts.map(([x, y]) => `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${good ? "#d9e9e0" : "#eee0cc"}" stroke-width="1"/>`).join("");
     labels = healthValues(sample).map((h, i) => {
       const [x, y] = pts[i];
-      const lx = cx + (x - cx) * 1.24, ly = cy + (y - cy) * 1.24;
+      const lx = cx + (x - cx) * 1.14, ly = cy + (y - cy) * 1.14;
       const anchor = lx < cx - 6 ? "end" : lx > cx + 6 ? "start" : "middle";
-      return `<text x="${lx}" y="${ly}" font-size="10" fill="#6b7280" text-anchor="${anchor}" dominant-baseline="middle">${h.label}</text>`;
+      return `<text x="${lx}" y="${ly}" font-size="9.5" fill="#6b7280" text-anchor="${anchor}" dominant-baseline="middle">${h.label}</text>`;
     }).join("");
     const dataPts = healthValues(sample).map((h, i) => {
       const [x, y] = pts[i];
@@ -120,7 +117,7 @@
     }).join(" ");
     poly = `<polygon points="${dataPts}" fill="${fillSoft}" stroke="${fill}" stroke-width="2"/>`;
 
-    return `<svg viewBox="0 0 ${size} ${size}" style="width:${size}px;height:${size}px">${grid}${spokes}${labels}${poly}</svg>`;
+    return `<svg viewBox="0 0 ${vbW} ${vbH}" style="width:${size - 14}px;height:${((vbH / vbW) * (size - 14)).toFixed(0)}px">${grid}${spokes}${labels}${poly}</svg>`;
   }
 
   /* ================= 步骤卡片 ================= */
@@ -165,7 +162,7 @@
     wrap.innerHTML = `
       <div class="msg-avatar">${who === "user" ? "你" : "BW"}</div>
       <div class="msg-body">
-        <div class="msg-name">${who === "user" ? "你" : "体检医生 · Agent"}</div>
+        <div class="msg-name">${who === "user" ? "你" : "信息茧房检测 Agent"}</div>
         <p></p>
       </div>`;
     wrap.querySelector("p").textContent = text;
@@ -267,7 +264,7 @@
     el.timeline.appendChild(foot);
 
     const verdict = s.verdict.tone === "good" ? "均衡" : "亚健康";
-    pushMsg("agent", `体检完成（${steps.length} 步 · ${elapsed}s）。结论是「${verdict}」，报告已在右侧生成，可下载离线 HTML 保存。`);
+    pushMsg("agent", `检测完成（${steps.length} 步 · ${elapsed}s）。结论是「${verdict}」，报告已在右侧生成，可下载离线 HTML 保存。`);
 
     renderReport(s);
     el.downloadBtn.disabled = false;
@@ -311,7 +308,7 @@
 
     return `
       <div class="sheet-head">
-        <h3>信息营养体检报告</h3>
+        <h3>信息茧房检测报告</h3>
         <div class="sheet-meta">
           <span>受访人：大三 · 计算机专业</span>
           <span>数据源：${s.label}</span>
@@ -335,7 +332,7 @@
       <p style="font-size:11px;color:#6b7280;margin:10px 0 4px">配套资源推荐：</p>
       <ul class="plan">${resItems}</ul>
 
-      <div class="sheet-foot">MiniWorkBuddy · 信息营养体检 Agent · 本报告为演示数据生成的模拟结果</div>`;
+      <div class="sheet-foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告为演示数据生成的模拟结果</div>`;
   }
 
   /* ================= 报告下载 ================= */
@@ -361,7 +358,7 @@
 
     const html = `<!DOCTYPE html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"><title>信息营养体检报告</title><style>${style}</style></head>
+<head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>${style}</style></head>
 <body>
 <div class="sheet">${reportHTML(s).replace(/class="report-sheet/g, "")}<div class="foot">本报告由 MiniWorkBuddy 生成 · ${new Date().toLocaleString("zh-CN")}</div></div>
 </body>
@@ -371,7 +368,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `minibuddy-体检报告-${s.label.replace(".csv", "")}.html`;
+    a.download = `minibuddy-检测报告-${s.label.replace(".csv", "")}.html`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 3000);
   }
