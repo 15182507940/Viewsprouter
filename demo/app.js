@@ -62,6 +62,76 @@
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot")
   };
 
+  /* ================= 分栏拖拽调整 ================= */
+  const columnsEl = document.querySelector(".columns");
+  const DIV_MIN = { left: 230, mid: 280, right: 400 };
+  const DIV_GAP = 16;
+  const colState = { c1: 330, c3: null };
+
+  function defaultC3() {
+    return columnsEl ? Math.max(400, Math.round(columnsEl.clientWidth * 0.47)) : 400;
+  }
+
+  function applyCols() {
+    if (!columnsEl) return;
+    const avail = columnsEl.clientWidth;
+    if (avail < 720) return;
+    const usable = avail - DIV_GAP;
+    let c1 = colState.c1;
+    let c3 = colState.c3 == null ? defaultC3() : colState.c3;
+    c1 = Math.min(Math.max(c1, DIV_MIN.left), usable - DIV_MIN.mid - DIV_MIN.right);
+    c3 = Math.min(Math.max(c3, DIV_MIN.right), usable - DIV_MIN.mid - c1);
+    let c2 = usable - c1 - c3;
+    if (c2 < DIV_MIN.mid) {
+      const drop = DIV_MIN.mid - c2;
+      c1 = Math.max(DIV_MIN.left, c1 - drop);
+      c3 = Math.max(DIV_MIN.right, usable - DIV_MIN.mid - c1);
+    }
+    colState.c1 = c1;
+    colState.c3 = c3;
+    columnsEl.style.gridTemplateColumns = `${c1}px 8px minmax(0, 1fr) 8px ${c3}px`;
+  }
+
+  document.querySelectorAll(".divider").forEach((div) => {
+    let dragging = null;
+    div.addEventListener("pointerdown", (e) => {
+      if (!columnsEl || columnsEl.clientWidth < 720) return;
+      dragging = {
+        edge: div.dataset.edge,
+        startX: e.clientX,
+        c1: colState.c1,
+        c3: colState.c3 == null ? defaultC3() : colState.c3
+      };
+      div.classList.add("dragging");
+      document.body.classList.add("no-select");
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    div.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - dragging.startX;
+      if (dragging.edge === "left") colState.c1 = dragging.c1 + dx;
+      else colState.c3 = dragging.c3 - dx;
+      applyCols();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = null;
+      div.classList.remove("dragging");
+      document.body.classList.remove("no-select");
+    };
+    div.addEventListener("pointerup", endDrag);
+    div.addEventListener("pointercancel", endDrag);
+    div.addEventListener("dblclick", () => {
+      colState.c1 = 330;
+      colState.c3 = null;
+      columnsEl.style.gridTemplateColumns = "";
+      applyCols();
+    });
+  });
+  window.addEventListener("resize", applyCols);
+  applyCols();
+
   let currentSample = "cocoon";
   let running = false;
 
