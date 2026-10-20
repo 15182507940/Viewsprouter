@@ -465,6 +465,30 @@
     }
   });
 
+  /* ================= 输入框高度拖拽 ================= */
+  const inputGrip = document.querySelector(".input-grip");
+  let gripDrag = null;
+  inputGrip.addEventListener("pointerdown", (e) => {
+    gripDrag = { startY: e.clientY, startH: el.identityInput.offsetHeight };
+    inputGrip.classList.add("dragging");
+    document.body.classList.add("no-select");
+    try { inputGrip.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  inputGrip.addEventListener("pointermove", (e) => {
+    if (!gripDrag) return;
+    const dy = gripDrag.startY - e.clientY;
+    el.identityInput.style.height = Math.max(58, Math.min(260, gripDrag.startH + dy)) + "px";
+  });
+  const endGrip = () => {
+    if (!gripDrag) return;
+    gripDrag = null;
+    inputGrip.classList.remove("dragging");
+    document.body.classList.remove("no-select");
+  };
+  inputGrip.addEventListener("pointerup", endGrip);
+  inputGrip.addEventListener("pointercancel", endGrip);
+
   /* ================= 自由对话 ================= */
   function sendFree() {
     const text = el.identityInput.value.trim();

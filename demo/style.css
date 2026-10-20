@@ -120,6 +120,22 @@ body {
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
 }
 body.no-select { user-select: none; cursor: col-resize; }
+.input-grip {
+  height: 8px;
+  cursor: row-resize;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+}
+.input-grip::after {
+  content: ""; width: 40px; height: 3px; border-radius: 99px;
+  background: var(--border-strong);
+  transition: background 0.15s, width 0.15s;
+}
+.input-grip:hover::after, .input-grip.dragging::after {
+  background: var(--accent);
+  width: 56px;
+}
 
 .col-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -168,7 +184,7 @@ body.no-select { user-select: none; cursor: col-resize; }
   background: rgba(10, 11, 13, 0.6);
 }
 .dialog-input textarea {
-  width: 100%; resize: vertical; min-height: 58px;
+  width: 100%; resize: none; min-height: 58px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
