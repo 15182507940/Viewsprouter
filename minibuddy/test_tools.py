@@ -1,5 +1,5 @@
 """验证 6 个工具能独立跑通全链路。"""
-import sys, os
+import sys, os, tempfile
 sys.path.insert(0, ".")
 from tools.read_records import ReadRecords
 from tools.compute_metrics import ComputeMetrics
@@ -9,8 +9,10 @@ from tools.make_chart import MakeChart
 from tools.make_report import MakeReport
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COCOON = os.path.join(HERE, "..", "samples", "demo_cocoon.csv")
-BALANCED = os.path.join(HERE, "..", "samples", "demo_balanced.csv")
+COCOON = os.path.abspath(os.path.join(HERE, "..", "samples", "demo_cocoon.csv"))
+BALANCED = os.path.abspath(os.path.join(HERE, "..", "samples", "demo_balanced.csv"))
+WS = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
+os.makedirs(WS, exist_ok=True)
 
 print("=== 工具链验证（茧房型）===")
 r1 = ReadRecords().run(path=COCOON)
@@ -35,7 +37,7 @@ r5 = MakeChart().run(metrics=metrics)
 print("5. make_chart:", r5["ok"], f"SVG {len(r5['data']['svg'])} 字符")
 assert r5["ok"] and "<svg" in r5["data"]["svg"]
 
-r6 = MakeReport().run(
+r6 = MakeReport(workspace=WS).run(
     metrics=metrics, psych=r3["data"]["psych"],
     resources=r4["data"]["resources"], plan=r4["data"]["plan"],
     identity="大三计算机学生", task_id="test-cocoon",
