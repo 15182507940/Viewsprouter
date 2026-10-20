@@ -1,0 +1,88 @@
+"""办公工具：AI 对话中可调用来创建文档、导出报告等实际产出。"""
+import os
+import json
+import datetime
+from .base import Tool
+
+
+class WriteDocument(Tool):
+    name = "write_document"
+    description = "创建文本文档并保存，支持 md/txt/csv/json/html 格式。返回文件名和下载链接。"
+    parameters = {
+        "filename": {"type": "string", "description": "文件名（含扩展名，如 report.md）"},
+        "content": {"type": "string", "description": "文件内容"},
+    }
+
+    def __init__(self, workspace=None):
+        self.workspace = workspace or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace")
+
+    def run(self, filename="", content="", **_):
+        if not filename:
+            ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            filename = f"document-{ts}.md"
+        filename = os.path.basename(filename)
+        path = os.path.join(self.workspace, filename)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content or "")
+        return {
+            "ok": True,
+            "summary": f"已创建文档 {filename}（{len(content or '')} 字符）",
+            "data": {"filename": filename, "size": len(content or ""), "url": f"/api/artifact/{filename}"},
+            "artifacts": [filename],
+        }
+
+
+class CreateSummary(Tool):
+    name = "create_summary"
+    description = "基于检测报告数据生成结构化摘要文档（Markdown），包含六维指标、心理画像、破壁方案。"
+    parameters = {
+        "format": {"type": "string", "description": "输出格式：md 或 txt，默认 md"},
+    }
+
+    def __init__(self, workspace=None):
+        self.workspace = workspace or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace")
+
+    def run(self, format="md", metrics=None, psych="", resources=None, plan=None, identity="", **_):
+        metrics = metrics or {}
+        resources = resources or []
+        plan = plan or []
+        ext = "txt" if format == "txt" else "md"
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        lines = [
+            f"# 信息茧房检测摘要 — {ts}",
+            f"\n**用户身份**：{identity}\n",
+            "\n## 六维指标\n",
+            f"| 指标 | 数值 |",
+            f"|------|------|",
+            f"| 信息熵 | {metrics.get('entropy', 0):.2f} |",
+            f"| 内容多样性 | {metrics.get('diversity', 0):.2f} |",
+            f"| 重复率 | {metrics.get('repeat_rate', 0):.2f} |",
+            f"| 深夜占比 | {metrics.get('night_ratio', 0):.2f} |",
+            f"| 看完率 | {metrics.get('finish_rate', 0):.2f} |",
+            f"| 收藏观看差 | {metrics.get('save_watch_gap', 0):.2f} |",
+            f"| 总记录数 | {metrics.get('total', 0)} |",
+            "\n## 心理画像\n",
+            psych or "（暂无）",
+            "\n## 破壁方案\n",
+        ]
+        for i, p in enumerate(plan, 1):
+            lines.append(f"{i}. {p}")
+        lines.append("\n## 推荐资源\n")
+        for r in resources:
+            lines.append(f"- **{r.get('who', '')}**：{r.get('what', '')}（{r.get('where', '')}）")
+
+        content = "\n".join(lines)
+        filename = f"检测摘要-{ts.replace(':', '').replace(' ', '-').replace('-', '')[:8]}.{ext}"
+        path = os.path.join(self.workspace, filename)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return {
+            "ok": True,
+            "summary": f"已生成检测摘要 {filename}",
+            "data": {"filename": filename, "size": len(content), "url": f"/api/artifact/{filename}"},
+            "artifacts": [filename],
+        }
+
+
+OFFICE_TOOLS = [WriteDocument, CreateSummary]

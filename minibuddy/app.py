@@ -36,6 +36,7 @@ from tools.profile_psych import ProfilePsych
 from tools.search_resources import SearchResources
 from tools.make_chart import MakeChart
 from tools.make_report import MakeReport
+from tools.office import WriteDocument, CreateSummary
 
 SAMPLES = {
     "cocoon": os.path.abspath(os.path.join(HERE, "..", "samples", "demo_cocoon.csv")),
@@ -69,6 +70,8 @@ def build_tools(llm):
         "search_resources": SearchResources(),
         "make_chart": MakeChart(),
         "make_report": MakeReport(workspace=WORKSPACE),
+        "write_document": WriteDocument(workspace=WORKSPACE),
+        "create_summary": CreateSummary(workspace=WORKSPACE),
     }
 
 
@@ -238,13 +241,14 @@ def chat():
     llm = build_llm()
 
     if getattr(llm, "mock", False):
-        return jsonify({"reply": _mock_chat_reply(message, ctx)})
+        return jsonify({"reply": _mock_chat_reply(message, ctx), "files": []})
 
     if ctx:
         m = ctx["metrics"]
         sys_prompt = (
             "你是一个友好的 AI 助手，正在和一位用户聊天。用户之前做过一次信息茧房检测，"
-            "以下是他的报告数据，聊到相关话题时可以自然引用，但不要主动往检测上引导，正常聊天就好。\n\n"
+            "以下是他的报告数据，聊到相关话题时可以自然引用，但不要主动往检测上引导，正常聊天就好。\n"
+            "你可以调用工具来帮用户创建文档、导出报告等，用户需要时主动用。\n\n"
             f"用户身份：{ctx['identity']}\n"
             f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
             f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
@@ -254,18 +258,50 @@ def chat():
             f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}"
         )
     else:
-        sys_prompt = "你是一个友好的 AI 助手，和用户正常聊天就好，自然、简短、有人情味。"
+        sys_prompt = (
+            "你是一个友好的 AI 助手，和用户正常聊天就好，自然、简短、有人情味。\n"
+            "你可以调用工具帮用户创建文档，用户需要时主动用。"
+        )
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
         messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
     messages.append({"role": "user", "content": message})
 
+    office_tools = {
+        "write_document": WriteDocument(workspace=WORKSPACE),
+        "create_summary": CreateSummary(workspace=WORKSPACE),
+    }
+    office_schemas = [t.schema() for t in office_tools.values()]
+    files = []
+
     try:
-        resp = llm.chat(messages, temperature=0.7)
-        reply = resp.get("content", "") or "（模型未返回内容）"
+        for _ in range(5):
+            resp = llm.chat(messages, tools=office_schemas, temperature=0.7)
+            tc = resp.get("tool_call")
+            if not tc:
+                reply = resp.get("content", "") or "（模型未返回内容）"
+                break
+            messages.append({"role": "assistant", "content": resp.get("content", "")})
+            tool_name = tc["name"]
+            tool_args = tc.get("args", {})
+            if tool_name == "create_summary" and ctx:
+                tool_args.update(metrics=ctx["metrics"], psych=ctx["psych"],
+                                 resources=ctx["resources"], plan=ctx["plan"], identity=ctx["identity"])
+            tool = office_tools.get(tool_name)
+            if tool:
+                try:
+                    result = tool.run(**tool_args)
+                    files.append(result["data"])
+                    messages.append({"role": "user", "content": f"[工具 {tool_name} 返回] {result['summary']} 文件：{result['data']['filename']}"})
+                except Exception as e:
+                    messages.append({"role": "user", "content": f"[工具 {tool_name} 执行失败] {e}"})
+            else:
+                messages.append({"role": "user", "content": f"[未知工具 {tool_name}]"})
+        else:
+            reply = resp.get("content", "") or "（处理完成）"
     except Exception as e:
         reply = f"对话请求失败：{e}"
-    return jsonify({"reply": reply})
+    return jsonify({"reply": reply, "files": files})
 
 
 def _mock_chat_reply(message, ctx):

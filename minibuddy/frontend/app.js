@@ -350,6 +350,19 @@
           p.classList.remove("typing");
           const reply = d.reply || "（无回复）";
           p.textContent = reply;
+          if (d.files && d.files.length > 0) {
+            const fd = document.createElement("div");
+            fd.style.cssText = "margin-top:8px;display:flex;flex-wrap:wrap;gap:8px";
+            for (const f of d.files) {
+              const a = document.createElement("a");
+              a.href = (ONLINE ? API : "") + f.url;
+              a.textContent = "📄 " + f.filename;
+              a.target = "_blank";
+              a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px";
+              fd.appendChild(a);
+            }
+            p.appendChild(fd);
+          }
           chatHistory.push({ role: "assistant", content: reply });
           el.chatLog.scrollTop = el.chatLog.scrollHeight;
         })
