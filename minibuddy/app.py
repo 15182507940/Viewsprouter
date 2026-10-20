@@ -103,6 +103,7 @@ def run_agent(task_id, identity, sample, q):
     ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity}
 
     def on_step(step, tool_name, args, result, duration_ms):
+        nonlocal report_id
         if result.get("ok"):
             d = result.get("data", {})
             if tool_name == "compute_metrics":
@@ -112,6 +113,10 @@ def run_agent(task_id, identity, sample, q):
             elif tool_name == "search_resources":
                 ctx["resources"] = d.get("resources", [])
                 ctx["plan"] = d.get("plan", [])
+            elif tool_name == "make_report":
+                rid = d.get("report_id", "")
+                if rid:
+                    report_id = rid
         q.put(("step_end", {
             "index": step, "tool": tool_name,
             "summary": result.get("summary", ""), "ok": result.get("ok", True),

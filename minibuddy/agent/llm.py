@@ -35,7 +35,11 @@ class LLM:
         tc = None
         if msg.tool_calls:
             call = msg.tool_calls[0]
-            tc = {"name": call.function.name, "args": json.loads(call.function.arguments)}
+            try:
+                args = json.loads(call.function.arguments)
+            except (json.JSONDecodeError, TypeError):
+                args = {}
+            tc = {"name": call.function.name, "args": args}
         return {"content": msg.content or "", "tool_call": tc}
 
     def set_mock_plan(self, steps):
