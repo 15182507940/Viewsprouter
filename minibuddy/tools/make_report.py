@@ -1,5 +1,6 @@
 """make_report：拼装单文件 HTML 检测报告（内联 CSS+SVG，离线可看）。覆盖「出成品」类。"""
 import os
+import time
 import datetime
 from .base import Tool
 from .make_chart import radar_svg, health_values, DIMS
@@ -29,8 +30,28 @@ class MakeReport(Tool):
         os.makedirs(self.workspace, exist_ok=True)
         rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(self.workspace, f"{rid}.html")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(html)
+        tmp = path + ".tmp"
+        last_err = None
+        for _ in range(5):
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(html)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+                last_err = None
+                break
+            except PermissionError as e:
+                last_err = e
+                time.sleep(0.3)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+        if last_err:
+            raise last_err
         return {
             "ok": True,
             "summary": f"报告已生成：{path}",

@@ -1,0 +1,364 @@
+/* MiniWorkBuddy 信息茧房检测 Agent 前端
+ * 有后端时用 SSE 接真实主循环；纯前端打开时降级 MOCK。
+ */
+(function () {
+  "use strict";
+
+  const ONLINE = location.protocol.startsWith("http");
+  const API = "";
+
+  /* ================= MOCK 数据（降级用） ================= */
+  const SAMPLES = {
+    cocoon: {
+      label: "demo_cocoon.csv", records: 180,
+      userNote: "茧房型 · 娱乐游戏占 78% · 深夜过半",
+      metrics: { entropy: 0.52, diversity: 0.30, repeat_rate: 0.83, night_ratio: 0.59, finish_rate: 0.31, save_watch_gap: 0.54 },
+      category_dist: { "娱乐": 0.83, "游戏": 0.11, "科技": 0.07 },
+      psych: "你的信息摄入正在进入「舒适区坍缩」状态。83% 的观看集中在娱乐类，深夜占比 59%。收藏率远超完播率——收藏带来的「我在进步」即时奖励替代了真实学习，形成「收藏越多→焦虑越重→收藏更多」的闭环。你不是懒，是算法和大脑的奖励机制合谋了。",
+      resources: [
+        { who: "UP: 硬核科技观察", what: "每周 3 期 · 科技行业拆解", why: "替代 Top3 重复作者" },
+        { who: "关键词: 认知科学公开课", what: "每次 ≥25 分钟", why: "深夜时间置换为低刺激学习" },
+        { who: "纪录片频道: 地球脉动", what: "每周 2 期", why: "开拓娱乐之外的题材带宽" },
+      ],
+      plan: [
+        "将 22:00–02:00 观看窗口压缩 50%，22:30 设「收工提醒」，替换为 30 分钟纸质阅读。",
+        "每周固定 3 个「破壁日」，从娱乐转向科技课/纪录片，每次 ≥25 分钟。",
+        "把收藏夹 20% 改造为「本周必看」清单：看完才允许新增收藏。",
+        "关注 3–5 位跨领域 UP 主，替代重复作者中的 2 位。",
+      ],
+      verdict: { score: 32, grade: "信息亚健康", tone: "warn" },
+    },
+    balanced: {
+      label: "demo_balanced.csv", records: 180,
+      userNote: "均衡型 · 6 品类均衡 · 时段分散",
+      metrics: { entropy: 0.98, diversity: 0.82, repeat_rate: 0.13, night_ratio: 0.16, finish_rate: 0.73, save_watch_gap: 0.0 },
+      category_dist: { "科技": 0.24, "知识": 0.22, "纪录": 0.20, "生活": 0.16, "娱乐": 0.10, "游戏": 0.08 },
+      psych: "你的信息结构整体健康：品类均衡（信息熵 0.98），注意力质量良好（看完率 73%），深夜占比低，说明观看是主动选择而非被动吞噬。几乎没有「收藏焦虑」——学习转化是真实的。改进空间是适度引入 1-2 个陌生领域。",
+      resources: [
+        { who: "UP: 沙盘上的战争", what: "每周 1 期 · 历史博弈", why: "开拓 0 接触新领域" },
+        { who: "关键词: 哲学入门 15 讲", what: "每次 15 分钟起步", why: "低门槛采样陌生题材" },
+        { who: "播客: 半拿铁", what: "通勤时听", why: "碎片时间升级为信息带宽" },
+      ],
+      plan: [
+        "保持现有节奏，每周 1 个晚上改造为「主题学习夜」。",
+        "主动采样 1–2 个陌生领域（哲学、天文），每次 15 分钟起步。",
+        "把最感兴趣的三位创作者加入「深挖名单」，每周精读 1 期。",
+      ],
+      verdict: { score: 86, grade: "信息均衡", tone: "good" },
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const el = {
+    chatLog: $("chatLog"), identityInput: $("identityInput"), startBtn: $("startBtn"),
+    timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
+    sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
+    statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
+    modeBadge: $("modeBadge"),
+  };
+
+  if (ONLINE) {
+    el.modeBadge.textContent = "LIVE · 后端连接";
+    fetch(API + "/api/task", { method: "OPTIONS" }).catch(() => {});
+  } else {
+    el.modeBadge.textContent = "MOCK · 纯前端";
+  }
+
+  /* ================= 分栏拖拽 ================= */
+  const columnsEl = document.querySelector(".columns");
+  const DIV_MIN = { left: 230, mid: 280, right: 400 };
+  const colState = { c1: 330, c3: null };
+  function defaultC3() { return columnsEl ? Math.max(400, Math.round(columnsEl.clientWidth * 0.47)) : 400; }
+  function applyCols() {
+    if (!columnsEl || columnsEl.clientWidth < 720) return;
+    const usable = columnsEl.clientWidth - 16;
+    let c1 = colState.c1, c3 = colState.c3 == null ? defaultC3() : colState.c3;
+    c1 = Math.min(Math.max(c1, DIV_MIN.left), usable - DIV_MIN.mid - DIV_MIN.right);
+    c3 = Math.min(Math.max(c3, DIV_MIN.right), usable - DIV_MIN.mid - c1);
+    colState.c1 = c1; colState.c3 = c3;
+    columnsEl.style.gridTemplateColumns = `${c1}px 8px minmax(0, 1fr) 8px ${c3}px`;
+  }
+  document.querySelectorAll(".divider").forEach((div) => {
+    let dragging = null;
+    div.addEventListener("pointerdown", (e) => {
+      if (!columnsEl || columnsEl.clientWidth < 720) return;
+      dragging = { edge: div.dataset.edge, startX: e.clientX, c1: colState.c1, c3: colState.c3 == null ? defaultC3() : colState.c3 };
+      div.classList.add("dragging"); document.body.classList.add("no-select");
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    div.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - dragging.startX;
+      if (dragging.edge === "left") colState.c1 = dragging.c1 + dx;
+      else colState.c3 = dragging.c3 - dx;
+      applyCols();
+    });
+    const end = () => { if (!dragging) return; dragging = null; div.classList.remove("dragging"); document.body.classList.remove("no-select"); };
+    div.addEventListener("pointerup", end); div.addEventListener("pointercancel", end);
+    div.addEventListener("dblclick", () => { colState.c1 = 330; colState.c3 = null; columnsEl.style.gridTemplateColumns = ""; applyCols(); });
+  });
+  window.addEventListener("resize", applyCols); applyCols();
+
+  let currentSample = "cocoon";
+  let running = false, analyzed = false;
+  const talkMemory = { lastTopic: "", lastReply: "" };
+  let lastReportId = null;
+
+  document.querySelectorAll(".chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active"); currentSample = chip.dataset.sample;
+    });
+  });
+
+  /* ================= UI 公共函数 ================= */
+  function addStep(name, tool, desc) {
+    el.timelineEmpty && el.timelineEmpty.remove();
+    const card = document.createElement("div");
+    card.className = "step-card";
+    card.innerHTML = `<div class="step-node"></div><div class="step-head"><span class="step-name"></span><span class="step-tool"></span><span class="step-state"></span></div><div class="step-desc"></div>`;
+    el.timeline.appendChild(card);
+    requestAnimationFrame(() => card.classList.add("enter"));
+    const set = (cls) => card.classList.remove("step-running", "step-done", "step-error") || card.classList.add(cls);
+    const api = {
+      setInfo(n, t, d) { card.querySelector(".step-name").textContent = n; card.querySelector(".step-tool").textContent = t; card.querySelector(".step-desc").textContent = d; },
+      setState(s, txt) { card.querySelector(".step-state").textContent = txt; set("step-" + s); return card; },
+      addData(json) { const d = document.createElement("div"); d.className = "step-data"; d.textContent = json; card.appendChild(d); },
+    };
+    api.setInfo(name, tool, desc);
+    return api;
+  }
+
+  function pushMsg(who, text, typing) {
+    const wrap = document.createElement("div");
+    wrap.className = "msg " + who;
+    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "信息茧房检测 Agent"}</div><p></p></div>`;
+    const pEl = wrap.querySelector("p");
+    pEl.textContent = typing ? "思考中" : text;
+    if (typing) pEl.classList.add("typing");
+    el.chatLog.appendChild(wrap); el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    return pEl;
+  }
+
+  function setRunning(state) {
+    running = state; el.startBtn.disabled = state;
+    el.statusDot.classList.toggle("running", state);
+    el.statusText.textContent = state ? "运行中" : "空闲";
+  }
+
+  const TOOL_NAMES = {
+    read_records: ["读取观看记录", "解析 CSV 并校验字段"],
+    compute_metrics: ["计算六维指标", "调 C++ 引擎批量计算"],
+    profile_psych: ["心理画像推断", "结合指标与自述推断心理模式"],
+    search_resources: ["检索破壁资源", "匹配 UP 主/关键词/时长"],
+    make_chart: ["生成雷达图", "六维健康分 SVG"],
+    make_report: ["组装报告", "拼装单文件 HTML"],
+    finish: ["完成", ""],
+  };
+
+  /* ================= LIVE 模式（SSE 接后端） ================= */
+  async function runLive() {
+    if (running) return;
+    setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    const identity = el.identityInput.value.trim() || "匿名用户";
+    el.timeline.innerHTML = "";
+    el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
+    el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
+    pushMsg("user", `${identity}\n数据源：${currentSample === "cocoon" ? "茧房型样例" : "均衡型样例"}`);
+    pushMsg("agent", "收到，正在自主拆解步骤并调用工具，执行过程实时显示在中间栏。");
+
+    let resp;
+    try {
+      resp = await fetch(API + "/api/task", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity, sample: currentSample }),
+      });
+    } catch (e) {
+      pushMsg("agent", "后端连接失败，切换到 MOCK 模式演示。");
+      setRunning(false); runMock(); return;
+    }
+    if (!resp.ok) { pushMsg("agent", "任务提交失败：" + resp.status); setRunning(false); return; }
+    const { task_id } = await resp.json();
+
+    const es = new EventSource(API + "/api/stream/" + task_id);
+    let stepCount = 0, t0 = performance.now();
+
+    es.addEventListener("step_end", (ev) => {
+      const d = JSON.parse(ev.data);
+      stepCount++;
+      const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
+      const s = addStep(name, d.tool, desc);
+      s.setState("done", d.duration_ms + "ms");
+      if (d.summary) s.addData(d.summary);
+      el.stepCount.textContent = stepCount + " 步";
+    });
+
+    es.addEventListener("done", (ev) => {
+      const d = JSON.parse(ev.data);
+      es.close();
+      const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+      const foot = document.createElement("div");
+      foot.className = "timeline-foot";
+      foot.textContent = `✅ 完成：${stepCount} 步 · ${elapsed}s · ${d.summary || ""}`;
+      el.timeline.appendChild(foot);
+      pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
+      analyzed = true; el.sendBtn.disabled = false;
+      el.identityInput.placeholder = "就报告结果自由提问…";
+      if (d.report_id) {
+        lastReportId = d.report_id;
+        el.reportArea.innerHTML = `<iframe class="report-iframe" src="${API}/api/artifact/${d.report_id}.html"></iframe>`;
+        el.downloadBtn.disabled = false;
+      } else {
+        el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
+      }
+      setRunning(false);
+    });
+
+    es.addEventListener("error", () => {
+      es.close();
+      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); setRunning(false); }
+    });
+  }
+
+  /* ================= MOCK 模式（降级） ================= */
+  async function runMock() {
+    if (running) return;
+    setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    const s = SAMPLES[currentSample];
+    const userText = el.identityInput.value.trim() || "匿名用户";
+    el.timeline.innerHTML = "";
+    el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中…</p></div>`;
+    el.downloadBtn.disabled = true; el.stepCount.textContent = "0 / 0 步";
+    pushMsg("user", `${userText}\n数据源：${s.label}（${s.userNote}）`);
+    pushMsg("agent", `收到，正在分析「${s.label}」。（MOCK 模式，纯前端演示）`);
+
+    const steps = [];
+    const tick = () => { el.stepCount.textContent = `${steps.length} 步`; };
+    const step = (n, t, d) => { const c = addStep(n, t, d); steps.push(c); return c; };
+
+    step("任务拆解", "planner", "拆解为可执行子任务"); await sleep(600); steps[steps.length-1].setState("done",""); steps[steps.length-1].addData("→ 读取/算指标/心理画像/破壁/图表/报告"); tick();
+    const r = step("读取记录", "read_records", "解析 CSV"); await sleep(500); r.setState("done",""); r.addData(`✓ ${s.records} 条 · 9 字段校验通过`); tick();
+    const c = step("计算六维指标", "compute_metrics", "调 C++ 引擎"); await sleep(500); c.setState("done",""); c.addData(JSON.stringify(s.metrics,null,1)); tick();
+    const p = step("心理画像", "profile_psych", "推断心理模式"); await sleep(700); p.setState("done",""); p.addData("→ " + s.psych.slice(0,50) + "…"); tick();
+    const sr = step("破壁检索", "search_resources", "匹配 UP 主"); await sleep(500); sr.setState("done",""); tick();
+    const ch = step("雷达图", "make_chart", "SVG"); await sleep(400); ch.setState("done",""); tick();
+    const rp = step("组装报告", "make_report", "HTML"); await sleep(600); rp.setState("done",""); tick();
+
+    const foot = document.createElement("div"); foot.className = "timeline-foot";
+    foot.textContent = `✅ 完成：${steps.length} 步 · 报告已生成`;
+    el.timeline.appendChild(foot);
+    pushMsg("agent", `检测完成。结论「${s.verdict.grade}」，报告在右侧。`);
+    analyzed = true; el.sendBtn.disabled = false;
+    el.identityInput.placeholder = "就报告结果自由提问…";
+    renderMockReport(s); el.downloadBtn.disabled = false;
+    setRunning(false);
+  }
+
+  /* ================= MOCK 报告渲染 ================= */
+  function healthValues(s) {
+    const m = s.metrics;
+    return [["视野广度",m.entropy],["内容多样",m.diversity],["作者多元",1-m.repeat_rate],["时段健康",1-m.night_ratio],["学习完成",m.finish_rate],["收藏克制",1-m.save_watch_gap]];
+  }
+  function radarSVG(s, size=236) {
+    const R=size*0.335, cx=size/2, cy=(size+34)/2-4, n=6, pts=[];
+    for (let i=0;i<n;i++){const a=-Math.PI/2+i*2*Math.PI/n; pts.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}
+    const good=s.verdict.tone==="good", fill=good?"#34d399":"#f59e0b", fs=good?"rgba(52,211,153,0.28)":"rgba(245,158,11,0.28)";
+    let g="",sp="",lb="";
+    for (const r of [0.25,0.5,0.75,1]) g+=`<polygon points="${pts.map(([x,y])=>(cx+(x-cx)*r)+","+(cy+(y-cy)*r)).join(" ")}" fill="none" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`;
+    sp=pts.map(([x,y])=>`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`).join("");
+    lb=healthValues(s).map((h,i)=>{const [x,y]=pts[i],lx=cx+(x-cx)*1.14,ly=cy+(y-cy)*1.14,an=lx<cx-6?"end":lx>cx+6?"start":"middle";return `<text x="${lx}" y="${ly}" font-size="9.5" fill="#6b7280" text-anchor="${an}" dominant-baseline="middle">${h[0]}</text>`;}).join("");
+    const dp=healthValues(s).map((h,i)=>{const [x,y]=pts[i];return (cx+(x-cx)*h[1]*0.94)+","+(cy+(y-cy)*h[1]*0.94);}).join(" ");
+    return `<svg viewBox="0 0 ${size} ${size+34}" style="width:${size-14}px"><polygon points="${dp}" fill="${fs}" stroke="${fill}" stroke-width="2"/>${g}${sp}${lb}</svg>`;
+  }
+  function renderMockReport(s) {
+    const m=s.metrics, rows=healthValues(s).map(([l,v])=>`<tr><td>${l}</td><td class="bar-cell"><div class="bar ${v>0.5?"":"warn"}"><i style="width:${Math.round(v*100)}%"></i></div></td><td class="num">${Math.round(v*100)}%</td></tr>`).join("");
+    const dist=Object.entries(s.category_dist).map(([k,v])=>`${k} ${Math.round(v*100)}%`).join(" · ");
+    const plan=s.plan.map(p=>`<li>${p}</li>`).join(""), res=s.resources.map(r=>`<li><b>${r.who}</b>：${r.what} <span style="color:#6b7280">(${r.why})</span></li>`).join("");
+    const sheet=document.createElement("div"); sheet.className="report-sheet";
+    sheet.innerHTML=`<div class="sheet-head"><h3>信息茧房检测报告</h3><div class="sheet-meta"><span>${s.label}</span><span>${new Date().toLocaleString("zh-CN")}</span></div></div>
+      <h4><span class="sec-no">1</span>信息营养雷达图</h4><div class="radar-wrap">${radarSVG(s)}</div>
+      <h4><span class="sec-no">2</span>数据画像</h4><table class="metrics">${rows}</table><p style="font-size:11.5px;color:#6b7280;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#6b7280;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
+      <h4><span class="sec-no">3</span>心理画像 <span style="font-size:9.5px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4><div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
+      <h4><span class="sec-no">4</span>破壁方案</h4><ul class="plan">${plan}</ul><p style="font-size:11px;color:#6b7280;margin:10px 0 4px">配套资源：</p><ul class="plan">${res}</ul>
+      <div class="sheet-foot">MiniWorkBuddy · MOCK 演示数据</div>`;
+    el.reportArea.innerHTML=""; el.reportArea.appendChild(sheet);
+  }
+  function downloadMockReport(s) {
+    const style=`body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}.sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h3{margin:0 0 6px;font-size:22px}.meta{font-size:12.5px;color:#6b7280;margin-bottom:20px}h4{font-size:14.5px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}table{width:100%;border-collapse:collapse;font-size:13.5px}td{padding:5px 6px;border-bottom:1px solid #e5e7eb}.bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}.bar>i{display:block;height:100%;border-radius:99px;background:#059669}.bar.warn>i{background:#d97706}.num{width:60px;text-align:right;font-weight:700}.insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.85}ul.plan{list-style:none;padding:0;margin:0}ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:14px;line-height:1.6;position:relative}ul.plan li:before{content:"";position:absolute;left:2px;top:13px;width:7px;height:7px;border-radius:50%;background:#059669}.tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}`;
+    const sheet = el.reportArea.querySelector(".report-sheet");
+    const html=`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>${style}</style></head><body><div class="sheet">${sheet ? sheet.innerHTML : ""}</div></body></html>`;
+    const blob=new Blob([html],{type:"text/html;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download=`minibuddy-报告-${s.label.replace(".csv","")}.html`;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+  }
+
+  /* ================= 下载按钮 ================= */
+  el.downloadBtn.addEventListener("click", () => {
+    if (ONLINE && lastReportId) {
+      const a = document.createElement("a");
+      a.href = `${API}/api/artifact/${lastReportId}.html`;
+      a.download = `minibuddy-报告-${lastReportId}.html`;
+      a.click();
+    } else {
+      downloadMockReport(SAMPLES[currentSample]);
+    }
+  });
+
+  /* ================= 开始检测 ================= */
+  el.startBtn.addEventListener("click", () => { if (ONLINE) runLive(); else runMock(); });
+
+  /* ================= 输入框拖拽 + 发送 ================= */
+  const inputGrip = document.querySelector(".input-grip");
+  let gripDrag = null;
+  inputGrip.addEventListener("pointerdown", (e) => {
+    gripDrag = { startY: e.clientY, startH: el.identityInput.offsetHeight };
+    inputGrip.classList.add("dragging"); document.body.classList.add("no-select");
+    try { inputGrip.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  inputGrip.addEventListener("pointermove", (e) => {
+    if (!gripDrag) return;
+    el.identityInput.style.height = Math.max(58, Math.min(260, gripDrag.startH + gripDrag.startY - e.clientY)) + "px";
+  });
+  const endGrip = () => { if (!gripDrag) return; gripDrag = null; inputGrip.classList.remove("dragging"); document.body.classList.remove("no-select"); };
+  inputGrip.addEventListener("pointerup", endGrip); inputGrip.addEventListener("pointercancel", endGrip);
+
+  el.sendBtn.addEventListener("click", sendFree);
+  el.identityInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFree(); }
+  });
+
+  function sendFree() {
+    const text = el.identityInput.value.trim();
+    if (!text) return;
+    el.identityInput.value = "";
+    pushMsg("user", text);
+    if (!analyzed) { pushMsg("agent", "还没有检测报告——先点「开始检测」跑一份。"); return; }
+    const p = pushMsg("agent", "思考中", true);
+    setTimeout(() => { p.classList.remove("typing"); p.textContent = agentReply(text); el.chatLog.scrollTop = el.chatLog.scrollHeight; }, 600 + Math.random() * 800);
+  }
+
+  function pct(v) { return Math.round(v * 100) + "%"; }
+  function agentReply(raw) {
+    const s = SAMPLES[currentSample], m = s.metrics, t = raw.trim();
+    const has = (...res) => res.some((r) => r.test(t));
+    let reply = "";
+    if (has(/指标|雷达|六维|得分/)) {
+      const dims = healthValues(s).sort((a, b) => a[1] - b[1]);
+      reply = `六维里「${dims[0][0]}」(${pct(dims[0][1])}) 是最短板，最强是「${dims[5][0]}」(${pct(dims[5][1])})。判定「${s.verdict.grade}」。`;
+    } else if (has(/方案|破壁|怎么改|行动/)) {
+      reply = `报告给了 ${s.plan.length} 条动作，性价比最高：「${s.plan[0]}」`;
+    } else if (has(/心理|画像|本质/)) {
+      reply = s.verdict.tone === "good" ? "你的观看是主动选择，收藏与学习互相印证，属健康循环。" : "你处在「收藏安慰」回路——收藏替代了真实学习，越收藏越焦虑。";
+    } else if (has(/数据|样本|分布/)) {
+      reply = `本次 ${s.label}，${s.records} 条。品类：${Object.entries(s.category_dist).map(d => d[0] + " " + pct(d[1])).join("、")}。`;
+    } else {
+      reply = `关于「${t.slice(0, 18)}」，建议从短板入手：${s.plan[0]}`;
+    }
+    const prev = (has(/刚刚|上面|之前/) && talkMemory.lastTopic) ? `\n（接上次「${talkMemory.lastTopic}」）` : "";
+    talkMemory.lastTopic = t.slice(0, 14); talkMemory.lastReply = reply.slice(0, 36);
+    return reply + prev;
+  }
+})();

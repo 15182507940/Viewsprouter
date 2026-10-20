@@ -1,0 +1,47 @@
+"""验证后端 Flask 路由 + SSE 流（MOCK 模式），覆盖茧房型 + 均衡型两份样例。"""
+import os, sys, json, glob
+os.environ["MOCK_MODE"] = "true"
+sys.path.insert(0, ".")
+import app as A
+
+c = A.app.test_client()
+
+r = c.get("/")
+print("首页:", r.status_code, len(r.data), "bytes")
+assert r.status_code == 200 and b"MiniWorkBuddy" in r.data
+
+for sample in ["cocoon", "balanced"]:
+    r = c.post("/api/task", json={"identity": "大三学生", "sample": sample})
+    print(f"\n[{sample}] 提交任务:", r.status_code, r.get_json())
+    tid = r.get_json()["task_id"]
+
+    r = c.get("/api/stream/" + tid)
+    print(f"[{sample}] SSE 状态:", r.status_code)
+    events = []
+    tools_used = []
+    for line in r.data.decode("utf-8").split("\n"):
+        if line.startswith("event:"):
+            events.append(line.split(":", 1)[1].strip())
+        if line.startswith("data:"):
+            d = json.loads(line[5:].strip())
+            if "tool" in d:
+                tools_used.append(d["tool"])
+            if "message" in d and "error" in events[-1:]:
+                print(f"[{sample}] ERROR:", d["message"][:200])
+    print(f"[{sample}] SSE 事件:", events)
+    print(f"[{sample}] 工具链:", " → ".join(tools_used))
+    assert "done" in events, f"{sample} 应有 done 事件"
+    assert len(tools_used) == 6, f"{sample} 应跑 6 步工具"
+
+reports = glob.glob(os.path.join(A.WORKSPACE, "*.html"))
+print(f"\nworkspace 报告数: {len(reports)}")
+assert len(reports) >= 2, "应已生成至少 2 份报告"
+
+for rp in reports:
+    with open(rp, encoding="utf-8") as f:
+        html = f.read()
+    assert "信息茧房检测报告" in html
+    assert "雷达图" in html
+    print(f"  报告 {os.path.basename(rp)}: {len(html)} bytes, 含雷达图+心理画像 ✓")
+
+print("\n=== 后端路由 + SSE 双样例验证通过 ===")
