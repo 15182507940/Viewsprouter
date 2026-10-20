@@ -168,7 +168,7 @@ body.no-select { user-select: none; cursor: col-resize; }
   background: rgba(10, 11, 13, 0.6);
 }
 .dialog-input textarea {
-  width: 100%; resize: none;
+  width: 100%; resize: vertical; min-height: 58px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);

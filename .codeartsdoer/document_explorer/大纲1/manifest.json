@@ -1,0 +1,16 @@
+{
+  "file": "c:\\Users\\49982\\Desktop\\大纲1.docx",
+  "file_type": "docx",
+  "assets_dir": "D:\\My Boys\\信息破茧\\.codeartsdoer\\document_explorer\\大纲1",
+  "outline": [
+    "这是一款“信息营养体检，信息茧房检测”Agent。"
+  ],
+  "stats": {
+    "paragraphs": 3,
+    "headings": 1,
+    "words": 3,
+    "images": 0
+  },
+  "text": "这是一款“信息营养体检，信息茧房检测”Agent。\n\n用户负责介绍自己的身份（定位），和关于（打破信息壁垒，开拓新爱好，学习新技能）相关的需求，并提供对应视频平台名，并在引导下登录账号提供相关数据；agent负责分析信息摄取记录，然后提供内容分析、信息破壁的方案。\n\n产品核心在于对视频记录（显性）和用户心理（隐性）等信息的解读能力，和做出准确解读后针对性提出个性化的信息摄取优化方案。",
+  "images": []
+}
