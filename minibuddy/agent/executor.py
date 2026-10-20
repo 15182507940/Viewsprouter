@@ -1,0 +1,29 @@
+"""工具分发 + 危险操作确认。单次执行，重试由主循环控制。"""
+
+
+class Executor:
+    def __init__(self, tools):
+        """tools: {name: tool_instance}，每个 tool 需实现 run(**args) 和 schema()。"""
+        self.tools = tools
+        self.needs_confirm = {"make_report"}
+
+    def schema(self):
+        """生成 OpenAI function calling 工具描述列表。"""
+        return [t.schema() for t in self.tools.values()]
+
+    def run(self, name, args, on_confirm=None):
+        """单次执行工具。返回 {ok, summary, data, artifacts} 或抛异常。"""
+        tool = self.tools.get(name)
+        if tool is None:
+            return {"ok": False, "summary": f"未知工具 {name}", "data": {}, "artifacts": []}
+        if name in self.needs_confirm and on_confirm:
+            if not on_confirm(f"即将执行 {name}，是否继续？"):
+                return {"ok": False, "summary": "用户取消", "data": {}, "artifacts": []}
+        result = tool.run(**(args or {}))
+        if not isinstance(result, dict):
+            result = {"ok": True, "summary": str(result), "data": {}, "artifacts": []}
+        result.setdefault("ok", True)
+        result.setdefault("summary", "")
+        result.setdefault("data", {})
+        result.setdefault("artifacts", [])
+        return result
