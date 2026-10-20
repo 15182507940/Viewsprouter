@@ -338,13 +338,12 @@
     if (!text) return;
     el.identityInput.value = "";
     pushMsg("user", text);
-    if (!analyzed) { pushMsg("agent", "还没有检测报告——先点「开始检测」跑一份。"); return; }
     const p = pushMsg("agent", "思考中", true);
-    if (ONLINE && lastReportId) {
+    if (ONLINE) {
       chatHistory.push({ role: "user", content: text });
       fetch(API + "/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, report_id: lastReportId, history: chatHistory }),
+        body: JSON.stringify({ message: text, report_id: lastReportId || "", history: chatHistory }),
       })
         .then((r) => r.json())
         .then((d) => {

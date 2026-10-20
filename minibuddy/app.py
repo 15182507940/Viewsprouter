@@ -235,25 +235,30 @@ def chat():
         return jsonify({"error": "消息为空"}), 400
 
     ctx = chat_contexts.get(report_id)
-    if not ctx:
-        return jsonify({"reply": "请先完成检测，再就报告结果提问。"})
-
     llm = build_llm()
+
     if getattr(llm, "mock", False):
         return jsonify({"reply": _mock_chat_reply(message, ctx)})
 
-    m = ctx["metrics"]
-    sys_prompt = (
-        "你是「信息茧房检测 Agent」的对话助手。用户已完成检测，现在就报告结果自由提问。\n\n"
-        f"用户身份：{ctx['identity']}\n"
-        f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
-        f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
-        f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
-        f"心理画像：{ctx['psych']}\n"
-        f"破壁方案：{'; '.join(ctx['plan'])}\n"
-        f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
-        "请基于报告上下文回答，语言简洁、具体、有行动指导性。不要编造报告外的数据。"
-    )
+    if ctx:
+        m = ctx["metrics"]
+        sys_prompt = (
+            "你是「信息茧房检测 Agent」的对话助手。用户已完成检测，可以就报告结果提问，也可以自由聊天。\n\n"
+            f"用户身份：{ctx['identity']}\n"
+            f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
+            f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
+            f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
+            f"心理画像：{ctx['psych']}\n"
+            f"破壁方案：{'; '.join(ctx['plan'])}\n"
+            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
+            "有报告相关问题时基于报告上下文回答，闲聊时正常对话。语言简洁、有行动指导性。"
+        )
+    else:
+        sys_prompt = (
+            "你是「信息茧房检测 Agent」。用户可以随时和你自由对话。\n"
+            "如果用户想做信息茧房检测，引导他点击「开始检测」选择样例数据。\n"
+            "否则正常聊天，语言简洁友好。"
+        )
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
         messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
@@ -268,8 +273,12 @@ def chat():
 
 
 def _mock_chat_reply(message, ctx):
-    m = ctx["metrics"]
     t = message
+    if not ctx:
+        if any(k in t for k in "检测 分析 茧房".split()):
+            return "想做检测？点击「开始检测」选择样例数据即可。"
+        return f"收到「{t[:20]}」。（MOCK 模式，配 DeepSeek API 可自由对话）"
+    m = ctx["metrics"]
     if any(k in t for k in "指标 雷达 六维 得分".split()):
         return f"六维指标：熵{m.get('entropy',0):.2f}、多样性{m.get('diversity',0):.2f}、看完率{m.get('finish_rate',0):.2f}。最短板决定整体判定。"
     if any(k in t for k in "方案 破壁 怎么改 行动".split()):

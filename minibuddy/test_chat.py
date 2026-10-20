@@ -39,7 +39,10 @@ for q in questions:
 r = c.post("/api/chat", json={"message": "", "report_id": report_id})
 assert r.status_code == 400, "空消息应返回 400"
 
-r = c.post("/api/chat", json={"message": "test", "report_id": "nonexistent"})
-assert "先完成检测" in r.get_json().get("reply", ""), "未知 report_id 应提示先检测"
+r = c.post("/api/chat", json={"message": "你好", "report_id": "nonexistent"})
+assert r.status_code == 200 and "reply" in r.get_json(), "无报告也应能对话"
+
+r = c.post("/api/chat", json={"message": "随便聊聊", "report_id": ""})
+assert r.status_code == 200 and len(r.get_json().get("reply", "")) > 0, "空 report_id 也应能对话"
 
 print("\n=== /api/chat 对话端点验证通过 ===")
