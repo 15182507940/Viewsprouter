@@ -41,7 +41,21 @@ if not exist ".env" (
 
 echo.
 echo 正在安装依赖...
-pip install -q -r requirements.txt 2>nul
+pip install -q -r requirements.txt
+if errorlevel 1 (
+    echo [X] 依赖安装失败，请手动执行: pip install -r requirements.txt
+    echo     常见原因：pip 版本过旧 / 网络不通 / Python 未加入 PATH
+    pause
+    exit /b 1
+)
+
+python -c "import flask, openai, dotenv, requests" 2>nul
+if errorlevel 1 (
+    echo [X] 关键依赖缺失（flask / openai / python-dotenv / requests）
+    echo     请手动执行: pip install -r requirements.txt
+    pause
+    exit /b 1
+)
 
 echo.
 echo ============================================
