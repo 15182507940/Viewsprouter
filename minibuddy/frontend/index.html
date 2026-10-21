@@ -49,8 +49,9 @@
           </div>
         </div>
 
-        <div class="dialog-input">
+        <div class="dialog-input" id="dropZone">
           <div class="input-grip" title="拖动调整输入框高度" aria-hidden="true"></div>
+          <div id="fileList" class="file-list"></div>
           <textarea id="identityInput" rows="3" spellcheck="false" placeholder="随时可以对话：提问、闲聊、或描述身份后点开始检测…"></textarea>
           <div class="input-actions">
             <div class="sample-switch" role="group" aria-label="选择数据源">
@@ -58,7 +59,9 @@
               <button type="button" class="chip active" data-sample="cocoon">茧房型样例</button>
               <button type="button" class="chip" data-sample="balanced">均衡型样例</button>
             </div>
+            <input type="file" id="fileInput" multiple style="display:none">
             <div class="btn-group">
+              <button type="button" id="uploadBtn" class="upload-btn" title="上传附件">📎</button>
               <button type="button" id="sendBtn" class="send-btn">发送 <kbd>↵</kbd></button>
               <button type="button" id="startBtn" class="primary-btn">
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2 L10 6 L14 7 L11 10 L12 14 L8 12 L4 14 L5 10 L2 7 L6 6 Z"/></svg>

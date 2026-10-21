@@ -57,7 +57,9 @@
     sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
     modeBadge: $("modeBadge"),
+    fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
   };
+  let pendingFiles = [];
 
   if (ONLINE) {
     el.modeBadge.textContent = "LIVE · 后端连接";
@@ -333,6 +335,42 @@
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFree(); }
   });
 
+  const TEXT_EXTS = ["txt","md","markdown","csv","json","html","htm","xml","py","js","ts","java","c","cpp","h","hpp","css","scss","sql","log","yml","yaml","svg","go","rs","rb","php","sh","bat","ini","toml","vue","jsx","tsx","r","scala","kt","swift","dart","lua","pl","pm","tex","bib","env","gitignore","dockerfile","makefile"];
+  function handleFiles(files) {
+    for (const f of files) {
+      if (f.size > 512 * 1024) { alert(`${f.name} 太大了（>512KB），请选小一点的文件`); continue; }
+      const ext = (f.name.split(".").pop() || "").toLowerCase();
+      const isText = TEXT_EXTS.includes(ext) || f.type.startsWith("text/") || f.type === "application/json";
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        pendingFiles.push({ filename: f.name, content: e.target.result, isText });
+        renderFileList();
+      };
+      if (isText) reader.readAsText(f);
+      else reader.readAsDataURL(f);
+    }
+  }
+  function renderFileList() {
+    el.fileList.innerHTML = "";
+    pendingFiles.forEach((f, i) => {
+      const tag = document.createElement("span");
+      tag.className = "file-tag";
+      tag.innerHTML = `📎 ${f.filename} <span class="remove" data-i="${i}">✕</span>`;
+      el.fileList.appendChild(tag);
+    });
+    el.fileList.querySelectorAll(".remove").forEach((r) => {
+      r.addEventListener("click", () => { pendingFiles.splice(+r.dataset.i, 1); renderFileList(); });
+    });
+  }
+  el.uploadBtn.addEventListener("click", () => el.fileInput.click());
+  el.fileInput.addEventListener("change", () => { handleFiles(el.fileInput.files); el.fileInput.value = ""; });
+  el.dropZone.addEventListener("dragover", (e) => { e.preventDefault(); el.dropZone.classList.add("dragover"); });
+  el.dropZone.addEventListener("dragleave", () => el.dropZone.classList.remove("dragover"));
+  el.dropZone.addEventListener("drop", (e) => {
+    e.preventDefault(); el.dropZone.classList.remove("dragover");
+    if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+  });
+
   function sendFree() {
     const text = el.identityInput.value.trim();
     if (!text) return;
@@ -341,11 +379,14 @@
     const p = pushMsg("agent", "思考中", true);
     if (ONLINE) {
       chatHistory.push({ role: "user", content: text });
+      const attachments = pendingFiles.map((f) => ({ filename: f.filename, content: f.isText ? f.content : "[二进制文件]", isText: f.isText }));
+      pendingFiles = []; renderFileList();
       fetch(API + "/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: text, report_id: lastReportId || "", history: chatHistory,
           page_state: { sample: currentSample, analyzed: analyzed, identity: el.identityInput.placeholder },
+          attachments,
         }),
       })
         .then((r) => r.json())

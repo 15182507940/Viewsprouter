@@ -235,6 +235,7 @@ def chat():
     report_id = data.get("report_id", "")
     history = data.get("history", [])
     page_state = data.get("page_state", {})
+    attachments = data.get("attachments", [])
     if not message:
         return jsonify({"error": "消息为空"}), 400
 
@@ -284,6 +285,13 @@ def chat():
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
         messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
+    if attachments:
+        attach_text = "\n".join(
+            f"[附件 {a['filename']}]\n{a['content'][:4000]}"
+            for a in attachments if a.get("isText") and a.get("content")
+        )
+        if attach_text:
+            message = f"{message}\n\n---\n以下是用户上传的附件内容：\n{attach_text}"
     messages.append({"role": "user", "content": message})
 
     office_tools = {
