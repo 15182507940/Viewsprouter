@@ -50,6 +50,15 @@ app = Flask(__name__, static_folder="frontend", static_url_path="")
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 
+PRIVACY_TEXT = (
+    "MiniWorkBuddy 隐私声明：\n"
+    "1. 仅分析你本人的信息摄入习惯，不收集/存储/传播他人数据。\n"
+    "2. 数据仅在本地分析，检测完成后自动删除，不上传第三方。\n"
+    "3. 推荐浏览器插件方式（数据本地处理），Cookie 方式风险自担。\n"
+    "4. 不保存登录凭证，分析完毕即丢弃。\n"
+    "5. 你有权随时停止使用并要求删除数据。"
+)
+
 
 def build_llm():
     if MOCK_MODE or not os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_API_KEY", "").startswith("sk-在此"):
@@ -500,6 +509,26 @@ def bilibili_cookie():
     print(f"B站Cookie方式获取成功：{len(rows)} 条记录（用户：{username}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
                      "history_count": len(history), "fav_count": len(favorites)})
+
+
+@app.route("/api/privacy")
+def privacy():
+    return jsonify({"notice": PRIVACY_TEXT})
+
+
+@app.route("/api/cleanup", methods=["POST"])
+def cleanup():
+    """检测完成后删除用户数据。"""
+    for key in ["bilibili"]:
+        p = SAMPLES.get(key)
+        if p and os.path.exists(p) and "bilibili" in p:
+            try:
+                os.remove(p)
+                print(f"已删除用户数据：{p}")
+            except OSError:
+                pass
+            SAMPLES.pop(key, None)
+    return jsonify({"ok": True})
 
 
 @app.route("/")

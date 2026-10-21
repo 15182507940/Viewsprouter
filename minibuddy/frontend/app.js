@@ -111,22 +111,51 @@
   let chatHistory = [];
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
+
+  const PRIVACY_NOTICE =
+    "📋 隐私声明与免责条款\n\n" +
+    "1. 本工具仅用于分析你本人的信息摄入习惯，不收集、不存储、不传播他人数据。\n" +
+    "2. 你的 B站数据仅在本地分析，检测完成后自动删除，不上传到任何第三方服务器。\n" +
+    "3. 推荐使用「浏览器插件」方式（数据在本地处理），Cookie 方式需你自行承担风险。\n" +
+    "4. 本工具不保存你的登录凭证，分析完毕即丢弃。\n" +
+    "5. 你有权随时停止使用并要求删除数据。\n\n" +
+    "点击「确定」表示你已阅读并同意以上条款。";
+
+  function checkPrivacy() {
+    if (localStorage.getItem("mw_agreed") === "1") return true;
+    const ok = confirm(PRIVACY_NOTICE);
+    if (ok) localStorage.setItem("mw_agreed", "1");
+    return ok;
+  }
+
   biliBtn.addEventListener("click", async () => {
+    if (!checkPrivacy()) return;
     currentSample = "bilibili";
     biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
+    const method = confirm(
+      "选择获取方式：\n\n" +
+      "「确定」= 浏览器插件（推荐，更安全）\n" +
+      "  数据在浏览器本地处理，不传凭证\n\n" +
+      "「取消」= Cookie 方式（快捷，有风险）\n" +
+      "  需粘贴 SESSDATA，仅供个人使用"
+    );
+    if (method) {
+      window.open("https://www.bilibili.com?minibuddy=1", "_blank");
+      pushMsg("agent", "已打开 B站！登录后点浏览器右上角插件图标 →「开始采集」，完成后自动跳回。\n还没装插件？点「🔧 安装插件」一键安装！");
+      return;
+    }
     const sessdata = prompt(
-      "获取 B站数据（无需安装插件！）\n\n" +
-      "步骤：\n" +
-      "1. 打开 bilibili.com 并登录\n" +
-      "2. 按 F12 → Application → Cookies → bilibili.com\n" +
-      "3. 找到 SESSDATA，复制它的值\n" +
-      "4. 粘贴到下面：\n\n" +
-      "（只读浏览记录和收藏夹，不会存储密码）",
+      "⚠️ Cookie 方式风险提示\n\n" +
+      "此方式需粘贴 SESSDATA，仅供个人分析使用，风险自担。\n" +
+      "B站可能视为自动化访问，建议用完即换密码。\n\n" +
+      "获取步骤：\n" +
+      "1. bilibili.com 登录 → F12 → Application → Cookies\n" +
+      "2. 找到 SESSDATA → 复制值 → 粘贴到下面：",
       ""
     );
     if (!sessdata) return;
     pushMsg("user", "获取B站数据（Cookie方式）");
-    const p = pushMsg("agent", "正在用 Cookie 获取你的 B站数据...", true);
+    const p = pushMsg("agent", "正在获取你的 B站数据...", true);
     try {
       const r = await fetch(API + "/api/bilibili-cookie", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -135,7 +164,7 @@
       const d = await r.json();
       p.classList.remove("typing");
       if (d.ok) {
-        p.textContent = `获取成功！${d.username} 的 B站数据：${d.history_count} 条浏览记录 + ${d.fav_count} 条收藏（共 ${d.count} 条）。现在可以点「开始检测」了 🎉`;
+        p.textContent = `获取成功！${d.username}：${d.history_count} 条浏览 + ${d.fav_count} 条收藏。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
         dataReady = true; el.startBtn.disabled = false;
       } else {
         p.textContent = `获取失败：${d.error}`;
@@ -272,6 +301,7 @@
       el.timeline.appendChild(foot);
       pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
       analyzed = true; el.sendBtn.disabled = false;
+      if (ONLINE) fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
       el.identityInput.placeholder = "就报告结果自由提问…";
       if (d.report_id) {
         lastReportId = d.report_id;
