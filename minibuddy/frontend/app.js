@@ -181,10 +181,18 @@
     pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先试试 B 站吧 🎵");
   });
   installExtBtn.addEventListener("click", () => {
-    const a = document.createElement("a");
-    a.href = (ONLINE ? API : "") + "/api/extension";
-    a.download = "minibuddy-bilibili-extension.zip";
-    a.click();
+    const url = (ONLINE ? API : "") + "/api/extension";
+    fetch(url).then((r) => r.blob()).then((blob) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "minibuddy-bilibili-extension.zip";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(a.href);
+    }).catch(() => {
+      window.open(url, "_blank");
+    });
     pushMsg("agent",
       "插件 zip 已开始下载！按以下步骤安装：\n\n" +
       "1️⃣ 解压下载的 zip 文件到任意目录\n" +
