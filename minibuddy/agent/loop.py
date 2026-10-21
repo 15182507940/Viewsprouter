@@ -12,6 +12,7 @@ import time
 
 MAX_STEPS = 10
 MAX_RETRY = 2
+MAX_NUDGE = 2   # 模型没调工具就收尾时，最多催它 2 次
 
 SYSTEM_PROMPT = """你是 MiniWorkBuddy 信息茧房检测 Agent。用户会给你身份描述和观看记录。
 你的职责：自主拆解步骤、调用工具、交付一份信息茧房检测报告。
@@ -19,8 +20,8 @@ SYSTEM_PROMPT = """你是 MiniWorkBuddy 信息茧房检测 Agent。用户会给�
 可用工具：
 - read_records(path): 读取观看记录 CSV，返回记录数和品类
 - compute_metrics(path): 计算六维信息营养指标，返回 entropy/diversity/repeat_rate/night_ratio/finish_rate/save_watch_gap
-- profile_psych(metrics, identity): 结合指标与自述推断心理画像，metrics 传上一步 compute_metrics 返回的完整 dict
-- search_resources(metrics, identity): 按破壁方向检索资源，metrics 传上一步的完整 dict
+- profile_psych(metrics, identity, path): 结合指标与自述推断心理画像；metrics 传上一步 compute_metrics 返回的完整 dict，path 传 CSV 路径（用于引用真实的UP主/视频标题）
+- search_resources(metrics, identity, path): 按破壁方向生成资源与动作；metrics 传上一步的完整 dict，path 传同一路径
 - make_chart(metrics): 生成雷达图 SVG，metrics 传完整 dict
 - make_report(metrics, psych, resources, plan, identity): 拼装 HTML 报告，metrics 传完整 dict，psych 传 profile_psych 返回的 psych 文本，resources 传 search_resources 返回的 resources 列表，plan 传 plan 列表
 - finish: 全部完成
@@ -28,7 +29,7 @@ SYSTEM_PROMPT = """你是 MiniWorkBuddy 信息茧房检测 Agent。用户会给�
 关键规则：
 1. 按顺序调用：read_records → compute_metrics → profile_psych → search_resources → make_chart → make_report → finish
 2. 每一步的工具返回结果会以 [工具 xxx 返回] 格式出现在对话里，从中提取参数传给下一步
-3. metrics 参数需要传完整的 dict（从 compute_metrics 返回结果中复制）
+3. metrics 参数需要传完整的 dict（从 compute_metrics 返回结果中复制），path 参数始终传用户给的 CSV 路径
 4. 最多 10 步，全部完成时调用 finish"""
 
 
@@ -51,6 +52,7 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
     mem = Memory()
     mem.add_system(SYSTEM_PROMPT)
     mem.add_user(f"身份描述：{identity}\n任务：{task}")
+    nudges = 0
 
     for step in range(MAX_STEPS):
         # 【思考】带着上下文调模型，决定下一步
@@ -59,6 +61,14 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
         tc = decision.get("tool_call")
         if not tc or tc["name"] == "finish":
+            # 模型没调工具就想收尾：先催一次，避免「只回一段文字、报告没生成」被当成完成
+            if not tc and nudges < MAX_NUDGE and step < MAX_STEPS - 1:
+                nudges += 1
+                mem.add_user(
+                    "你还没有交付最终文件。请继续调用下一个工具；"
+                    "若所有步骤都已完成，请调用 finish。只回复文字不算完成。"
+                )
+                continue
             summary = decision["content"] or "检测完成"
             if on_done:
                 on_done(summary, step + 1)

@@ -2,12 +2,17 @@
 不联网、不需要 cookie，验证字段映射、CSV 清洗、指标合理性、端到端报告。
 运行：python test_bili_data.py
 """
-import os, sys, json, random, datetime, csv, subprocess
+import os, sys, json, random, datetime, csv, subprocess, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.chdir(HERE)
 os.environ["MOCK_MODE"] = "true"
 import app as A
+
+# 隔离：测试写到独立临时目录，绝不覆盖用户真实采集的 bilibili_records.csv
+A.WORKSPACE = tempfile.mkdtemp(prefix="minibuddy-test-")
+A.SAMPLES.pop("bilibili", None)
+print(f"[测试工作区] {A.WORKSPACE}")
 
 random.seed(7)
 CATS = ["知识", "科技", "游戏", "娱乐", "生活", "影视"]
@@ -178,5 +183,40 @@ assert m5["progress_missing"] == 10, "progress=-1 的记录应被计为进度缺
 assert m5["finish_known"] == 10, "分母应只剩 10 条有效记录"
 assert abs(m5["finish_rate"] - 0.5) < 0.01, "有效记录中 5 条看完，完播率应为 50%"
 
+print("\n[8] 画像/方案必须引用真实记录，不得残留模板；判定按短板优先")
+from tools.search_resources import SearchResources
+from tools.profile_psych import ProfilePsych
+from tools.make_report import MakeReport
+
+src = A.SAMPLES["bilibili"]
+metrics_one = engine(src)
+sr = SearchResources(llm=None).run(metrics=metrics_one, identity="大三学生", path=src)
+sr_text = json.dumps(sr["data"], ensure_ascii=False)
+real_authors = {r["author"] for r in csv.DictReader(open(src, encoding="utf-8-sig"))}
+cited = [a for a in real_authors if a in sr_text]
+print(f"   方案引用真实UP主: {cited[:3]}  来源={sr['data']['source']}")
+assert sr["data"]["source"].startswith("规则引擎"), "无模型时应走规则生成"
+assert cited, "方案必须引用至少一位真实 UP 主"
+for bad in ["沙盘上的战争", "半拿铁", "硬核科技观察", "地球脉动"]:
+    assert bad not in sr_text, f"不应残留模板文案: {bad}"
+assert "保持现有节奏" not in sr_text, "不应残留旧模板句"
+
+pp = ProfilePsych(llm=None).run(metrics=metrics_one, identity="大三学生", path=src)
+print(f"   画像: {pp['data']['psych'][:70]}…")
+assert pp["data"]["evidence_used"] is True, "画像应使用真实记录证据"
+assert any(a in pp["data"]["psych"] for a in real_authors), "画像应引用真实 UP 主"
+
+# 短板优先：完播率为 0 时不能判「信息均衡」
+bad_metrics = dict(metrics_one, finish_rate=0.0, entropy=0.95, diversity=0.9,
+                   repeat_rate=0.05, night_ratio=0.05, save_watch_gap=0.0)
+rep = MakeReport(workspace=A.WORKSPACE).run(metrics=bad_metrics, psych="x",
+                                            resources=[], plan=[], identity="t", task_id="worstcase")
+html_bad = open(rep["data"]["report_path"], encoding="utf-8").read()
+print("   完播0%时的判定:", "信息失衡" if "信息失衡" in html_bad else
+      ("信息亚健康" if "信息亚健康" in html_bad else "信息均衡"))
+assert "信息均衡" not in html_bad, "单项崩掉时不能判「信息均衡」"
+assert "最短板：<b>学习完成 0%</b>" in html_bad, "报告应标出最短板"
+assert "数据来源：" in html_bad, "报告应标注数据来源"
+
 print("\n" + "=" * 60)
-print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 / 时长缺失 / 进度缺失 均正常")
+print("全部通过：字段映射 / 引擎指标 / 端到端报告 / 缺失处理 / 真实引用 / 短板判定")

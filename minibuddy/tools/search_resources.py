@@ -1,48 +1,161 @@
-"""search_resources：按破壁方向检索 UP 主/关键词/时长建议。覆盖「算数据」类。"""
+"""search_resources：给出破壁资源与本周动作。覆盖「算数据」类。
+
+原先只有「茧房型/均衡型」两套硬编码文案，所有用户拿到一模一样的内容。
+现在改为：把真实记录的短板 + 真实 UP 主/分区/时段喂给模型现场生成；
+模型不可用或输出不合格时，用同一份真实数据做规则生成（不再是写死的字符串）。
+"""
+import json
+import re
+
 from .base import Tool
+from . import evidence as ev_mod
 
 
 class SearchResources(Tool):
     name = "search_resources"
-    description = "根据指标短板方向，推荐具体的 UP 主/关键词/时长方案和本周动作清单"
+    description = ("根据六维短板生成破壁资源与本周动作清单，会引用用户真实看过的 UP 主/分区。"
+                   "传入 path 可从记录中取真实作者与分区")
     parameters = {
         "metrics": {"type": "object", "description": "六维指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
+        "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
     }
 
-    def run(self, metrics=None, identity="", **_):
+    def __init__(self, llm=None):
+        self.llm = llm
+
+    def run(self, metrics=None, identity="", path="", **_):
         metrics = metrics or {}
-        is_cocoon = metrics.get("entropy", 0) < 0.6 or metrics.get("repeat_rate", 0) > 0.5
-        resources, plan = self._recommend(metrics, is_cocoon)
+        ev = ev_mod.build(path, metrics)
+        resources, plan, source = self._recommend(metrics, identity, ev)
         return {
             "ok": True,
-            "summary": f"检索到 {len(resources)} 条破壁资源 + {len(plan)} 条动作",
-            "data": {"resources": resources, "plan": plan},
+            "summary": f"{source}：{len(resources)} 条破壁资源 + {len(plan)} 条动作",
+            "data": {"resources": resources, "plan": plan, "source": source},
             "artifacts": [],
         }
 
-    def _recommend(self, m, is_cocoon):
-        if is_cocoon:
-            resources = [
-                {"who": "UP: 硬核科技观察", "what": "每周 3 期 · 科技行业拆解", "why": "替代 Top3 重复作者中的 1 位"},
-                {"who": "关键词: 认知科学公开课", "what": "每次 ≥25 分钟", "why": "把深夜刷视频的时间置换成低刺激学习"},
-                {"who": "纪录片频道: 地球脉动", "what": "每周 2 期", "why": "开拓娱乐之外的题材带宽"},
-            ]
-            plan = [
-                "将 22:00–02:00 的观看窗口压缩 50%，每晚 22:30 设「收工提醒」，替换为 30 分钟纸质阅读。",
-                "每周固定 3 个「破壁日」，从娱乐类目转向科技课/纪录片，每次 ≥25 分钟。",
-                "把收藏夹的 20% 改造为「本周必看」清单：看完才允许新增收藏，每周日晚清理一次。",
-                "关注 3–5 位跨领域 UP 主（科技/历史经济向），替代重复作者中的 2 位。",
-            ]
+    # ---------- 生成 ----------
+    def _recommend(self, m, identity, ev):
+        if self.llm and not getattr(self.llm, "mock", False):
+            got = self._llm_recommend(m, identity, ev)
+            if got:
+                return got[0], got[1], "模型按真实记录生成"
+        resources, plan = self._rule_recommend(m, ev)
+        return resources, plan, "规则引擎按真实记录生成"
+
+    def _llm_recommend(self, m, identity, ev):
+        known_authors = [a for a, _, _ in ev.get("top_authors", [])]
+        prompt_user = (
+            f"用户自述：{identity or '（未填写）'}\n\n"
+            f"六维指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
+            f"重复率 {m.get('repeat_rate',0):.2f}、深夜占比 {m.get('night_ratio',0):.2f}、"
+            f"完播率 {m.get('finish_rate',0):.2f}、收藏观看差 {m.get('save_watch_gap',0):.2f}\n\n"
+            f"真实记录事实：\n{ev_mod.to_prompt(ev)}\n\n"
+            f"可引用的真实 UP 主（只能用这些名字）：{'、'.join(known_authors) or '（无）'}"
+        )
+        try:
+            resp = self.llm.chat([
+                {"role": "system", "content": (
+                    "你是信息营养师，给学生开「信息饮食」处方。\n"
+                    "规则：\n"
+                    "1. 输出 3 条资源、4 条本周动作，必须基于给定指标与事实，不许编造数据；\n"
+                    "2. 资源里的 who 字段只能是两种：\"UP: 真实作者名\"（必须来自给定名单），"
+                    "或 \"关键词: 搜索词\"（不要给 UP 主起名，因为你不知道谁真实存在）；\n"
+                    "3. 每条动作必须带具体数字或具体时段，数字来自给定指标；\n"
+                    "4. 动作要可执行（有频道/时长/频次），不要写「多看看其他内容」这种空话；\n"
+                    "4b. 不许建议「看更短的视频来提升完播率」这种刷分做法，要提专注和完整看完；\n"
+                    "5. 引用 UP 主时只能说「你已看过他 N 条」这类数据里存在的事实，"
+                    "严禁猜测他讲什么领域、粉丝多少、是否优质——你不知道这些；\n"
+                    "6. 只输出 JSON，不要解释："
+                    '{"resources":[{"who":"","what":"","why":""}],"plan":["","","",""]}'
+                )},
+                {"role": "user", "content": prompt_user},
+            ])
+            data = self._parse_json(resp.get("content") or "")
+            if not data:
+                return None
+            resources, plan = data.get("resources") or [], data.get("plan") or []
+            if len(resources) != 3 or len(plan) != 4:
+                return None
+            for r in resources:
+                who = str(r.get("who", ""))
+                why = str(r.get("why", ""))
+                if who.startswith("UP:"):
+                    name = who.split(":", 1)[1].strip()
+                    if name not in known_authors:
+                        return None          # 编了不存在的 UP 主，整批弃用
+                    if not any(ch.isdigit() for ch in why):
+                        return None          # 引用 UP 主必须带「看过 N 条」这类真实数字
+                elif not who.startswith("关键词:"):
+                    return None
+                if not r.get("what") or not why:
+                    return None
+            for p in plan:
+                if not isinstance(p, str) or len(p) < 10:
+                    return None
+            return resources, plan
+        except Exception:
+            return None
+
+    @staticmethod
+    def _parse_json(txt):
+        m = re.search(r"\{.*\}", txt or "", re.S)
+        if not m:
+            return None
+        try:
+            return json.loads(m.group(0))
+        except json.JSONDecodeError:
+            return None
+
+    # ---------- 规则兜底（同样引用真实数据） ----------
+    def _rule_recommend(self, m, ev):
+        cats = ev.get("top_categories", [])
+        authors = ev.get("top_authors", [])
+        top_cat, top_pct = (cats[0][0], cats[0][1]) if cats else ("常看分区", 0)
+        low_cat, low_pct = (cats[-1][0], cats[-1][1]) if len(cats) > 1 else ("陌生领域", 0)
+        top_author, author_cnt = (authors[0][0], authors[0][1]) if authors else ("", 0)
+        avg_watch = ev.get("avg_watched_sec", 0)
+        night_hour = ev.get("night_peak_hour", "23点")
+        night_cnt = ev.get("night_count", 0)
+        total = ev.get("total", 0)
+        fr = m.get("finish_rate", 0)
+
+        resources = []
+        if top_author:
+            resources.append({
+                "who": f"UP: {top_author}",
+                "what": f"完整看完 1 期（你已看过他 {author_cnt} 条）",
+                "why": f"他是你重复次数最多的作者，「{top_cat}」占你 {top_pct*100:.0f}% 的记录",
+            })
         else:
-            resources = [
-                {"who": "UP: 沙盘上的战争", "what": "每周 1 期 · 历史博弈", "why": "开拓一个 0 接触的新领域"},
-                {"who": "关键词: 哲学入门 15 讲", "what": "每次 15 分钟起步", "why": "低门槛采样陌生题材"},
-                {"who": "播客: 半拿铁", "what": "通勤时听", "why": "把碎片时间升级为信息带宽"},
-            ]
-            plan = [
-                "保持现有节奏，将每周 1 个晚上改造为「主题学习夜」，集中消化一个方向。",
-                "主动采样 1–2 个陌生领域（如哲学、天文），每次 15 分钟起步，不设 KPI。",
-                "把最感兴趣的三位创作者加入「深挖名单」，每周精读 1 期长内容。",
-            ]
+            resources.append({
+                "who": f"关键词: {top_cat} 深度长视频",
+                "what": "挑 1 条时长 ≥20 分钟的看完",
+                "why": f"你的平均观看只有 {avg_watch} 秒，需要一次完整的注意力训练",
+            })
+        resources.append({
+            "who": f"关键词: {low_cat} 入门",
+            "what": "每次 ≥20 分钟，本周 3 次",
+            "why": (f"「{low_cat}」在你 {total} 条记录里只占 {low_pct*100:.0f}%，是最大的空白区"
+                    if len(cats) > 1 else "补一个完全没接触过的分区"),
+        })
+        resources.append({
+            "who": f"关键词: {night_hour} 睡前替代",
+            "what": "固定 25 分钟的轻量学习内容",
+            "why": f"深夜有 {night_cnt} 条记录、最集中在 {night_hour}，这个时段需要替代物",
+        })
+
+        plan = []
+        if fr < 0.5:
+            plan.append(f"本周挑 3 条 ≥10 分钟的视频从头看到尾（当前完播率 {fr*100:.0f}%）。")
+        else:
+            plan.append(f"保持当前完播水平（{fr*100:.0f}%），把其中 1 条换成跨分区内容。")
+        if night_cnt:
+            plan.append(f"把 {night_hour} 之后的观看压到每晚 1 条以内（现在深夜共 {night_cnt} 条）。")
+        else:
+            plan.append("深夜时段已经干净，保持住，22:30 后不再开新视频。")
+        if len(cats) > 1:
+            plan.append(f"本周补 2 条「{low_cat}」的记录（当前占比 {low_pct*100:.0f}%）。")
+        plan.append(f"看「{top_cat}」时先关掉推荐位：它已占你 {top_pct*100:.0f}% 的记录，推荐位会继续放大。")
         return resources, plan

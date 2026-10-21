@@ -179,6 +179,7 @@ int main() {
     printf("\"duration_known\":%d,", durationKnown);
     printf("\"finish_known\":%d,", finishKnown);
     printf("\"progress_missing\":%d,", progressMissing);
+    printf("\"author_count\":%d,", (int)authorCount.size());
     printf("\"category_dist\":{");
     bool first = true;
     for (auto& kv : catCount) {

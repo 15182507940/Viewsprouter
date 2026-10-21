@@ -295,7 +295,7 @@ def build_tools(llm):
         "read_records": ReadRecords(),
         "compute_metrics": ComputeMetrics(),
         "profile_psych": ProfilePsych(llm=llm),
-        "search_resources": SearchResources(),
+        "search_resources": SearchResources(llm=llm),
         "make_chart": MakeChart(),
         "make_report": MakeReport(workspace=WORKSPACE),
         "write_document": WriteDocument(workspace=WORKSPACE),
@@ -308,8 +308,8 @@ def mock_plan(path, identity):
     return [
         {"thought": "先读取观看记录", "tool": "read_records", "args": {"path": path}},
         {"thought": "计算六维指标", "tool": "compute_metrics", "args": {"path": path}},
-        {"thought": "推断心理画像", "tool": "profile_psych", "args": {"metrics": "__prev__", "identity": identity}},
-        {"thought": "检索破壁资源", "tool": "search_resources", "args": {"metrics": "__prev__", "identity": identity}},
+        {"thought": "推断心理画像", "tool": "profile_psych", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
+        {"thought": "检索破壁资源", "tool": "search_resources", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
         {"thought": "生成雷达图", "tool": "make_chart", "args": {"metrics": "__prev__"}},
         {"thought": "组装报告", "tool": "make_report", "args": {"metrics": "__prev__", "psych": "__prev__", "resources": "__prev__", "plan": "__prev__", "identity": identity}},
         {"thought": "完成", "tool": "finish"},
@@ -385,8 +385,8 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
         ("compute_metrics", lambda: tools["compute_metrics"].run(path=path)),
     ]
     metrics = {}
-    def _psych(): return tools["profile_psych"].run(metrics=metrics, identity=identity)
-    def _res(): return tools["search_resources"].run(metrics=metrics, identity=identity)
+    def _psych(): return tools["profile_psych"].run(metrics=metrics, identity=identity, path=path)
+    def _res(): return tools["search_resources"].run(metrics=metrics, identity=identity, path=path)
     def _chart(): return tools["make_chart"].run(metrics=metrics)
     steps.append(("profile_psych", _psych))
     steps.append(("search_resources", _res))

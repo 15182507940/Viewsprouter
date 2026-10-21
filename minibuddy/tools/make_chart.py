@@ -49,7 +49,8 @@ def radar_svg(metrics, size=240):
 
     vals = health_values(metrics)
     avg = sum(vals) / len(vals) if vals else 0
-    good = avg > 0.6
+    # 与报告判定保持一致：存在明显短板时不用「健康」配色
+    good = avg > 0.6 and min(vals) >= 0.35
     fill = "#34d399" if good else "#f59e0b"
     fill_soft = "rgba(52,211,153,0.28)" if good else "rgba(245,158,11,0.28)"
     grid_color = "#d9e9e0" if good else "#eee0cc"

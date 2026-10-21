@@ -62,18 +62,35 @@ class MakeReport(Tool):
     def _build_html(self, m, psych, resources, plan, identity):
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
-        is_good = avg > 0.6
-        grade = "信息均衡" if is_good else "信息亚健康"
         score = round(avg * 100)
+
+        # 判定用「短板优先」：任一维度崩掉就不能叫均衡（否则完播 2% 也会被判健康）
+        worst_i = min(range(len(vals)), key=lambda i: vals[i]) if vals else 0
+        worst = vals[worst_i] if vals else 0
+        if worst < 0.15:
+            grade = "信息失衡"
+        elif worst < 0.35 or avg < 0.6:
+            grade = "信息亚健康"
+        else:
+            grade = "信息均衡"
+        is_good = grade == "信息均衡"
+
         cat_dist = m.get("category_dist", {})
         dist_str = " · ".join(f"{k} {v*100:.0f}%" for k, v in cat_dist.items())
+        src_bits = [f"{m.get('total', 0)} 条记录", f"{len(cat_dist)} 个分区"]
+        if m.get("author_count"):
+            src_bits.append(f"{m['author_count']} 位 UP 主")
+        if m.get("finish_known") and m.get("finish_known") != m.get("total"):
+            src_bits.append(f"完播率基于 {m['finish_known']} 条有效记录")
+        src_line = "数据来源：" + " · ".join(src_bits)
 
         rows = ""
         for i, label in enumerate(DIMS):
             v = vals[i]
             good = v > 0.5
+            tag = ('<span class="worst">最短板</span>' if i == worst_i and worst < 0.35 else "")
             rows += (
-                f'<tr><td>{label}</td>'
+                f'<tr><td>{label}{tag}</td>'
                 f'<td class="bar-cell"><div class="bar{" warn" if not good else ""}">'
                 f'<i style="width:{round(v*100)}%"></i></div></td>'
                 f'<td class="num">{round(v*100)}%</td></tr>'
@@ -97,6 +114,8 @@ class MakeReport(Tool):
         .bar>i{display:block;height:100%;border-radius:99px;background:#059669}
         .bar.warn>i{background:#d97706}
         .num{width:60px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+        .worst{display:inline-block;margin-left:6px;font-size:10px;color:#b45309;background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
+        .src{font-size:11.5px;color:#9ca3af;margin-top:10px}
         .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
         .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
@@ -118,6 +137,8 @@ class MakeReport(Tool):
 <table>{rows}</table>
 <p style="font-size:12.5px;color:#6b7280;margin-top:8px">品类分布：{dist_str}</p>
 <p style="font-size:12.5px;color:#6b7280;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
+<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#6b7280"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
+<p class="src">{src_line}</p>
 
 <h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
 <div class="insight"><span class="tag">AI 推断</span>{psych}</div>
