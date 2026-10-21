@@ -3,7 +3,6 @@ const btn = document.getElementById("actionBtn");
 const info = document.getElementById("info");
 
 function updateUI(s) {
-  const login = s.biliLogin;
   const st = s.biliStatus;
   if (st === "collecting") {
     statusEl.className = "status collecting";
@@ -12,18 +11,25 @@ function updateUI(s) {
   } else if (st === "done") {
     statusEl.className = "status done";
     const d = s.biliData;
-    statusEl.textContent = `完成！${d?.stats?.history_count || 0} 条浏览，${d?.stats?.fav_count || 0} 条收藏`;
+    const hc = (d && d.stats && d.stats.history_count) || 0;
+    const fc = (d && d.stats && d.stats.fav_count) || 0;
+    statusEl.textContent = "完成！" + hc + " 条浏览，" + fc + " 条收藏";
     btn.textContent = "重新采集";
     btn.disabled = false;
-  } else if (login) {
-    statusEl.className = "status done";
-    statusEl.textContent = `已登录：${s.biliUser || "B站用户"}`;
+  } else if (st === "need_login") {
+    statusEl.className = "status login";
+    statusEl.textContent = "请先在B站页面登录，登录后点下方按钮";
     btn.textContent = "开始采集数据";
     btn.disabled = false;
+  } else if (st === "error") {
+    statusEl.className = "status error";
+    statusEl.textContent = "出错：" + (s.biliError || "未知错误");
+    btn.textContent = "重试";
+    btn.disabled = false;
   } else {
-    statusEl.className = "status login";
-    statusEl.textContent = "未登录B站，请先登录";
-    btn.textContent = "打开B站登录";
+    statusEl.className = "status idle";
+    statusEl.textContent = "点击下方按钮开始";
+    btn.textContent = "打开B站并采集";
     btn.disabled = false;
   }
   info.textContent = "流程：打开B站 → 登录 → 自动采集 → 返回MiniWorkBuddy";

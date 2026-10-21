@@ -1,54 +1,131 @@
-/* background.js — Service Worker：协调 B站数据采集流程 */
+/* background.js — Service Worker：直接调B站API获取数据（避免CORS） */
 const BACKEND = "http://127.0.0.1:8000";
-let collecting = false;
-let collectedData = null;
+const HEADERS = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" };
+
+const BILI_API = {
+  nav: "https://api.bilibili.com/x/web-interface/nav",
+  history: "https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn=",
+  historyNew: "https://api.bilibili.com/x/web-interface/history/arc/search?ps=50&pn=",
+  favList: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
+  favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
+};
+
+async function biliFetch(url) {
+  const r = await fetch(url, { credentials: "include", headers: HEADERS });
+  return r.json();
+}
+
+async function checkLogin() {
+  try {
+    const j = await biliFetch(BILI_API.nav);
+    return { loggedIn: j.code === 0 && j.data && j.data.isLogin, username: (j.data && j.data.uname) || "" };
+  } catch {
+    return { loggedIn: false, username: "" };
+  }
+}
+
+async function fetchHistory() {
+  const records = [];
+  for (let pn = 1; pn <= 5; pn++) {
+    try {
+      let j = await biliFetch(BILI_API.history + pn);
+      let archives = j.data && j.data.archives;
+      if (!archives) {
+        j = await biliFetch(BILI_API.historyNew + pn);
+        archives = j.data && j.data.list;
+      }
+      if (j.code !== 0 || !archives || !archives.length) break;
+      for (const a of archives) {
+        records.push({
+          title: a.title || "", bvid: a.bvid || "", tid: a.tid || 0, tname: a.tname || "",
+          duration: a.duration || 0, view: a.view || 0, pubdate: a.pubdate || 0,
+          progress: a.progress || 0, cover: a.cover || "", up: (a.owner && a.owner.name) || "",
+        });
+      }
+      const cursor = j.data && j.data.cursor;
+      if (cursor && cursor.is_end) break;
+    } catch (e) { break; }
+  }
+  return records;
+}
+
+async function fetchFavorites() {
+  const items = [];
+  try {
+    const j = await biliFetch(BILI_API.favList);
+    if (j.code !== 0 || !j.data || !j.data.list || !j.data.list.length) return items;
+    for (const folder of j.data.list.slice(0, 3)) {
+      try {
+        const j2 = await biliFetch(BILI_API.favItems + folder.id + "&ps=50&pn=1");
+        if (j2.code !== 0 || !j2.data || !j2.data.medias) continue;
+        for (const m of j2.data.medias) {
+          items.push({
+            title: m.title || "", bvid: m.bvid || "", upper: (m.upper && m.upper.name) || "",
+            fav_time: m.fav_time || 0, duration: m.duration || 0, tid: m.tid || 0, tname: m.tname || "",
+          });
+        }
+      } catch {}
+    }
+  } catch {}
+  return items;
+}
+
+async function collectData(tabId) {
+  chrome.storage.local.set({ biliStatus: "collecting" });
+  const { loggedIn, username } = await checkLogin();
+  if (!loggedIn) {
+    chrome.storage.local.set({ biliStatus: "need_login" });
+    if (tabId) chrome.tabs.sendMessage(tabId, { type: "SHOW_TIP", text: "请先登录B站！登录后再点插件图标采集。" }).catch(() => {});
+    return;
+  }
+  chrome.storage.local.set({ biliStatus: "collecting", biliUser: username });
+  const history = await fetchHistory();
+  const favorites = await fetchFavorites();
+  const data = {
+    source: "bilibili", collected_at: new Date().toISOString(),
+    history, favorites,
+    stats: { history_count: history.length, fav_count: favorites.length },
+  };
+  chrome.storage.local.set({ biliStatus: "done", biliData: data });
+
+  try {
+    await fetch(BACKEND + "/api/bilibili-data", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  } catch (e) {
+    chrome.storage.local.set({ biliStatus: "error", biliError: "后端连接失败: " + String(e) });
+    return;
+  }
+
+
+  chrome.tabs.create({ url: BACKEND + "/?bili_ready=1" });
+  if (tabId) chrome.tabs.remove(tabId).catch(() => {});
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg.type === "LOGIN_STATUS") {
-    chrome.storage.local.set({ biliLogin: msg.loggedIn, biliUser: msg.username || "" });
-    if (msg.loggedIn && collecting) {
-      chrome.tabs.sendMessage(sender.tab.id, { type: "START_COLLECT" });
-    }
-    sendResponse({ ok: true });
-  }
-
-  if (msg.type === "DATA_COLLECTED") {
-    collectedData = msg.data;
-    chrome.storage.local.set({ biliData: msg.data, biliStatus: "done" });
-    chrome.notifications.create({
-      type: "basic", iconUrl: "icon.png", silent: true,
-      title: "MiniWorkBuddy", message: `B站数据获取完成！${msg.data.history.length} 条浏览记录，${msg.data.favorites.length} 条收藏。正在返回...`,
-    });
-    fetch(BACKEND + "/api/bilibili-data", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(msg.data),
-    }).then(() => {
-      chrome.tabs.create({ url: BACKEND + "/?bili_ready=1" });
-      if (sender.tab) chrome.tabs.remove(sender.tab.id);
-    }).catch((e) => {
-      chrome.storage.local.set({ biliStatus: "error", biliError: String(e) });
-    });
-    collecting = false;
-    sendResponse({ ok: true });
-  }
-
   if (msg.type === "START_FROM_POPUP") {
-    collecting = true;
-    chrome.storage.local.set({ biliStatus: "collecting" });
     chrome.tabs.query({ url: "*://*.bilibili.com/*" }, (tabs) => {
-      if (tabs.length > 0) {
-        chrome.tabs.sendMessage(tabs[0].id, { type: "START_COLLECT" });
-      } else {
-        chrome.tabs.create({ url: "https://www.bilibili.com" });
-      }
+      if (tabs.length > 0) collectData(tabs[0].id);
+      else chrome.tabs.create({ url: "https://www.bilibili.com" }, (tab) => {
+        chrome.storage.local.set({ biliStatus: "need_login", biliPending: true });
+      });
     });
     sendResponse({ ok: true });
   }
-
   if (msg.type === "GET_STATUS") {
-    chrome.storage.local.get(["biliLogin", "biliUser", "biliStatus", "biliData"], (s) => {
+    chrome.storage.local.get(["biliLogin", "biliUser", "biliStatus", "biliData", "biliPending"], (s) => {
       sendResponse(s);
     });
     return true;
+  }
+  if (msg.type === "PAGE_READY") {
+    chrome.storage.local.get(["biliPending"], (s) => {
+      if (s.biliPending) {
+        chrome.storage.local.remove("biliPending");
+        collectData(sender.tab.id);
+      }
+    });
+    sendResponse({ ok: true });
   }
 });
