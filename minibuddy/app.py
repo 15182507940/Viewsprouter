@@ -257,7 +257,9 @@ def chat():
         "- 语气像微信里最热情的那个朋友。感叹号多用，让人看着就开心。\n"
         "- 检测相关的就专业地答，顺便夸用户「你能意识到这个问题就已经赢了一半！」\n"
         "- 回复三五句最合适，像聊天不像写文章。\n"
-        "可用工具：write_document（创建文档）、create_summary（导出检测摘要）。"
+        "可用工具：write_document（创建文档）、create_summary（导出检测摘要）。\n\n"
+        "插件安装：网页上有「🔧 安装插件」按钮，点击下载 zip。安装步骤：解压 → chrome://extensions → "
+        "开启开发者模式 → 加载已解压的扩展程序 → 选解压目录。用户问插件相关就教他装。"
     )
 
     sample_names = {"cocoon": "茧房型（娱乐集中）", "balanced": "均衡型（六品类均衡）"}
@@ -353,6 +355,24 @@ def _mock_chat_reply(message, ctx):
 def artifact(filename):
     download = request.args.get("download", "")
     return send_from_directory(WORKSPACE, filename, as_attachment=bool(download))
+
+
+@app.route("/api/extension")
+def download_extension():
+    """打包 bilibili-extension/ 为 zip 下载。"""
+    import zipfile, io
+    ext_dir = os.path.join(HERE, "..", "bilibili-extension")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for fname in os.listdir(ext_dir):
+            fpath = os.path.join(ext_dir, fname)
+            if os.path.isfile(fpath):
+                zf.write(fpath, fname)
+    buf.seek(0)
+    return Response(
+        buf.getvalue(), mimetype="application/zip",
+        headers={"Content-Disposition": "attachment; filename=minibuddy-bilibili-extension.zip"},
+    )
 
 
 @app.route("/api/bilibili-data", methods=["POST"])

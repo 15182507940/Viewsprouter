@@ -110,17 +110,33 @@
   let lastReportId = null;
   let chatHistory = [];
 
-  const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn");
+  const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
   biliBtn.addEventListener("click", () => {
     currentSample = "bilibili";
     biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
     window.open("https://www.bilibili.com?minibuddy=1", "_blank");
-    pushMsg("agent", "已为你打开 B 站！请确保已安装 MiniWorkBuddy 浏览器插件，登录 B 站后插件会自动采集数据，完成后自动跳回来 🎉\n如果还没装插件，在 bilibili-extension/ 目录里加载到 Chrome 即可。");
+    pushMsg("agent", "已为你打开 B 站！请确保已安装 MiniWorkBuddy 浏览器插件，登录 B 站后插件会自动采集数据，完成后自动跳回来 🎉\n如果还没装插件，点「🔧 安装插件」按钮一键安装！");
   });
   douyinBtn.addEventListener("click", () => {
     currentSample = "balanced";
     douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
     pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先试试 B 站吧 🎵");
+  });
+  installExtBtn.addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = (ONLINE ? API : "") + "/api/extension";
+    a.download = "minibuddy-bilibili-extension.zip";
+    a.click();
+    pushMsg("agent",
+      "插件 zip 已开始下载！按以下步骤安装：\n\n" +
+      "1️⃣ 解压下载的 zip 文件到任意目录\n" +
+      "2️⃣ Chrome 地址栏输入 chrome://extensions\n" +
+      "3️⃣ 右上角开启「开发者模式」\n" +
+      "4️⃣ 点「加载已解压的扩展程序」\n" +
+      "5️⃣ 选择刚解压的文件夹\n\n" +
+      "安装成功后，点「📺 哔哩哔哩」就能自动采集数据了！🎉\n" +
+      "有任何问题随时问我，我一步步教你装！"
+    );
   });
 
   const params = new URLSearchParams(location.search);
