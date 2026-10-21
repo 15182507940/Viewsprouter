@@ -170,6 +170,9 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sessdata }),
       });
+      if (!r.ok) { p.classList.remove("typing"); p.textContent = "后端错误(" + r.status + ")，请确认已重启 run.bat"; return; }
+      const ct = r.headers.get("Content-Type") || "";
+      if (!ct.includes("json")) { p.classList.remove("typing"); p.textContent = "后端返回异常，请确认已安装依赖(pip install requests)并重启 run.bat"; return; }
       const d = await r.json();
       p.classList.remove("typing");
       if (d.ok) {
