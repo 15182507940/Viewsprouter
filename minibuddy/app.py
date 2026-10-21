@@ -105,11 +105,13 @@ def _bili_rows(history, favorites):
             "platform": "bilibili",
             "category": _clean_text(h.get("tag_name") or h.get("tname") or h.get("category")) or "其他",
             "duration_sec": dur,
-            "watched_sec": min(prog, dur) if dur else prog,
+            # progress=-1 表示 B站没给进度（未开始/数据缺失），保留负值让引擎把它排除在完播率分母外
+            "watched_sec": (min(prog, dur) if dur else prog) if prog >= 0 else -1,
             "watched_at": _fmt_ts(h.get("view_at") or h.get("pubdate")),
             "liked": 0,
             "saved": 1 if (is_fav or key_hit) else 0,
-            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
+            # 看完的判定用比例（≥95%），不用「差 5 秒」：后者会把长视频误判成没看完
+            "finished": 1 if dur > 0 and prog >= dur * 0.95 else 0,
             "author": _clean_text(h.get("author") or h.get("author_name")) or "未知",
         })
 

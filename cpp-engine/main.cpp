@@ -84,9 +84,12 @@ int main() {
     // 有 author 列（B站真实数据）就用它；没有则退回 title 的 '#' 前缀（样例数据）
     bool useAuthorCol = (idx_author >= 0);
 
-    // durationKnown：时长>0 的记录数，作为完播率的分母。
-    // 拿不到时长的记录（直播/专栏/字段缺失）不能算「没看完」，否则完播率会被系统性低估。
-    int total = 0, nightCount = 0, finishCount = 0, saveCount = 0, durationKnown = 0;
+    // durationKnown：时长>0 的记录数；finishKnown：时长>0 且进度有效(≥0)的记录数。
+    // 完播率分母只用 finishKnown —— 拿不到时长的不能算没看完，进度为 -1（B站未给）的也不能算。
+    int total = 0, nightCount = 0, finishCount = 0, saveCount = 0;
+    int durationKnown = 0, finishKnown = 0, progressMissing = 0;
+    int idx_watched = -1;
+    for (int i = 0; i < (int)header.size(); i++) if (header[i] == "watched_sec") idx_watched = i;
 
     for (size_t i = 1; i < rows.size(); i++) {
         if (rows[i].empty()) continue;
@@ -112,10 +115,12 @@ int main() {
         }
         if (f[idx_finished] == "1") finishCount++;
         if (f[idx_saved] == "1") saveCount++;
-        if (idx_duration >= 0 && (int)f.size() > idx_duration) {
-            int d = atoi(f[idx_duration].c_str());
-            if (d > 0) durationKnown++;
-        }
+        int d = 0, w = 0;
+        if (idx_duration >= 0 && (int)f.size() > idx_duration) d = atoi(f[idx_duration].c_str());
+        if (idx_watched >= 0 && (int)f.size() > idx_watched) w = atoi(f[idx_watched].c_str());
+        if (d > 0) durationKnown++;
+        if (w < 0) progressMissing++;          // B站未给进度
+        if (d > 0 && w >= 0) finishKnown++;     // 可用于判定完播的记录
     }
 
     if (total == 0) {
@@ -153,9 +158,9 @@ int main() {
     // 4. 深夜占比
     double nightRatio = (double)nightCount / total;
 
-    // 5. 看完率 = 已看完数 / 已知时长的记录数
-    //    分母用 durationKnown 而不是 total：拿不到时长的记录不能算「没看完」
-    double finishRate = (durationKnown > 0) ? (double)finishCount / durationKnown : 0.0;
+    // 5. 看完率 = 已看完数 / 可判定完播的记录数
+    //    分母剔除「没有时长」和「进度为 -1」的记录，避免把数据缺失算成没看完
+    double finishRate = (finishKnown > 0) ? (double)finishCount / finishKnown : 0.0;
 
     // 6. 收藏-观看差 = max(0, 收藏率 - 看完率)，反映假收藏程度
     double saveRate = (double)saveCount / total;
@@ -172,6 +177,8 @@ int main() {
     printf("\"save_watch_gap\":%.4f,", saveWatchGap);
     printf("\"total\":%d,", total);
     printf("\"duration_known\":%d,", durationKnown);
+    printf("\"finish_known\":%d,", finishKnown);
+    printf("\"progress_missing\":%d,", progressMissing);
     printf("\"category_dist\":{");
     bool first = true;
     for (auto& kv : catCount) {

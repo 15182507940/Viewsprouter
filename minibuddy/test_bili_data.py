@@ -155,5 +155,28 @@ print(f"   一半有时长: total={m4.get('total')} duration_known={m4.get('dura
 assert 0 < m4["duration_known"] < m4["total"], "应识别出部分记录有时长"
 assert m4["finish_rate"] > 0, "分母只算已知时长后，完播率不应被压成 0"
 
+print("\n[7] progress=-1（B站未给进度）要排除出分母；看完按 ≥95% 比例判定")
+prog_cases = []
+for i in range(20):
+    ts = int(datetime.datetime(2026, 10, 20, 14, i).timestamp())
+    # 10 条 progress=-1，5 条看到 96%，5 条看到 30%
+    if i < 10:
+        dur, prog = 100, -1
+    elif i < 15:
+        dur, prog = 100, 96
+    else:
+        dur, prog = 100, 30
+    prog_cases.append({"title": f"进度用例{i}", "bvid": f"BVPR{i:06d}", "business": "archive",
+                       "category": "科技", "author": f"作者{i%3}", "duration": dur,
+                       "progress": prog, "view_at": ts, "is_fav": 0})
+r = c.post("/api/bilibili-data", json={"history": prog_cases, "favorites": []})
+p5 = r.get_json()["path"]
+m5 = engine(p5)
+print(f"   total={m5.get('total')} finish_known={m5.get('finish_known')} "
+      f"progress_missing={m5.get('progress_missing')} finish_rate={m5.get('finish_rate')}")
+assert m5["progress_missing"] == 10, "progress=-1 的记录应被计为进度缺失"
+assert m5["finish_known"] == 10, "分母应只剩 10 条有效记录"
+assert abs(m5["finish_rate"] - 0.5) < 0.01, "有效记录中 5 条看完，完播率应为 50%"
+
 print("\n" + "=" * 60)
-print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 / 时长缺失处理 均正常")
+print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 / 时长缺失 / 进度缺失 均正常")
