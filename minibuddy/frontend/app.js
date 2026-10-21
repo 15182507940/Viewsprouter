@@ -140,8 +140,13 @@
       "  需粘贴 SESSDATA，仅供个人使用"
     );
     if (method) {
-      window.open("https://www.bilibili.com?minibuddy=1", "_blank");
-      pushMsg("agent", "已打开 B站！登录后点浏览器右上角插件图标 →「开始采集」，完成后自动跳回。\n还没装插件？点「🔧 安装插件」一键安装！");
+      window.open("https://www.bilibili.com/?minibuddy=auto", "_blank");
+      pushMsg("agent",
+        "已打开 B站，页面会自动开始采集（约 5~15 秒，历史越多越久），采完自动跳回来，不用再点插件图标。\n\n" +
+        "如果 B站页面没有任何反应，依次检查：\n" +
+        "1️⃣ 是否已登录 B站（未登录会提示登录）\n" +
+        "2️⃣ 插件是否装了 1.2 版（点「🔧 安装插件」看步骤）\n" +
+        "3️⃣ 关掉旧 B站标签页，重新点本按钮");
       return;
     }
     const sessdata = prompt(

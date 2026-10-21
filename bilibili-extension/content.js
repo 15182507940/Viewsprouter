@@ -148,10 +148,11 @@
     const tip = showTip("MiniWorkBuddy 正在检查登录状态...", "#1a73e8");
     const { loggedIn, username, error } = await checkLogin();
     if (!loggedIn) {
-      tip.textContent = "未登录B站！请先登录，登录后再点插件图标采集。" + (error ? "(" + error + ")" : "");
+      tip.textContent = "还没登录B站。请先登录，登录后刷新本页会自动重新采集。" + (error ? "(" + error + ")" : "");
       tip.style.background = "#d93025";
-      log("未登录");
-      setTimeout(function () { tip.remove(); }, 8000);
+      log("未登录，等待用户登录");
+      setTimeout(function () { tip.remove(); }, 10000);
+      chrome.runtime.sendMessage({ type: "COLLECT_FAILED", text: "未登录B站" });
       return;
     }
     tip.textContent = "已登录：" + username + "，正在采集浏览记录...";
@@ -186,6 +187,7 @@
       stats: { history_count: history.length, fav_count: favorites.length, span: spanTxt },
     };
     chrome.runtime.sendMessage({ type: "DATA_COLLECTED", data: data });
+    try { sessionStorage.setItem("mw_auto_done", "1"); } catch (e) {}
     setTimeout(function () { tip.remove(); }, 3000);
   }
 
@@ -194,7 +196,20 @@
       collect();
       sendResponse({ ok: true });
     }
+    if (msg.type === "PING") {
+      sendResponse({ ok: true, auto: true });
+    }
   });
 
   chrome.runtime.sendMessage({ type: "PAGE_READY" });
+
+  /* 自动采集：从 MiniWorkBuddy 点「哔哩哔哩 → 插件方式」跳过来时带 ?minibuddy=auto，
+     进来就自己采集，不需要用户再去点浏览器右上角的插件图标。
+     用 sessionStorage 打标记：采成功后刷新页面不会重复采集；未登录失败则不标记，登录后刷新可自动重试。 */
+  try {
+    if ((location.search || "").indexOf("minibuddy") >= 0 && sessionStorage.getItem("mw_auto_done") !== "1") {
+      log("检测到自动采集参数，1.2 秒后开始");
+      setTimeout(function () { collect(); }, 1200);
+    }
+  } catch (e) {}
 })();

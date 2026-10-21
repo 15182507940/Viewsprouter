@@ -1,10 +1,34 @@
-/* background.js — 协调：接收content.js数据 → 发后端 → 跳回 */
+/* background.js — 协调：接收 content.js 数据 → 发后端 → 跳回
+ * 关键改动：B站标签页里的 content script 不存在时（扩展刚更新、页面没刷新），
+ * 用 chrome.scripting 注入后再触发采集，避免「点了没反应」。
+ */
 const BACKEND = "http://127.0.0.1:8000";
+const BILI_AUTO_URL = "https://www.bilibili.com/?minibuddy=auto";
 let logs = [];
 
 function log(msg) {
   logs.push(new Date().toLocaleTimeString() + " " + msg);
   chrome.storage.local.set({ biliLogs: logs });
+}
+
+/* 给 B站标签页发指令；content script 不在就注入后重试一次 */
+function triggerCollect(tabId) {
+  chrome.tabs.sendMessage(tabId, { type: "START_COLLECT" }, function () {
+    if (!chrome.runtime.lastError) return;
+    log("页面里没有采集脚本（可能扩展刚更新），正在注入…");
+    chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["content.js"] }, function () {
+      if (chrome.runtime.lastError) {
+        log("注入失败: " + chrome.runtime.lastError.message + "（请刷新B站页面后重试）");
+        chrome.storage.local.set({ biliStatus: "error", biliError: "页面未就绪，请刷新B站页面" });
+        return;
+      }
+      setTimeout(function () {
+        chrome.tabs.sendMessage(tabId, { type: "START_COLLECT" }, function () {
+          if (chrome.runtime.lastError) log("重试发送失败: " + chrome.runtime.lastError.message);
+        });
+      }, 600);
+    });
+  });
 }
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
@@ -19,7 +43,7 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       if (s.biliPending) {
         chrome.storage.local.remove("biliPending");
         chrome.storage.local.set({ biliStatus: "collecting" });
-        chrome.tabs.sendMessage(sender.tab.id, { type: "START_COLLECT" });
+        triggerCollect(sender.tab.id);
       }
     });
     sendResponse({ ok: true });
@@ -52,8 +76,8 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       chrome.tabs.create({ url: url });
       if (sender.tab) chrome.tabs.remove(sender.tab.id).catch(function () {});
     }).catch(function (e) {
-      log("后端连接失败: " + e);
-      chrome.storage.local.set({ biliStatus: "error", biliError: String(e) });
+      log("后端连接失败: " + e + "（请确认 run.bat 已启动）");
+      chrome.storage.local.set({ biliStatus: "error", biliError: "连不上本地后端，请先启动 run.bat" });
     });
     sendResponse({ ok: true });
   }
@@ -65,11 +89,11 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     chrome.tabs.query({ url: "*://*.bilibili.com/*" }, function (tabs) {
       if (tabs.length > 0) {
         log("找到B站标签页，发送采集指令");
-        chrome.tabs.sendMessage(tabs[0].id, { type: "START_COLLECT" });
+        triggerCollect(tabs[0].id);
       } else {
-        log("未找到B站标签页，正在打开...");
-        chrome.tabs.create({ url: "https://www.bilibili.com" });
+        log("没有B站标签页，打开并自动采集");
         chrome.storage.local.set({ biliPending: true });
+        chrome.tabs.create({ url: BILI_AUTO_URL });
       }
     });
     sendResponse({ ok: true });
