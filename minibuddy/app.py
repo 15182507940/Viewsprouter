@@ -419,6 +419,26 @@ def mock_plan(path, identity):
     ]
 
 
+def _brief_args(args, limit=200):
+    """把工具参数压成一行摘要，用于时间线展示（metrics 这种大对象只留占位）。"""
+    if not isinstance(args, dict):
+        return ""
+    out = {}
+    for k, v in args.items():
+        if isinstance(v, dict):
+            out[k] = "{…}" if len(str(v)) > 60 else v
+        elif isinstance(v, list):
+            out[k] = f"[{len(v)} 项]"
+        else:
+            s = str(v)
+            out[k] = s if len(s) <= 48 else s[:48] + "…"
+    try:
+        txt = json.dumps(out, ensure_ascii=False)
+    except Exception:
+        txt = str(out)
+    return txt[:limit]
+
+
 def run_agent(task_id, identity, sample, q):
     """后台线程：跑主循环，事件推入 queue。"""
     path = SAMPLES.get(sample, SAMPLES["cocoon"])
@@ -452,7 +472,7 @@ def run_agent(task_id, identity, sample, q):
                 if rid:
                     report_id = rid
         q.put(("step_end", {
-            "index": step, "tool": tool_name,
+            "index": step, "tool": tool_name, "args": _brief_args(args),
             "summary": result.get("summary", ""), "ok": result.get("ok", True),
             "duration_ms": duration_ms, "data": result.get("data", {}),
         }))
@@ -534,7 +554,13 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
         if name == "make_report" and result.get("ok"):
             report_id = result["data"].get("report_id", "mock")
         q.put(("step_end", {
-            "index": i, "tool": name, "summary": result.get("summary", ""),
+            "index": i, "tool": name, "args": _brief_args({
+                "read_records": {"path": path}, "compute_metrics": {"path": path},
+                "profile_psych": {"metrics": "{…}", "identity": identity, "path": path},
+                "search_resources": {"metrics": "{…}", "identity": identity, "path": path},
+                "make_chart": {"metrics": "{…}"},
+                "make_report": {"metrics": "{…}", "psych": "…", "identity": identity},
+            }.get(name, {})), "summary": result.get("summary", ""),
             "ok": result.get("ok", True), "duration_ms": duration_ms, "data": result.get("data", {}),
         }))
         # 数据不可用就停：不要拿空指标硬凑一份全 0 的报告

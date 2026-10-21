@@ -289,7 +289,7 @@
     const api = {
       setInfo(n, t, d) { card.querySelector(".step-name").textContent = n; card.querySelector(".step-tool").textContent = t; card.querySelector(".step-desc").textContent = d; },
       setState(s, txt) { card.querySelector(".step-state").textContent = txt; set("step-" + s); return card; },
-      addData(json) { const d = document.createElement("div"); d.className = "step-data"; d.textContent = json; card.appendChild(d); },
+      addData(json, cls) { const d = document.createElement("div"); d.className = "step-data" + (cls ? " " + cls : ""); d.textContent = json; card.appendChild(d); },
     };
     api.setInfo(name, tool, desc);
     return api;
@@ -380,6 +380,7 @@
       const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
       const s = addStep(name, d.tool, desc);
       s.setState("done", d.duration_ms + "ms");
+      if (d.args) s.addData("参数 " + d.args, "args");   // 任务书要求：调用了什么
       if (d.summary) s.addData(d.summary);
       el.stepCount.textContent = stepCount + " 步";
     });
