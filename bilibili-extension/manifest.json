@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "MiniWorkBuddy B站数据助手",
+  "version": "1.0",
+  "description": "获取B站浏览记录和收藏夹数据，发送到 MiniWorkBuddy 进行信息茧房检测",
+  "permissions": ["storage", "activeTab", "tabs", "cookies", "notifications", "scripting"],
+  "host_permissions": [
+    "*://*.bilibili.com/*",
+    "*://127.0.0.1:8000/*",
+    "*://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MiniWorkBuddy B站数据助手"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.bilibili.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

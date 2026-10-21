@@ -355,6 +355,54 @@ def artifact(filename):
     return send_from_directory(WORKSPACE, filename, as_attachment=bool(download))
 
 
+@app.route("/api/bilibili-data", methods=["POST"])
+def bilibili_data():
+    """接收 Chrome 插件采集的 B站数据，转 CSV 存盘。"""
+    import csv, datetime
+    data = request.get_json(force=True)
+    history = data.get("history", [])
+    favorites = data.get("favorites", [])
+    rows = []
+    fav_titles = {f.get("title", "") for f in favorites}
+    for h in history:
+        dur = int(h.get("duration", 0))
+        prog = int(h.get("progress", 0))
+        rows.append({
+            "title": h.get("title", ""),
+            "platform": "bilibili",
+            "category": h.get("tname", "未知"),
+            "duration_sec": dur,
+            "watched_sec": min(prog, dur) if dur else prog,
+            "watched_at": datetime.datetime.fromtimestamp(
+                h.get("pubdate", 0) if h.get("pubdate", 0) > 1e9 else int(h.get("pubdate", 0))
+            ).strftime("%Y-%m-%d %H:%M") if h.get("pubdate") else "",
+            "liked": 0,
+            "saved": 1 if h.get("title", "") in fav_titles else 0,
+            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
+        })
+    for f in favorites:
+        dur = int(f.get("duration", 0))
+        ft = f.get("fav_time", 0)
+        rows.append({
+            "title": f.get("title", ""),
+            "platform": "bilibili",
+            "category": f.get("tname", "未知"),
+            "duration_sec": dur,
+            "watched_sec": 0,
+            "watched_at": datetime.datetime.fromtimestamp(ft).strftime("%Y-%m-%d %H:%M") if ft else "",
+            "liked": 0, "saved": 1, "finished": 0,
+        })
+    csv_path = os.path.join(WORKSPACE, "bilibili_records.csv")
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as fh:
+        if rows:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+    SAMPLES["bilibili"] = csv_path
+    print(f"B站数据已接收：{len(rows)} 条记录 → {csv_path}")
+    return jsonify({"ok": True, "count": len(rows), "path": csv_path})
+
+
 @app.route("/")
 def index():
     return send_from_directory("frontend", "index.html")

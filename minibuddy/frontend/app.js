@@ -112,18 +112,26 @@
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn");
   biliBtn.addEventListener("click", () => {
-    currentSample = "cocoon";
+    currentSample = "bilibili";
     biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
-    window.open("https://www.bilibili.com/account/history", "_blank");
-    pushMsg("agent", "已为你打开 B 站浏览记录页面！登录后获取数据，获取好了告诉我，就可以开始检测了 🎉");
-    dataReady = true; el.startBtn.disabled = false;
+    window.open("https://www.bilibili.com?minibuddy=1", "_blank");
+    pushMsg("agent", "已为你打开 B 站！请确保已安装 MiniWorkBuddy 浏览器插件，登录 B 站后插件会自动采集数据，完成后自动跳回来 🎉\n如果还没装插件，在 bilibili-extension/ 目录里加载到 Chrome 即可。");
   });
   douyinBtn.addEventListener("click", () => {
     currentSample = "balanced";
     douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
-    pushMsg("agent", "抖音数据获取中！在抖音里查看浏览记录，获取好了告诉我就可以开始检测了 🎵");
-    dataReady = true; el.startBtn.disabled = false;
+    pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先试试 B 站吧 🎵");
   });
+
+  const params = new URLSearchParams(location.search);
+  if (params.get("bili_ready") === "1") {
+    currentSample = "bilibili";
+    dataReady = true;
+    el.startBtn.disabled = false;
+    biliBtn.classList.add("active");
+    pushMsg("agent", "B 站数据采集完成！现在可以点「开始检测」了 🎉");
+    history.replaceState(null, "", location.pathname);
+  }
 
   /* ================= UI 公共函数 ================= */
   function addStep(name, tool, desc) {
