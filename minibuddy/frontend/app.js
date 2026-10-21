@@ -104,17 +104,25 @@
   });
   window.addEventListener("resize", applyCols); applyCols();
 
-  let currentSample = "cocoon";
-  let running = false, analyzed = false;
+  let currentSample = "";
+  let running = false, analyzed = false, dataReady = false;
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
   let chatHistory = [];
 
-  document.querySelectorAll(".chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active"); currentSample = chip.dataset.sample;
-    });
+  const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn");
+  biliBtn.addEventListener("click", () => {
+    currentSample = "cocoon";
+    biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
+    window.open("https://www.bilibili.com/account/history", "_blank");
+    pushMsg("agent", "已为你打开 B 站浏览记录页面！登录后获取数据，获取好了告诉我，就可以开始检测了 🎉");
+    dataReady = true; el.startBtn.disabled = false;
+  });
+  douyinBtn.addEventListener("click", () => {
+    currentSample = "balanced";
+    douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
+    pushMsg("agent", "抖音数据获取中！在抖音里查看浏览记录，获取好了告诉我就可以开始检测了 🎵");
+    dataReady = true; el.startBtn.disabled = false;
   });
 
   /* ================= UI 公共函数 ================= */
@@ -165,13 +173,14 @@
   /* ================= LIVE 模式（SSE 接后端） ================= */
   async function runLive() {
     if (running) return;
+    if (!dataReady) { pushMsg("agent", "先点「📺 哔哩哔哩」或「🎵 抖音」获取数据，然后才能开始检测哦！"); return; }
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
     chatHistory = [];
     const identity = el.identityInput.value.trim() || "匿名用户";
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
-    pushMsg("user", `${identity}\n数据源：${currentSample === "cocoon" ? "茧房型样例" : "均衡型样例"}`);
+    pushMsg("user", `${identity}\n数据源：${currentSample === "balanced" ? "抖音" : "哔哩哔哩"}`);
     pushMsg("agent", "收到，正在自主拆解步骤并调用工具，执行过程实时显示在中间栏。");
 
     let resp;
@@ -232,7 +241,7 @@
     if (running) return;
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
     chatHistory = [];
-    const s = SAMPLES[currentSample];
+    const s = SAMPLES[currentSample || "cocoon"];
     const userText = el.identityInput.value.trim() || "匿名用户";
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中…</p></div>`;
@@ -307,7 +316,7 @@
       a.download = `minibuddy-报告-${lastReportId}.html`;
       a.click();
     } else {
-      downloadMockReport(SAMPLES[currentSample]);
+      downloadMockReport(SAMPLES[currentSample || "cocoon"]);
     }
   });
 
@@ -385,7 +394,7 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: text, report_id: lastReportId || "", history: chatHistory,
-          page_state: { sample: currentSample, analyzed: analyzed, identity: el.identityInput.placeholder },
+          page_state: { sample: currentSample || "cocoon", analyzed: analyzed, identity: el.identityInput.placeholder },
           attachments,
         }),
       })
@@ -428,7 +437,7 @@
 
   function pct(v) { return Math.round(v * 100) + "%"; }
   function agentReply(raw) {
-    const s = SAMPLES[currentSample], m = s.metrics, t = raw.trim();
+    const s = SAMPLES[currentSample || "cocoon"], m = s.metrics, t = raw.trim();
     const has = (...res) => res.some((r) => r.test(t));
     let reply = "";
     if (has(/指标|雷达|六维|得分/)) {
