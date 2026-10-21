@@ -31,6 +31,24 @@ function triggerCollect(tabId) {
   });
 }
 
+/* 回到 MiniWorkBuddy：优先复用已打开的本站标签页，没有就新开 */
+function jumpBack(query, biliTabId, closeBiliTab) {
+  const url = BACKEND + "/?" + query;
+  if (closeBiliTab && biliTabId) {
+    chrome.tabs.remove(biliTabId).catch(function () {});
+  }
+  chrome.tabs.query({ url: BACKEND + "/*" }, function (tabs) {
+    if (tabs && tabs.length) {
+      chrome.tabs.update(tabs[0].id, { url: url, active: true });
+      try { chrome.windows.update(tabs[0].windowId, { focused: true }); } catch (e) {}
+      log("已切回 MiniWorkBuddy 标签页");
+    } else {
+      chrome.tabs.create({ url: url });
+      log("已打开 MiniWorkBuddy");
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg.type === "LOG") {
     log(msg.text);
@@ -56,30 +74,40 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   }
 
   if (msg.type === "DATA_COLLECTED") {
-    log("收到数据: " + msg.data.stats.history_count + " 浏览 + " + msg.data.stats.fav_count + " 收藏");
-    chrome.storage.local.set({ biliStatus: "done", biliData: msg.data });
+    const hc = (msg.data.stats && msg.data.stats.history_count) || 0;
+    const fc = (msg.data.stats && msg.data.stats.fav_count) || 0;
+    log("收到数据: " + hc + " 浏览 + " + fc + " 收藏，开始上传后端");
+    chrome.storage.local.set({ biliStatus: "uploading", biliData: msg.data });
+    const biliTabId = sender.tab ? sender.tab.id : null;
+
     fetch(BACKEND + "/api/bilibili-data", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(msg.data),
     }).then(function (resp) { return resp.json(); }).then(function (j) {
-      log("后端响应: " + JSON.stringify(j));
+      log("后端响应: " + JSON.stringify(j).slice(0, 200));
       if (!j || !j.ok) {
-        // 后端没收到有效记录时不要跳回，否则前端会以为数据就绪
-        chrome.storage.local.set({ biliStatus: "error", biliError: (j && j.error) || "后端未接收数据" });
+        const err = (j && j.error) || "后端未接收数据";
+        chrome.storage.local.set({ biliStatus: "error", biliError: err });
+        sendResponse({ ok: false, error: err });
+        jumpBack("bili_ready=0&err=" + encodeURIComponent(err), biliTabId, false);
         return;
       }
-      log("跳回 MiniWorkBuddy...");
-      var url = BACKEND + "/?bili_ready=1";
-      if (j.count) url += "&n=" + j.count;
-      if (j.span) url += "&span=" + encodeURIComponent(j.span);
-      chrome.tabs.create({ url: url });
-      if (sender.tab) chrome.tabs.remove(sender.tab.id).catch(function () {});
+      chrome.storage.local.set({ biliStatus: "done" });
+      var q = "bili_ready=1";
+      if (j.count) q += "&n=" + j.count;
+      if (j.span) q += "&span=" + encodeURIComponent(j.span);
+      sendResponse({ ok: true, count: j.count, span: j.span || "" });
+      jumpBack(q, biliTabId, true);
     }).catch(function (e) {
-      log("后端连接失败: " + e + "（请确认 run.bat 已启动）");
-      chrome.storage.local.set({ biliStatus: "error", biliError: "连不上本地后端，请先启动 run.bat" });
+      const err = "连不上本地后端 127.0.0.1:8000，请先启动 run.bat";
+      log("后端连接失败: " + e);
+      chrome.storage.local.set({ biliStatus: "error", biliError: err });
+      // 网络异常也要回执，否则页面永远停在"正在发送"
+      try { sendResponse({ ok: false, error: err }); } catch (e2) {}
+      jumpBack("bili_ready=0&err=" + encodeURIComponent(err), biliTabId, false);
     });
-    sendResponse({ ok: true });
+    return true;   // 异步响应：等后端结果再回给 content.js
   }
 
   if (msg.type === "START_FROM_POPUP") {

@@ -178,17 +178,47 @@
     tip.textContent = "浏览记录 " + history.length + " 条，正在获取收藏夹...";
     const favorites = await fetchFavorites();
     log("收藏夹: " + favorites.length + " 条");
-    tip.textContent = "采集完成！" + history.length + " 条浏览 + " + favorites.length + " 条收藏" +
-      (spanTxt ? "（" + spanTxt + "）" : "") + "，正在发送...";
+    tip.textContent = "采集完成：" + history.length + " 条浏览 + " + favorites.length + " 条收藏" +
+      (spanTxt ? "（" + spanTxt + "）" : "") + "，正在发送给 MiniWorkBuddy...";
 
     const data = {
       source: "bilibili", collected_at: new Date().toISOString(),
       history: history, favorites: favorites,
       stats: { history_count: history.length, fav_count: favorites.length, span: spanTxt },
     };
-    chrome.runtime.sendMessage({ type: "DATA_COLLECTED", data: data });
-    try { sessionStorage.setItem("mw_auto_done", "1"); } catch (e) {}
-    setTimeout(function () { tip.remove(); }, 3000);
+
+    // 等后端回执：成功才标记完成并等跳转；失败就把原因直接显示在B站页面上
+    let settled = false;
+    const fail = function (msgText) {
+      if (settled) return;
+      settled = true;
+      tip.style.background = "#d93025";
+      tip.textContent = "发送失败：" + msgText + "\n（数据已采到，问题出在和本地后端的连接/接收）";
+      log("发送失败: " + msgText);
+      setTimeout(function () { tip.remove(); }, 20000);
+      chrome.runtime.sendMessage({ type: "COLLECT_FAILED", text: msgText });
+    };
+
+    const timer = setTimeout(function () {
+      fail("等待后端响应超时（15 秒）——请确认 run.bat 已启动，且端口是 8000");
+    }, 15000);
+
+    chrome.runtime.sendMessage({ type: "DATA_COLLECTED", data: data }, function (res) {
+      clearTimeout(timer);
+      if (chrome.runtime.lastError || !res) {
+        fail("扩展后台无响应，请到 chrome://extensions 重新加载插件后重试");
+        return;
+      }
+      if (!res.ok) {
+        fail(res.error || "后端没有接收数据");
+        return;
+      }
+      settled = true;
+      try { sessionStorage.setItem("mw_auto_done", "1"); } catch (e) {}
+      tip.style.background = "#188038";
+      tip.textContent = "成功！已接收 " + (res.count || history.length) + " 条记录" +
+        (res.span ? "（" + res.span + "）" : "") + "，正在跳回 MiniWorkBuddy...";
+    });
   }
 
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {

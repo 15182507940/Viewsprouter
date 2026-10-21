@@ -185,6 +185,7 @@
           (d.span ? `，时间跨度 ${d.span}` : "") +
           `。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
         dataReady = true; el.startBtn.disabled = false;
+        el.statusText.textContent = "数据就绪";
       } else {
         p.textContent = `获取失败：${d.error}`;
       }
@@ -231,7 +232,19 @@
     el.startBtn.disabled = false;
     biliBtn.classList.add("active");
     const n = params.get("n"), span = params.get("span");
-    pushMsg("agent", `B 站数据采集完成！${n ? n + " 条记录" : ""}${span ? "，时间跨度 " + span : ""}。现在可以点「开始检测」了 🎉`);
+    el.statusText.textContent = "数据就绪";
+    pushMsg("agent",
+      `B 站数据采集完成！${n ? n + " 条记录" : ""}${span ? "，时间跨度 " + span : ""}。` +
+      `「开始检测」已点亮，点它出报告 🎉`);
+    history.replaceState(null, "", location.pathname);
+  } else if (params.get("bili_ready") === "0") {
+    const err = params.get("err") || "未知错误";
+    dataReady = false;
+    el.startBtn.disabled = true;
+    pushMsg("agent",
+      "数据采到了，但本地后端没接收：" + err + "\n\n" +
+      "检查顺序：① run.bat 是否在运行（8000 端口）② 重启 run.bat 后再点「📺 哔哩哔哩」重试。\n" +
+      "也可以直接用 Cookie 方式，只要粘贴 SESSDATA。");
     history.replaceState(null, "", location.pathname);
   }
 

@@ -9,6 +9,10 @@ function updateUI(s) {
     statusEl.className = "status collecting";
     statusEl.textContent = "采集中，请稍候...";
     btn.disabled = true;
+  } else if (st === "uploading") {
+    statusEl.className = "status collecting";
+    statusEl.textContent = "正在发送给本地后端...";
+    btn.disabled = true;
   } else if (st === "done") {
     statusEl.className = "status done";
     const d = s.biliData;
