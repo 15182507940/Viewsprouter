@@ -188,9 +188,9 @@
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
   });
   douyinBtn.addEventListener("click", () => {
-    currentSample = "balanced";
+    // 抖音未接入：不改 currentSample，避免下次检测静默拿样例数据分析
     douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
-    pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先试试 B 站吧 🎵");
+    pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先用「📺 哔哩哔哩」采集数据吧 🎵");
   });
   installExtBtn.addEventListener("click", () => {
     const url = (ONLINE ? API : "") + "/api/extension";
@@ -322,6 +322,10 @@
       pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
       analyzed = true; el.sendBtn.disabled = false;
       if (ONLINE) fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
+      // 数据已按隐私声明删除，标记为不可用，避免下次点检测时静默回落到样例数据
+      dataReady = false;
+      el.startBtn.disabled = true;
+      pushMsg("agent", "按隐私声明，本次采集的原始数据已删除。想再检测一次，请重新点「📺 哔哩哔哩」采集。");
       el.identityInput.placeholder = "就报告结果自由提问…";
       if (d.report_id) {
         lastReportId = d.report_id;

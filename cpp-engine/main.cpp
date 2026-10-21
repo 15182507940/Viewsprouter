@@ -74,9 +74,14 @@ int main() {
 
     // 统计
     map<string, int> catCount;      // 品类 → 记录数
-    map<string, int> authorCount;   // 作者(系列) → 记录数，用 title 的 '#' 前缀近似
-    int idx_title = -1;
-    for (int i = 0; i < (int)header.size(); i++) if (header[i] == "title") idx_title = i;
+    map<string, int> authorCount;   // 作者 → 记录数
+    int idx_title = -1, idx_author = -1;
+    for (int i = 0; i < (int)header.size(); i++) {
+        if (header[i] == "title") idx_title = i;
+        else if (header[i] == "author") idx_author = i;
+    }
+    // 有 author 列（B站真实数据）就用它；没有则退回 title 的 '#' 前缀（样例数据）
+    bool useAuthorCol = (idx_author >= 0);
 
     int total = 0, nightCount = 0, finishCount = 0, saveCount = 0;
 
@@ -87,8 +92,10 @@ int main() {
 
         total++;
         catCount[f[idx_category]]++;
-        // 作者 = title 中 '#' 之前的部分（系列名）
-        if (idx_title >= 0 && (int)f.size() > idx_title) {
+
+        if (useAuthorCol && (int)f.size() > idx_author && !f[idx_author].empty()) {
+            authorCount[f[idx_author]]++;
+        } else if (idx_title >= 0 && (int)f.size() > idx_title) {
             string t = f[idx_title];
             size_t h = t.find('#');
             authorCount[(h == string::npos) ? t : t.substr(0, h)]++;

@@ -1,11 +1,25 @@
-/* content.js — 在B站页面上下文调API（cookie+Referer自动正确） */
+/* content.js — 在B站页面上下文调API（cookie+Referer自动正确）
+ * 官方接口规范：/x/web-interface/history/cursor?max=&view_at=&ps=30
+ *   data.list[]                        历史记录数组（不是 archives）
+ *   data.cursor{max,view_at,business}  下一页游标（没有 is_end）
+ *   item.tag_name     子分区名         item.author_name  UP主
+ *   item.view_at      查看时间戳       item.progress 观看进度(秒)  item.duration 总时长
+ *   item.is_fav       是否收藏         item.history.business/bvid
+ */
 (function () {
   const API = {
     nav: "https://api.bilibili.com/x/web-interface/nav",
-    history: "https://api.bilibili.com/x/web-interface/history/cursor?ps=50",
+    history: "https://api.bilibili.com/x/web-interface/history/cursor",
     favList: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
     favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
   };
+  const PS = 30;        // B站上限 30，传 50 会 -400
+  const MAX_PAGES = 6;  // 最多 180 条
+  const KEEP_BIZ = ["archive", "pgc"];  // 只留稿件视频与剧集，直播/专栏没有时长
+
+  function log(t) {
+    try { chrome.runtime.sendMessage({ type: "LOG", text: t }); } catch (e) {}
+  }
 
   function showTip(text, color) {
     const d = document.createElement("div");
@@ -25,33 +39,72 @@
     }
   }
 
+  /* 单条历史记录归一化，字段名全部按官方文档 */
+  function normItem(it) {
+    const h = it.history || {};
+    return {
+      title: it.title || "",
+      bvid: h.bvid || "",
+      business: h.business || "archive",
+      category: it.tag_name || "",
+      author: it.author_name || "",
+      author_mid: it.author_mid || 0,
+      duration: Number(it.duration) || 0,
+      progress: Number(it.progress) || 0,
+      view_at: Number(it.view_at) || 0,
+      is_fav: Number(it.is_fav) || 0,
+    };
+  }
+
   async function fetchHistory() {
     const records = [];
-    let maxCursor = 0;
-    for (let i = 0; i < 5; i++) {
+    const seen = new Set();
+    let max = 0, viewAt = 0, business = "";
+    let lastCode = null, lastMsg = "";
+
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let url = API.history + "?max=" + max + "&view_at=" + viewAt + "&ps=" + PS;
+      if (business) url += "&business=" + encodeURIComponent(business);
+
+      let j;
       try {
-        const r = await fetch(API.history + "&max=" + maxCursor + "&ps=50", { credentials: "include" });
-        const j = await r.json();
-        chrome.runtime.sendMessage({ type: "LOG", text: "history max=" + maxCursor + " code=" + j.code + " archives=" + (j.data && j.data.archives ? j.data.archives.length : 0) });
-        if (j.code !== 0 || !j.data) break;
-        const archives = j.data.archives || [];
-        if (!archives.length) break;
-        for (const a of archives) {
-          records.push({
-            title: a.title || "", bvid: a.bvid || "", tname: a.tname || "",
-            duration: a.duration || 0, progress: a.progress || 0,
-            pubdate: a.pubdate || 0, up: (a.owner && a.owner.name) || "",
-          });
-        }
-        const cursor = j.data.cursor || {};
-        if (cursor.is_end) break;
-        maxCursor = cursor.max || cursor.view_at || 0;
-      } catch (e) { chrome.runtime.sendMessage({ type: "LOG", text: "history error: " + e }); break; }
+        const r = await fetch(url, { credentials: "include" });
+        j = await r.json();
+      } catch (e) {
+        log("history 请求异常: " + e);
+        break;
+      }
+      lastCode = j.code;
+      lastMsg = j.message || "";
+
+      // 官方字段是 list；archives 是旧版猜测，留作兜底
+      const list = (j.data && j.data.list) || (j.data && j.data.archives) || [];
+      log("history 第" + (page + 1) + "页 code=" + j.code + " 条数=" + list.length);
+      if (j.code !== 0 || !list.length) break;
+
+      let added = 0;
+      for (const it of list) {
+        const n = normItem(it);
+        if (n.business && KEEP_BIZ.indexOf(n.business) === -1) continue;  // 跳过直播/专栏
+        if (!n.title) continue;
+        const key = n.bvid || (n.title + "@" + n.view_at);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        records.push(n);
+        added++;
+      }
+      if (!added) break;
+
+      const c = j.data.cursor || {};
+      if (!c.max && !c.view_at) break;   // 没有下一页游标，结束
+      max = Number(c.max) || 0;
+      viewAt = Number(c.view_at) || 0;
+      business = c.business || "";
     }
-    return records;
-  }
-        if (j.data.cursor && j.data.cursor.is_end) break;
-      } catch (e) { break; }
+
+    if (!records.length) {
+      log("history 最终 0 条；最后 code=" + lastCode + " message=" + lastMsg +
+          "（-101 未登录 / -400 参数错误 / -352 风控）");
     }
     return records;
   }
@@ -64,13 +117,17 @@
       if (j.code !== 0 || !j.data || !j.data.list) return items;
       for (const folder of j.data.list.slice(0, 3)) {
         try {
-          const r2 = await fetch(API.favItems + folder.id + "&ps=50&pn=1", { credentials: "include" });
+          const r2 = await fetch(API.favItems + folder.id + "&ps=20&pn=1", { credentials: "include" });
           const j2 = await r2.json();
           if (j2.code !== 0 || !j2.data || !j2.data.medias) continue;
           for (const m of j2.data.medias) {
             items.push({
-              title: m.title || "", upper: (m.upper && m.upper.name) || "",
-              fav_time: m.fav_time || 0, duration: m.duration || 0, tname: m.tname || "",
+              title: m.title || "",
+              bvid: m.bvid || "",
+              category: m.tname || "",
+              author: (m.upper && m.upper.name) || "",
+              fav_time: Number(m.fav_time) || 0,
+              duration: Number(m.duration) || 0,
             });
           }
         } catch (e) {}
@@ -85,18 +142,29 @@
     if (!loggedIn) {
       tip.textContent = "未登录B站！请先登录，登录后再点插件图标采集。" + (error ? "(" + error + ")" : "");
       tip.style.background = "#d93025";
-      chrome.runtime.sendMessage({ type: "LOG", text: "未登录" });
+      log("未登录");
       setTimeout(function () { tip.remove(); }, 8000);
       return;
     }
     tip.textContent = "已登录：" + username + "，正在采集浏览记录...";
-    chrome.runtime.sendMessage({ type: "LOG", text: "已登录: " + username });
+    log("已登录: " + username);
+
     const history = await fetchHistory();
-    chrome.runtime.sendMessage({ type: "LOG", text: "浏览记录: " + history.length + " 条" });
+    log("浏览记录: " + history.length + " 条");
+
+    if (!history.length) {
+      tip.textContent = "未采集到浏览记录（0 条）。可能原因：B站未登录 / 历史记录为空 / 接口风控，详情看插件弹窗日志。";
+      tip.style.background = "#d93025";
+      setTimeout(function () { tip.remove(); }, 10000);
+      chrome.runtime.sendMessage({ type: "COLLECT_FAILED", text: "history 0 条" });
+      return;
+    }
+
     tip.textContent = "浏览记录 " + history.length + " 条，正在获取收藏夹...";
     const favorites = await fetchFavorites();
-    chrome.runtime.sendMessage({ type: "LOG", text: "收藏夹: " + favorites.length + " 条" });
+    log("收藏夹: " + favorites.length + " 条");
     tip.textContent = "采集完成！" + history.length + " 条浏览 + " + favorites.length + " 条收藏，正在发送...";
+
     const data = {
       source: "bilibili", collected_at: new Date().toISOString(),
       history: history, favorites: favorites,

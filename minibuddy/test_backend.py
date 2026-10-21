@@ -10,6 +10,9 @@ r = c.get("/")
 print("首页:", r.status_code, len(r.data), "bytes")
 assert r.status_code == 200 and b"MiniWorkBuddy" in r.data
 
+# 只校验本次运行新生成的报告，避免被 workspace 里的历史/调试文件干扰
+reports_before = set(glob.glob(os.path.join(A.WORKSPACE, "*.html")))
+
 for sample in ["cocoon", "balanced"]:
     r = c.post("/api/task", json={"identity": "大三学生", "sample": sample})
     print(f"\n[{sample}] 提交任务:", r.status_code, r.get_json())
@@ -33,8 +36,8 @@ for sample in ["cocoon", "balanced"]:
     assert "done" in events, f"{sample} 应有 done 事件"
     assert len(tools_used) == 6, f"{sample} 应跑 6 步工具"
 
-reports = glob.glob(os.path.join(A.WORKSPACE, "*.html"))
-print(f"\nworkspace 报告数: {len(reports)}")
+reports = sorted(set(glob.glob(os.path.join(A.WORKSPACE, "*.html"))) - reports_before)
+print(f"\n本次新生成报告数: {len(reports)}")
 assert len(reports) >= 2, "应已生成至少 2 份报告"
 
 for rp in reports:

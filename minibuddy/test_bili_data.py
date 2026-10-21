@@ -1,0 +1,136 @@
+"""B站数据获取链路验证（离线）：用真实接口形状的 payload 走 /api/bilibili-data → CSV → C++ 引擎 → 报告。
+不联网、不需要 cookie，验证字段映射、CSV 清洗、指标合理性、端到端报告。
+运行：python test_bili_data.py
+"""
+import os, sys, json, random, datetime, csv, subprocess
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.chdir(HERE)
+os.environ["MOCK_MODE"] = "true"
+import app as A
+
+random.seed(7)
+CATS = ["知识", "科技", "游戏", "娱乐", "生活", "影视"]
+AUTHORS = ["某UP主A", "某UP主B", "某UP主C", "某UP主D", "某UP主E", "某UP主F", "某UP主G", "某UP主H"]
+NOW = int(datetime.datetime(2026, 10, 20, 23, 30).timestamp())
+
+def make_history(n=90, cocoon=True):
+    """构造与官方接口一致形状的 history 项：history 子对象 + tag_name + author_name + view_at ..."""
+    out = []
+    for i in range(n):
+        if cocoon:
+            cat = random.choices(CATS, weights=[5, 5, 15, 55, 10, 10])[0]
+            author = random.choices(AUTHORS, weights=[30, 25, 20, 10, 5, 4, 3, 3])[0]
+            hour = random.choices([2, 10, 15, 21, 22, 23, 0, 1], weights=[6, 4, 5, 8, 20, 25, 20, 12])[0]
+        else:
+            cat = random.choice(CATS)
+            author = random.choice(AUTHORS)
+            hour = random.choice([9, 12, 14, 16, 19, 20, 21])
+        dur = random.choice([120, 300, 600, 900])
+        prog = dur if random.random() < (0.3 if cocoon else 0.75) else random.randint(0, dur - 60)
+        ts = int(datetime.datetime(2026, 10, random.randint(1, 20), hour,
+                                   random.randint(0, 59)).timestamp())
+        out.append({
+            "title": f"某个视频标题, 含逗号 #{i}",       # 故意带逗号，测 CSV 清洗
+            "bvid": f"BV{i:08d}",
+            "business": "archive",
+            "category": cat,
+            "author": author,
+            "duration": dur,
+            "progress": prog,
+            "view_at": ts,
+            "is_fav": 1 if random.random() < (0.35 if cocoon else 0.1) else 0,
+        })
+    return out
+
+def show(tag, metrics):
+    print(f"  {tag}: 熵={metrics.get('entropy')} 多样={metrics.get('diversity')} "
+          f"重复={metrics.get('repeat_rate')} 深夜={metrics.get('night_ratio')} "
+          f"完播={metrics.get('finish_rate')} 收藏差={metrics.get('save_watch_gap')}")
+    print(f"        品类={metrics.get('category_dist')}")
+
+def engine(path):
+    r = subprocess.run([os.path.join("..", "cpp-engine", "engine.exe")], stdin=open(path, "rb"),
+                       capture_output=True, timeout=20)
+    return json.loads(r.stdout.decode("utf-8"))
+
+c = A.app.test_client()
+
+print("=" * 60)
+print("[1] 空 payload 应明确报错、且不写空 CSV")
+r = c.post("/api/bilibili-data", json={"history": [], "favorites": []})
+print("   ->", r.status_code, r.get_json())
+assert r.get_json()["ok"] is False, "空数据必须返回 ok:False"
+
+print("\n[2] 茧房型 payload（娱乐+深夜集中+重复作者）")
+favs = [{"title": "某收藏视频", "bvid": "BVFAV0001", "category": "科技",
+         "author": "某UP主Z", "fav_time": NOW, "duration": 600}]
+r = c.post("/api/bilibili-data", json={"history": make_history(90, True), "favorites": favs})
+j = r.get_json()
+print("   ->", j)
+assert j["ok"] and j["count"] > 0, "应写入成功"
+p1 = j["path"]
+rows = list(csv.DictReader(open(p1, encoding="utf-8-sig")))
+print(f"   CSV 列: {list(rows[0].keys())}")
+print(f"   首行: {rows[0]}")
+assert "author" in rows[0], "必须有 author 列"
+assert "," not in rows[0]["title"], "标题里的逗号必须被清洗"
+assert len(rows[0]["watched_at"]) == 19, "watched_at 必须是 YYYY-MM-DD HH:MM:SS"
+cats = {r["category"] for r in rows}
+print(f"   品类数={len(cats)} 作者数={len({r['author'] for r in rows})}")
+m1 = engine(p1); show("茧房型指标", m1)
+assert m1["entropy"] > 0, "信息熵不能是 0（说明品类没取到）"
+assert m1["night_ratio"] > 0, "深夜占比不能是 0（说明 watched_at 没取到）"
+assert m1["repeat_rate"] > 0.3, "重复率应偏高（说明 author 映射成功）"
+
+print("\n[3] 均衡型 payload")
+r = c.post("/api/bilibili-data", json={"history": make_history(90, False), "favorites": []})
+p2 = r.get_json()["path"]
+m2 = engine(p2); show("均衡型指标", m2)
+assert m2["entropy"] > m1["entropy"], "均衡型信息熵应高于茧房型"
+assert m2["night_ratio"] < m1["night_ratio"], "均衡型深夜占比应低于茧房型"
+
+print("\n[4] 旧字段名兼容（插件未更新时传 tname/pubdate 也不能崩）")
+old = [{"title": "老字段视频", "tname": "娱乐", "pubdate": NOW, "duration": 600, "progress": 600}]
+r = c.post("/api/bilibili-data", json={"history": old, "favorites": []})
+print("   ->", r.get_json())
+assert r.get_json()["ok"], "旧字段应能兜底"
+
+print("\n[5] 端到端：B站数据 → 检测任务 → 报告（MOCK 路径，快）")
+r = c.post("/api/bilibili-data", json={"history": make_history(90, True), "favorites": favs})
+assert r.get_json()["ok"]
+print("   已注册数据源: bilibili ->", A.SAMPLES.get("bilibili"))
+
+r = c.post("/api/task", json={"identity": "大三学生，想学新技能", "sample": "bilibili"})
+print("   提交任务:", r.status_code, r.get_json())
+assert r.status_code == 200, "bilibili 数据源必须能被 /api/task 接受"
+tid = r.get_json()["task_id"]
+
+r = c.get("/api/stream/" + tid)
+events, tools, report_id = [], [], None
+for line in r.data.decode("utf-8").split("\n"):
+    if line.startswith("event:"):
+        events.append(line.split(":", 1)[1].strip())
+    elif line.startswith("data:"):
+        d = json.loads(line[5:].strip())
+        if "tool" in d:
+            tools.append((d["tool"], (d.get("summary") or "")[:60]))
+        if d.get("report_id"):
+            report_id = d["report_id"]
+print("   事件:", events)
+for i, (t, s) in enumerate(tools, 1):
+    print(f"     {i}. {t}  {s}")
+assert "done" in events, "应有 done 事件"
+assert report_id, "应生成报告"
+rp = os.path.join(A.WORKSPACE, report_id + ".html")
+html = open(rp, encoding="utf-8").read()
+assert "信息茧房检测报告" in html
+print(f"   报告: {rp}  {len(html)} bytes")
+# 报告里品类不应是"其他"独占（说明 category 真的进了管线）
+import re
+m = re.search(r"品类分布：([^<]+)", html)
+print("   报告品类行:", (m.group(1).strip() if m else "未找到")[:120])
+assert m and "其他 100%" not in m.group(1), "品类不应全为其他"
+
+print("\n" + "=" * 60)
+print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 均正常")

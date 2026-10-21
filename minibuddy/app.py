@@ -46,9 +46,216 @@ WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
 MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
 
+# B站历史记录接口规范（官方 bilibili-API-collect）：
+#   GET /x/web-interface/history/cursor?max=&view_at=&business=&ps=
+#     data.list[]                        历史记录数组（不是 archives）
+#     data.cursor{max,view_at,business}  下一页游标（没有 is_end）
+#     ps 默认 20，最大 30（传 50 会 -400）
+#   条目字段：title / tag_name / author_name / view_at / progress / duration / is_fav
+#             history.{bvid,business,oid}
+#   注意：is_finish 表示「剧集是否已完结」，不是「用户是否看完」，不能用于完播率。
+BILI_PS = 30
+BILI_MAX_PAGES = 6
+BILI_KEEP_BIZ = ("archive", "pgc")  # 只保留稿件视频与剧集；直播/专栏没有 duration
+BILI_CSV_COLS = ["title", "platform", "category", "duration_sec", "watched_sec",
+                 "watched_at", "liked", "saved", "finished", "author"]
+
+
+def _clean_text(s, limit=120):
+    """清洗为可安全写入 CSV 的单元格：去逗号/引号/换行（C++ 引擎按逗号简单分割）。"""
+    s = str(s or "").replace(",", "，").replace('"', "'")
+    s = s.replace("\r", " ").replace("\n", " ").strip()
+    return s[:limit]
+
+
+def _fmt_ts(ts):
+    """时间戳 → 'YYYY-MM-DD HH:MM:SS'（C++ 引擎取第 11-12 位为小时）。"""
+    try:
+        ts = int(ts or 0)
+    except (TypeError, ValueError):
+        ts = 0
+    if ts <= 0:
+        return ""
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _bili_rows(history, favorites):
+    """把 B站 history/favorites 归一化为 CSV 行（10 列，多一列 author 供重复率使用）。"""
+    rows = []
+    fav_keys = set()
+    for f in favorites or []:
+        if f.get("bvid"):
+            fav_keys.add(f["bvid"])
+        if f.get("title"):
+            fav_keys.add(str(f["title"]).strip())
+
+    for h in history or []:
+        biz = h.get("business")
+        if biz and biz not in BILI_KEEP_BIZ:
+            continue
+        dur = int(h.get("duration") or 0)
+        prog = int(h.get("progress") or 0)
+        title = _clean_text(h.get("title"))
+        if not title:
+            continue
+        is_fav = int(h.get("is_fav") or 0)
+        key_hit = (h.get("bvid") and h["bvid"] in fav_keys) or (title and title in fav_keys)
+        rows.append({
+            "title": title,
+            "platform": "bilibili",
+            "category": _clean_text(h.get("tag_name") or h.get("tname") or h.get("category")) or "其他",
+            "duration_sec": dur,
+            "watched_sec": min(prog, dur) if dur else prog,
+            "watched_at": _fmt_ts(h.get("view_at") or h.get("pubdate")),
+            "liked": 0,
+            "saved": 1 if (is_fav or key_hit) else 0,
+            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
+            "author": _clean_text(h.get("author") or h.get("author_name")) or "未知",
+        })
+
+    for f in favorites or []:
+        rows.append({
+            "title": _clean_text(f.get("title")),
+            "platform": "bilibili",
+            "category": _clean_text(f.get("category") or f.get("tname")) or "其他",
+            "duration_sec": int(f.get("duration") or 0),
+            "watched_sec": 0,
+            "watched_at": _fmt_ts(f.get("fav_time")),
+            "liked": 0, "saved": 1, "finished": 0,
+            "author": _clean_text(f.get("author") or (f.get("upper") or {}).get("name")) or "未知",
+        })
+    return rows
+
+
+def _write_bili_csv(rows):
+    """写 B站记录 CSV 并注册为可用的数据源；空数据返回 None（不写空文件）。"""
+    import csv
+    if not rows:
+        return None
+    path = os.path.join(WORKSPACE, "bilibili_records.csv")
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=BILI_CSV_COLS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    SAMPLES["bilibili"] = path
+    return path
+
+
+def _bili_headers():
+    return {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+    }
+
+
+def _fetch_bili_history(cookies, headers):
+    """游标翻页拉历史记录。返回 (records, last_resp)。"""
+    import requests
+    out, seen = [], set()
+    max_cursor, view_at, business = 0, 0, ""
+    last = None
+
+    for page in range(BILI_MAX_PAGES):
+        url = ("https://api.bilibili.com/x/web-interface/history/cursor"
+               f"?max={max_cursor}&view_at={view_at}&ps={BILI_PS}")
+        if business:
+            url += f"&business={business}"
+        try:
+            last = requests.get(url, cookies=cookies, headers=headers, timeout=10).json()
+        except Exception as e:
+            print(f"[B站] history 请求异常: {e}")
+            break
+
+        data = last.get("data") or {}
+        lst = data.get("list") or data.get("archives") or []
+        print(f"[B站] history 第{page+1}页 max={max_cursor} view_at={view_at} "
+              f"code={last.get('code')} 条数={len(lst)}")
+        if last.get("code") != 0 or not lst:
+            break
+
+        added = 0
+        for it in lst:
+            h = it.get("history") or {}
+            key = h.get("bvid") or (it.get("title", "") + "@" + str(it.get("view_at", "")))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "title": it.get("title", ""),
+                "bvid": h.get("bvid", ""),
+                "business": h.get("business", "archive"),
+                "tag_name": it.get("tag_name", ""),
+                "author": it.get("author_name", ""),
+                "duration": it.get("duration", 0),
+                "progress": it.get("progress", 0),
+                "view_at": it.get("view_at", 0),
+                "is_fav": it.get("is_fav", 0),
+            })
+            added += 1
+        if not added:
+            break
+
+        c = data.get("cursor") or {}
+        if not c.get("max") and not c.get("view_at"):
+            break
+        max_cursor = c.get("max") or 0
+        view_at = c.get("view_at") or 0
+        business = c.get("business") or ""
+
+    if not out and last is not None:
+        print(f"[B站] 0 条诊断：code={last.get('code')} message={last.get('message')} "
+              f"data_keys={list((last.get('data') or {}).keys())}")
+    return out, last
+
+
+def _fetch_bili_favorites(cookies, headers):
+    import requests
+    items = []
+    try:
+        r3 = requests.get("https://api.bilibili.com/x/v3/fav/folder/created/list-all",
+                          cookies=cookies, headers=headers, timeout=10).json()
+        if r3.get("code") != 0 or not r3.get("data", {}).get("list"):
+            print(f"[B站] 收藏夹列表返回 code={r3.get('code')}，跳过收藏")
+            return items
+        for folder in r3["data"]["list"][:3]:
+            try:
+                r4 = requests.get(
+                    f"https://api.bilibili.com/x/v3/fav/resource/list?media_id={folder['id']}&ps=20&pn=1",
+                    cookies=cookies, headers=headers, timeout=10).json()
+                if r4.get("code") != 0 or not r4.get("data", {}).get("medias"):
+                    continue
+                for m in r4["data"]["medias"]:
+                    items.append({
+                        "title": m.get("title", ""),
+                        "bvid": m.get("bvid", ""),
+                        "category": m.get("tname", ""),
+                        "author": (m.get("upper") or {}).get("name", ""),
+                        "fav_time": m.get("fav_time", 0),
+                        "duration": m.get("duration", 0),
+                    })
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"[B站] 收藏夹异常: {e}")
+    return items
+
+
 app = Flask(__name__, static_folder="frontend", static_url_path="")
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
+
+
+def _restore_bili_sample():
+    """服务重启后，若上次采集的 CSV 还在，则重新注册为可用数据源，
+    避免前端显示"已就绪"但后端回落到样例数据分析（静默算错数据）。"""
+    p = os.path.join(WORKSPACE, "bilibili_records.csv")
+    if os.path.exists(p) and os.path.getsize(p) > 0:
+        SAMPLES["bilibili"] = p
+        print(f"[B站] 已恢复上次采集的数据源：{p}")
+
+
+_restore_bili_sample()
 
 PRIVACY_TEXT = (
     "MiniWorkBuddy 隐私声明：\n"
@@ -387,49 +594,19 @@ def download_extension():
 @app.route("/api/bilibili-data", methods=["POST"])
 def bilibili_data():
     """接收 Chrome 插件采集的 B站数据，转 CSV 存盘。"""
-    import csv, datetime
-    data = request.get_json(force=True)
-    history = data.get("history", [])
-    favorites = data.get("favorites", [])
-    rows = []
-    fav_titles = {f.get("title", "") for f in favorites}
-    for h in history:
-        dur = int(h.get("duration", 0))
-        prog = int(h.get("progress", 0))
-        rows.append({
-            "title": h.get("title", ""),
-            "platform": "bilibili",
-            "category": h.get("tname", "未知"),
-            "duration_sec": dur,
-            "watched_sec": min(prog, dur) if dur else prog,
-            "watched_at": datetime.datetime.fromtimestamp(
-                h.get("pubdate", 0) if h.get("pubdate", 0) > 1e9 else int(h.get("pubdate", 0))
-            ).strftime("%Y-%m-%d %H:%M") if h.get("pubdate") else "",
-            "liked": 0,
-            "saved": 1 if h.get("title", "") in fav_titles else 0,
-            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
+    data = request.get_json(force=True) or {}
+    history = data.get("history") or []
+    favorites = data.get("favorites") or []
+    rows = _bili_rows(history, favorites)
+    print(f"B站数据已接收：history={len(history)} favorites={len(favorites)} → 有效 {len(rows)} 行")
+    if not rows:
+        return jsonify({
+            "ok": False,
+            "error": "插件没有传来有效记录（history=0）。请确认已登录B站、历史记录非空，并查看插件弹窗日志。",
+            "count": 0,
         })
-    for f in favorites:
-        dur = int(f.get("duration", 0))
-        ft = f.get("fav_time", 0)
-        rows.append({
-            "title": f.get("title", ""),
-            "platform": "bilibili",
-            "category": f.get("tname", "未知"),
-            "duration_sec": dur,
-            "watched_sec": 0,
-            "watched_at": datetime.datetime.fromtimestamp(ft).strftime("%Y-%m-%d %H:%M") if ft else "",
-            "liked": 0, "saved": 1, "finished": 0,
-        })
-    csv_path = os.path.join(WORKSPACE, "bilibili_records.csv")
-    with open(csv_path, "w", encoding="utf-8-sig", newline="") as fh:
-        if rows:
-            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
-            w.writeheader()
-            w.writerows(rows)
-    SAMPLES["bilibili"] = csv_path
-    print(f"B站数据已接收：{len(rows)} 条记录 → {csv_path}")
-    return jsonify({"ok": True, "count": len(rows), "path": csv_path})
+    path = _write_bili_csv(rows)
+    return jsonify({"ok": True, "count": len(rows), "path": path})
 
 
 @app.route("/api/bilibili-cookie", methods=["POST"])
@@ -452,11 +629,7 @@ def bilibili_cookie():
     else:
         cookies = {"SESSDATA": sessdata}
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://www.bilibili.com/",
-        "Origin": "https://www.bilibili.com",
-    }
+    headers = _bili_headers()
 
     try:
         nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
@@ -467,68 +640,28 @@ def bilibili_cookie():
     except Exception as e:
         return jsonify({"ok": False, "error": f"验证失败：{e}"})
 
-    history = []
-    max_cursor = 0
-    for _ in range(5):
-        try:
-            r = requests.get(f"https://api.bilibili.com/x/web-interface/history/cursor?max={max_cursor}&ps=50", cookies=cookies, headers=headers, timeout=10).json()
-            print(f"[B站] history max={max_cursor} 返回: code={r.get('code')}, archives={len(r.get('data', {}).get('archives', [])) if r.get('data') else 'no data'}")
-            if r.get("code") != 0 or not r.get("data", {}).get("archives"):
-                break
-            for a in r["data"]["archives"]:
-                history.append(a)
-            cursor = r["data"].get("cursor", {})
-            if cursor.get("is_end"):
-                break
-            max_cursor = cursor.get("max", 0) or cursor.get("view_at", 0)
+    history, last = _fetch_bili_history(cookies, headers)
+    favorites = _fetch_bili_favorites(cookies, headers)
 
-        except:
-            break
-
-    favorites = []
-    try:
-        r3 = requests.get("https://api.bilibili.com/x/v3/fav/folder/created/list-all", cookies=cookies, headers=headers, timeout=10).json()
-        if r3.get("code") == 0 and r3.get("data", {}).get("list"):
-            for folder in r3["data"]["list"][:3]:
-                try:
-                    r4 = requests.get(f"https://api.bilibili.com/x/v3/fav/resource/list?media_id={folder['id']}&ps=50&pn=1", cookies=cookies, headers=headers, timeout=10).json()
-                    if r4.get("code") == 0 and r4.get("data", {}).get("medias"):
-                        favorites.extend(r4["data"]["medias"])
-                except:
-                    pass
-    except:
-        pass
-
-    rows = []
-    fav_titles = {f.get("title", "") for f in favorites}
-    for h in history:
-        dur = int(h.get("duration", 0))
-        prog = int(h.get("progress", 0))
-        rows.append({
-            "title": h.get("title", ""), "platform": "bilibili", "category": h.get("tname", "未知"),
-            "duration_sec": dur, "watched_sec": min(prog, dur) if dur else prog,
-            "watched_at": datetime.datetime.fromtimestamp(h.get("pubdate", 0)).strftime("%Y-%m-%d %H:%M") if h.get("pubdate") else "",
-            "liked": 0, "saved": 1 if h.get("title", "") in fav_titles else 0,
-            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
-        })
-    for f in favorites:
-        rows.append({
-            "title": f.get("title", ""), "platform": "bilibili", "category": f.get("tname", "未知"),
-            "duration_sec": int(f.get("duration", 0)), "watched_sec": 0,
-            "watched_at": datetime.datetime.fromtimestamp(f.get("fav_time", 0)).strftime("%Y-%m-%d %H:%M") if f.get("fav_time") else "",
-            "liked": 0, "saved": 1, "finished": 0,
+    if not history:
+        code = (last or {}).get("code")
+        msg = (last or {}).get("message") or ""
+        hint = {
+            -101: "未登录（Cookie 里缺少有效 SESSDATA）",
+            -400: "请求参数错误",
+            -352: "触发风控，请稍后重试或改用插件方式",
+            -799: "请求过于频繁，请稍后重试",
+        }.get(code, "B站没有返回任何历史记录")
+        return jsonify({
+            "ok": False, "count": 0, "history_count": 0, "fav_count": len(favorites),
+            "error": f"未取到浏览记录：{hint}（code={code}, message={msg}）。可改用「浏览器插件」方式，或确认B站历史记录不为空。",
         })
 
-    csv_path = os.path.join(WORKSPACE, "bilibili_records.csv")
-    with open(csv_path, "w", encoding="utf-8-sig", newline="") as fh:
-        if rows:
-            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
-            w.writeheader()
-            w.writerows(rows)
-    SAMPLES["bilibili"] = csv_path
-    print(f"B站Cookie方式获取成功：{len(rows)} 条记录（用户：{username}）")
+    rows = _bili_rows(history, favorites)
+    path = _write_bili_csv(rows)
+    print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行（用户：{username}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
-                     "history_count": len(history), "fav_count": len(favorites)})
+                    "history_count": len(history), "fav_count": len(favorites), "path": path})
 
 
 @app.route("/api/privacy")

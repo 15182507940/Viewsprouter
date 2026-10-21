@@ -25,6 +25,12 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     sendResponse({ ok: true });
   }
 
+  if (msg.type === "COLLECT_FAILED") {
+    log("采集失败: " + msg.text);
+    chrome.storage.local.set({ biliStatus: "error", biliError: msg.text });
+    sendResponse({ ok: true });
+  }
+
   if (msg.type === "DATA_COLLECTED") {
     log("收到数据: " + msg.data.stats.history_count + " 浏览 + " + msg.data.stats.fav_count + " 收藏");
     chrome.storage.local.set({ biliStatus: "done", biliData: msg.data });
@@ -32,8 +38,13 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(msg.data),
-    }).then(function (resp) {
-      log("后端响应: " + resp.status);
+    }).then(function (resp) { return resp.json(); }).then(function (j) {
+      log("后端响应: " + JSON.stringify(j));
+      if (!j || !j.ok) {
+        // 后端没收到有效记录时不要跳回，否则前端会以为数据就绪
+        chrome.storage.local.set({ biliStatus: "error", biliError: (j && j.error) || "后端未接收数据" });
+        return;
+      }
       log("跳回 MiniWorkBuddy...");
       chrome.tabs.create({ url: BACKEND + "/?bili_ready=1" });
       if (sender.tab) chrome.tabs.remove(sender.tab.id).catch(function () {});
