@@ -468,16 +468,20 @@ def bilibili_cookie():
         return jsonify({"ok": False, "error": f"验证失败：{e}"})
 
     history = []
-    for pn in range(1, 6):
+    max_cursor = 0
+    for _ in range(5):
         try:
-            r = requests.get(f"https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn={pn}", cookies=cookies, headers=headers, timeout=10).json()
-            print(f"[B站] history pn={pn} 返回: code={r.get('code')}, archives={len(r.get('data', {}).get('archives', [])) if r.get('data') else 'no data'}")
+            r = requests.get(f"https://api.bilibili.com/x/web-interface/history/cursor?max={max_cursor}&ps=50", cookies=cookies, headers=headers, timeout=10).json()
+            print(f"[B站] history max={max_cursor} 返回: code={r.get('code')}, archives={len(r.get('data', {}).get('archives', [])) if r.get('data') else 'no data'}")
             if r.get("code") != 0 or not r.get("data", {}).get("archives"):
                 break
             for a in r["data"]["archives"]:
                 history.append(a)
-            if not r["data"].get("cursor", {}).get("is_end"):
+            cursor = r["data"].get("cursor", {})
+            if cursor.get("is_end"):
                 break
+            max_cursor = cursor.get("max", 0) or cursor.get("view_at", 0)
+
         except:
             break
 

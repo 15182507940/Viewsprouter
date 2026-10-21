@@ -2,7 +2,7 @@
 (function () {
   const API = {
     nav: "https://api.bilibili.com/x/web-interface/nav",
-    history: "https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn=",
+    history: "https://api.bilibili.com/x/web-interface/history/cursor?ps=50",
     favList: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
     favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
   };
@@ -27,13 +27,14 @@
 
   async function fetchHistory() {
     const records = [];
-    for (let pn = 1; pn <= 5; pn++) {
+    let maxCursor = 0;
+    for (let i = 0; i < 5; i++) {
       try {
-        const r = await fetch(API.history + pn, { credentials: "include" });
+        const r = await fetch(API.history + "&max=" + maxCursor + "&ps=50", { credentials: "include" });
         const j = await r.json();
-        chrome.runtime.sendMessage({ type: "LOG", text: "history pn=" + pn + " code=" + j.code + " archives=" + (j.data && j.data.archives ? j.data.archives.length : 0) });
+        chrome.runtime.sendMessage({ type: "LOG", text: "history max=" + maxCursor + " code=" + j.code + " archives=" + (j.data && j.data.archives ? j.data.archives.length : 0) });
         if (j.code !== 0 || !j.data) break;
-        const archives = j.data.archives || j.data.list || [];
+        const archives = j.data.archives || [];
         if (!archives.length) break;
         for (const a of archives) {
           records.push({
@@ -42,6 +43,13 @@
             pubdate: a.pubdate || 0, up: (a.owner && a.owner.name) || "",
           });
         }
+        const cursor = j.data.cursor || {};
+        if (cursor.is_end) break;
+        maxCursor = cursor.max || cursor.view_at || 0;
+      } catch (e) { chrome.runtime.sendMessage({ type: "LOG", text: "history error: " + e }); break; }
+    }
+    return records;
+  }
         if (j.data.cursor && j.data.cursor.is_end) break;
       } catch (e) { break; }
     }
