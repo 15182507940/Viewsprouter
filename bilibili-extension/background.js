@@ -2,6 +2,9 @@
 const BACKEND = "http://127.0.0.1:8000";
 const HEADERS = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" };
 
+let logs = [];
+function log(msg) { logs.push(new Date().toLocaleTimeString() + " " + msg); chrome.storage.local.set({ biliLogs: logs }); }
+
 const BILI_API = {
   nav: "https://api.bilibili.com/x/web-interface/nav",
   history: "https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn=",
@@ -71,8 +74,10 @@ async function fetchFavorites() {
 }
 
 async function collectData(tabId) {
+  logs = []; log("开始采集...");
   chrome.storage.local.set({ biliStatus: "collecting" });
   const { loggedIn, username } = await checkLogin();
+  log("登录检查: " + (loggedIn ? "已登录 " + username : "未登录"));
   if (!loggedIn) {
     chrome.storage.local.set({ biliStatus: "need_login" });
     if (tabId) chrome.tabs.sendMessage(tabId, { type: "SHOW_TIP", text: "请先登录B站！登录后再点插件图标采集。" }).catch(() => {});
@@ -80,25 +85,30 @@ async function collectData(tabId) {
   }
   chrome.storage.local.set({ biliStatus: "collecting", biliUser: username });
   const history = await fetchHistory();
+  log("浏览记录: " + history.length + " 条");
   const favorites = await fetchFavorites();
+  log("收藏夹: " + favorites.length + " 条");
   const data = {
     source: "bilibili", collected_at: new Date().toISOString(),
     history, favorites,
     stats: { history_count: history.length, fav_count: favorites.length },
   };
+  log("数据准备完成，发送到后端...");
   chrome.storage.local.set({ biliStatus: "done", biliData: data });
 
   try {
-    await fetch(BACKEND + "/api/bilibili-data", {
+    const resp = await fetch(BACKEND + "/api/bilibili-data", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
+    log("后端响应: " + resp.status);
   } catch (e) {
+    log("后端连接失败: " + e);
     chrome.storage.local.set({ biliStatus: "error", biliError: "后端连接失败: " + String(e) });
     return;
   }
 
-
+  log("跳回 MiniWorkBuddy...");
   chrome.tabs.create({ url: BACKEND + "/?bili_ready=1" });
   if (tabId) chrome.tabs.remove(tabId).catch(() => {});
 }

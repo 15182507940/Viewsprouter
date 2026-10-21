@@ -1,6 +1,7 @@
 const statusEl = document.getElementById("status");
 const btn = document.getElementById("actionBtn");
 const info = document.getElementById("info");
+const logBox = document.getElementById("logBox");
 
 function updateUI(s) {
   const st = s.biliStatus;
@@ -33,6 +34,12 @@ function updateUI(s) {
     btn.disabled = false;
   }
   info.textContent = "流程：打开B站 → 登录 → 自动采集 → 返回MiniWorkBuddy";
+  const logs = s.biliLogs || [];
+  if (logs.length > 0) {
+    logBox.style.display = "block";
+    logBox.innerHTML = logs.map((l) => l + "<br>").join("");
+    logBox.scrollTop = logBox.scrollHeight;
+  }
 }
 
 chrome.runtime.sendMessage({ type: "GET_STATUS" }, updateUI);
@@ -47,4 +54,4 @@ btn.addEventListener("click", () => {
 
 setInterval(() => {
   chrome.runtime.sendMessage({ type: "GET_STATUS" }, updateUI);
-}, 2000);
+}, 1000);

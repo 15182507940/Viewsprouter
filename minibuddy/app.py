@@ -439,15 +439,25 @@ def bilibili_cookie():
     data = request.get_json(force=True)
     sessdata = data.get("sessdata", "").strip()
     if not sessdata:
-        return jsonify({"ok": False, "error": "请输入 SESSDATA Cookie 值"})
+        return jsonify({"ok": False, "error": "请输入 Cookie 值"})
 
-    cookies = {"SESSDATA": sessdata}
+    if "=" in sessdata and (";" in sessdata or "SESSDATA=" in sessdata):
+        cookie_str = sessdata
+        cookies = {}
+        for part in cookie_str.split(";"):
+            part = part.strip()
+            if "=" in part:
+                k, v = part.split("=", 1)
+                cookies[k.strip()] = v.strip()
+    else:
+        cookies = {"SESSDATA": sessdata}
+
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
     try:
         nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
         if nav.get("code") != 0 or not nav.get("data", {}).get("isLogin"):
-            return jsonify({"ok": False, "error": "Cookie 无效或未登录，请检查 SESSDATA 值"})
+            return jsonify({"ok": False, "error": "Cookie 无效或未登录，请检查值是否正确复制"})
         username = nav["data"].get("uname", "")
     except Exception as e:
         return jsonify({"ok": False, "error": f"验证失败：{e}"})

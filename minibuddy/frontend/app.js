@@ -145,12 +145,21 @@
       return;
     }
     const sessdata = prompt(
-      "⚠️ Cookie 方式风险提示\n\n" +
-      "此方式需粘贴 SESSDATA，仅供个人分析使用，风险自担。\n" +
-      "B站可能视为自动化访问，建议用完即换密码。\n\n" +
-      "获取步骤：\n" +
-      "1. bilibili.com 登录 → F12 → Application → Cookies\n" +
-      "2. 找到 SESSDATA → 复制值 → 粘贴到下面：",
+      "⚠️ 仅供个人分析使用，风险自担，用完建议换密码\n\n" +
+      "方法A（推荐）：从开发者工具获取\n" +
+      "  1. 打开 bilibili.com 并登录\n" +
+      "  2. 按 F12 打开开发者工具\n" +
+      "  3. 点顶部「应用程序」(Application) 标签\n" +
+      "     （看不到就点 >> 展开找）\n" +
+      "  4. 左侧：存储 → Cookie → bilibili.com\n" +
+      "  5. 找到 SESSDATA 行，双击值复制\n" +
+      "  6. 粘贴到下方输入框\n\n" +
+      "方法B（备选）：从网络请求获取\n" +
+      "  1. F12 →「网络」(Network) 标签\n" +
+      "  2. 刷新页面，点任意请求\n" +
+      "  3.「标头」→ Request Headers → cookie\n" +
+      "  4. 复制整行 cookie 值粘贴到下方\n\n" +
+      "粘贴 SESSDATA 值 或 完整 Cookie 均可：",
       ""
     );
     if (!sessdata) return;
