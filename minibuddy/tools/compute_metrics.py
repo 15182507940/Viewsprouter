@@ -41,9 +41,20 @@ class ComputeMetrics(Tool):
             return {"ok": False, "summary": f"引擎输出非 JSON：{e}", "data": {}, "artifacts": []}
         if "error" in metrics:
             return {"ok": False, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
+
+        # 数据完整性：时长缺失会让完播率失真（分母只统计已知时长的记录）
+        known = metrics.get("duration_known", metrics.get("total", 0))
+        total = metrics.get("total", 0)
+        warn = ""
+        if total and known == 0:
+            warn = "；⚠ 全部记录都拿不到视频时长，完播率无效"
+        elif total and known < total * 0.9:
+            warn = f"；⚠ 仅 {known}/{total} 条有时长，完播率按已知项计算"
+
         return {
             "ok": True,
-            "summary": f"六维指标计算完成（熵{metrics.get('entropy',0):.2f} 多样{metrics.get('diversity',0):.2f}）",
+            "summary": (f"六维指标计算完成（熵{metrics.get('entropy',0):.2f} "
+                        f"多样{metrics.get('diversity',0):.2f}，共 {total} 条{warn}）"),
             "data": metrics,
             "artifacts": [],
         }

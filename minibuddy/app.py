@@ -138,6 +138,16 @@ def _write_bili_csv(rows):
         w.writeheader()
         w.writerows(rows)
     SAMPLES["bilibili"] = path
+    known = sum(1 for r in rows if int(r.get("duration_sec") or 0) > 0)
+    fin = sum(1 for r in rows if r.get("finished") == 1)
+    sav = sum(1 for r in rows if r.get("saved") == 1)
+    cats = len({r.get("category") for r in rows})
+    auth = len({r.get("author") for r in rows})
+    print(f"[B站] CSV {len(rows)} 行：有时长 {known}、已看完 {fin}、收藏 {sav}、品类 {cats}、作者 {auth}")
+    if known == 0:
+        print("[B站] ⚠ 全部记录 duration=0 → 完播率会失真，请检查接口 duration 字段")
+    elif known < len(rows) * 0.5:
+        print(f"[B站] ⚠ 仅 {known}/{len(rows)} 条有时长，完播率按已知项计算")
     return path
 
 

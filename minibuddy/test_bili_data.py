@@ -132,5 +132,28 @@ m = re.search(r"品类分布：([^<]+)", html)
 print("   报告品类行:", (m.group(1).strip() if m else "未找到")[:120])
 assert m and "其他 100%" not in m.group(1), "品类不应全为其他"
 
+print("\n[6] 时长缺失时，完播率分母只算已知时长（不能把拿不到时长的算成没看完）")
+no_dur = []
+for i in range(60):
+    ts = int(datetime.datetime(2026, 10, random.randint(1, 20), random.choice([10, 15, 21])).timestamp())
+    no_dur.append({"title": f"无时长条目{i}", "bvid": f"BVND{i:06d}", "business": "archive",
+                   "category": "知识", "author": f"作者{i%5}", "duration": 0,
+                   "progress": 0, "view_at": ts, "is_fav": 0})
+r = c.post("/api/bilibili-data", json={"history": no_dur, "favorites": []})
+p3 = r.get_json()["path"]
+m3 = engine(p3)
+print(f"   全部无时长: total={m3.get('total')} duration_known={m3.get('duration_known')} "
+      f"finish_rate={m3.get('finish_rate')}")
+assert m3["duration_known"] == 0, "无时长时 duration_known 应为 0"
+
+half = no_dur[:30] + make_history(30, False)[:30]
+r = c.post("/api/bilibili-data", json={"history": half, "favorites": []})
+p4 = r.get_json()["path"]
+m4 = engine(p4)
+print(f"   一半有时长: total={m4.get('total')} duration_known={m4.get('duration_known')} "
+      f"finish_rate={m4.get('finish_rate')}")
+assert 0 < m4["duration_known"] < m4["total"], "应识别出部分记录有时长"
+assert m4["finish_rate"] > 0, "分母只算已知时长后，完播率不应被压成 0"
+
 print("\n" + "=" * 60)
-print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 均正常")
+print("全部通过：字段映射 / CSV 清洗 / 引擎指标 / 端到端报告 / 时长缺失处理 均正常")

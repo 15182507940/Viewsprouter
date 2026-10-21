@@ -75,15 +75,18 @@ int main() {
     // 统计
     map<string, int> catCount;      // 品类 → 记录数
     map<string, int> authorCount;   // 作者 → 记录数
-    int idx_title = -1, idx_author = -1;
+    int idx_title = -1, idx_author = -1, idx_duration = -1;
     for (int i = 0; i < (int)header.size(); i++) {
         if (header[i] == "title") idx_title = i;
         else if (header[i] == "author") idx_author = i;
+        else if (header[i] == "duration_sec") idx_duration = i;
     }
     // 有 author 列（B站真实数据）就用它；没有则退回 title 的 '#' 前缀（样例数据）
     bool useAuthorCol = (idx_author >= 0);
 
-    int total = 0, nightCount = 0, finishCount = 0, saveCount = 0;
+    // durationKnown：时长>0 的记录数，作为完播率的分母。
+    // 拿不到时长的记录（直播/专栏/字段缺失）不能算「没看完」，否则完播率会被系统性低估。
+    int total = 0, nightCount = 0, finishCount = 0, saveCount = 0, durationKnown = 0;
 
     for (size_t i = 1; i < rows.size(); i++) {
         if (rows[i].empty()) continue;
@@ -109,6 +112,10 @@ int main() {
         }
         if (f[idx_finished] == "1") finishCount++;
         if (f[idx_saved] == "1") saveCount++;
+        if (idx_duration >= 0 && (int)f.size() > idx_duration) {
+            int d = atoi(f[idx_duration].c_str());
+            if (d > 0) durationKnown++;
+        }
     }
 
     if (total == 0) {
@@ -146,8 +153,9 @@ int main() {
     // 4. 深夜占比
     double nightRatio = (double)nightCount / total;
 
-    // 5. 看完率
-    double finishRate = (double)finishCount / total;
+    // 5. 看完率 = 已看完数 / 已知时长的记录数
+    //    分母用 durationKnown 而不是 total：拿不到时长的记录不能算「没看完」
+    double finishRate = (durationKnown > 0) ? (double)finishCount / durationKnown : 0.0;
 
     // 6. 收藏-观看差 = max(0, 收藏率 - 看完率)，反映假收藏程度
     double saveRate = (double)saveCount / total;
@@ -163,6 +171,7 @@ int main() {
     printf("\"finish_rate\":%.4f,", finishRate);
     printf("\"save_watch_gap\":%.4f,", saveWatchGap);
     printf("\"total\":%d,", total);
+    printf("\"duration_known\":%d,", durationKnown);
     printf("\"category_dist\":{");
     bool first = true;
     for (auto& kv : catCount) {
