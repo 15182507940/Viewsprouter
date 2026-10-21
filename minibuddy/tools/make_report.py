@@ -16,7 +16,6 @@ class MakeReport(Tool):
         "plan": {"type": "array", "description": "本周动作清单"},
         "identity": {"type": "string", "description": "用户身份"},
     }
-    needs_confirm = True
 
     def __init__(self, workspace=None):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

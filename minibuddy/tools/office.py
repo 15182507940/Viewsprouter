@@ -16,6 +16,16 @@ class WriteDocument(Tool):
     def __init__(self, workspace=None):
         self.workspace = workspace or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace")
 
+    def confirm_message(self, args):
+        """同名文件已存在 → 覆盖前必须让用户确认。"""
+        filename = os.path.basename((args or {}).get("filename") or "")
+        if not filename:
+            return None
+        path = os.path.join(self.workspace, filename)
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return f"workspace 里已经有「{filename}」了，继续会覆盖原文件，是否覆盖？"
+        return None
+
     def run(self, filename="", content="", **_):
         if not filename:
             ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -41,6 +51,20 @@ class CreateSummary(Tool):
 
     def __init__(self, workspace=None):
         self.workspace = workspace or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace")
+
+    @staticmethod
+    def _filename_for(ext):
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        return f"检测摘要-{ts.replace(':', '').replace(' ', '-').replace('-', '')[:8]}.{ext}"
+
+    def confirm_message(self, args):
+        """当天的摘要文件已存在 → 覆盖前确认。"""
+        ext = "txt" if (args or {}).get("format") == "txt" else "md"
+        filename = self._filename_for(ext)
+        path = os.path.join(self.workspace, filename)
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return f"今天已经导出过「{filename}」，继续会覆盖它，是否覆盖？"
+        return None
 
     def run(self, format="md", metrics=None, psych="", resources=None, plan=None, identity="", **_):
         metrics = metrics or {}
@@ -73,7 +97,7 @@ class CreateSummary(Tool):
             lines.append(f"- **{r.get('who', '')}**：{r.get('what', '')}（{r.get('where', '')}）")
 
         content = "\n".join(lines)
-        filename = f"检测摘要-{ts.replace(':', '').replace(' ', '-').replace('-', '')[:8]}.{ext}"
+        filename = self._filename_for(ext)
         path = os.path.join(self.workspace, filename)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)

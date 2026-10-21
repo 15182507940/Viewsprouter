@@ -306,6 +306,28 @@
     return pEl;
   }
 
+  /* 统一的二次确认弹窗：返回 Promise<boolean> */
+  function askConfirm(message, opts) {
+    opts = opts || {};
+    return new Promise((resolve) => {
+      const mask = $("confirmMask");
+      if (!mask) { resolve(window.confirm(message)); return; }
+      $("confirmTitle").textContent = opts.title || "需要你确认";
+      $("confirmBody").textContent = message;
+      $("confirmYes").textContent = opts.yes || "同意";
+      $("confirmNo").textContent = opts.no || "取消";
+      mask.hidden = false;
+      const finish = (v) => {
+        mask.hidden = true;
+        $("confirmYes").onclick = null;
+        $("confirmNo").onclick = null;
+        resolve(v);
+      };
+      $("confirmYes").onclick = () => finish(true);
+      $("confirmNo").onclick = () => finish(false);
+    });
+  }
+
   function setRunning(state) {
     running = state; el.startBtn.disabled = state;
     el.statusDot.classList.toggle("running", state);
@@ -362,7 +384,22 @@
       el.stepCount.textContent = stepCount + " 步";
     });
 
-    es.addEventListener("done", (ev) => {
+    // 危险操作：Agent 停下来等用户点同意/取消
+    es.addEventListener("confirm", (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) {}
+      askConfirm(d.message || "Agent 要执行一个可能覆盖数据的操作，是否继续？",
+        { title: "执行前确认", yes: "同意，继续", no: "取消" }
+      ).then((ok) => {
+        fetch(API + "/api/confirm", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: d.id, allow: ok }),
+        }).catch(() => {});
+        pushMsg("agent", ok ? "已同意，继续执行。" : "已取消该操作，原文件保持不动。");
+      });
+    });
+
+    es.addEventListener("done", async (ev) => {
       const d = JSON.parse(ev.data);
       es.close();
       const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
@@ -372,18 +409,6 @@
       el.timeline.appendChild(foot);
       pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
       analyzed = true; el.sendBtn.disabled = false;
-      if (ONLINE) fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
-      if (currentSample === "bilibili") {
-        // 真实采集的数据已按隐私声明删除，标记不可用，避免下次静默回落到样例
-        dataReady = false;
-        el.startBtn.disabled = true;
-        pushMsg("agent", "按隐私声明，本次采集的原始数据已删除。想再检测一次，请重新点「📺 哔哩哔哩」采集。");
-      } else {
-        // 内置样例没有被删除，可以直接再跑一次做对比演示
-        el.statusText.textContent = "样例数据就绪";
-        pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
-      }
-      el.identityInput.placeholder = "就报告结果自由提问…";
       if (d.report_id) {
         lastReportId = d.report_id;
         el.reportArea.innerHTML = `<iframe class="report-iframe" src="${API}/api/artifact/${d.report_id}.html"></iframe>`;
@@ -392,6 +417,31 @@
         el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
       }
       setRunning(false);
+      el.identityInput.placeholder = "就报告结果自由提问…";
+
+      if (ONLINE && currentSample === "bilibili") {
+        // 危险操作：删除用户原始数据前必须确认
+        const del = await askConfirm(
+          "检测完成了。\n\n要现在删除本次采集的原始观看记录吗？\n\n" +
+          "· 删除：原始 CSV 从本机移除，符合隐私声明\n" +
+          "· 保留：留在临时目录，方便马上再跑一次",
+          { title: "隐私数据清理", yes: "删除数据", no: "先保留" }
+        );
+        if (del) {
+          await fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
+          dataReady = false;
+          el.startBtn.disabled = true;
+          pushMsg("agent", "已删除本次采集的原始数据。想再检测，请重新点「📺 哔哩哔哩」采集。");
+        } else {
+          pushMsg("agent", "已保留本次数据（仅存在本机临时目录），可以直接再点「开始检测」重跑。");
+        }
+      } else if (currentSample === "bilibili") {
+        dataReady = false;
+        el.startBtn.disabled = true;
+      } else {
+        el.statusText.textContent = "样例数据就绪";
+        pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
+      }
     });
 
     es.addEventListener("failed", (ev) => {
@@ -573,14 +623,33 @@
         }),
       })
         .then((r) => r.json())
-        .then((d) => {
+        .then(async (d) => {
           p.classList.remove("typing");
-          const reply = d.reply || "（无回复）";
+          let data = d;
+          let reply = d.reply || "（无回复）";
           p.textContent = reply;
-          if (d.files && d.files.length > 0) {
+
+          // 危险操作：AI 要覆盖已有文件时，先问用户
+          if (d.need_confirm) {
+            const ok = await askConfirm(d.need_confirm.message,
+              { title: "覆盖文件确认", yes: "覆盖", no: "保留原文件" });
+            try {
+              const r2 = await fetch(API + "/api/chat/confirm", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: d.need_confirm.id, allow: ok }),
+              });
+              data = await r2.json();
+              reply = data.reply || (ok ? "已覆盖。" : "已取消。");
+            } catch (e) {
+              reply = "确认请求发送失败：" + e;
+            }
+            p.textContent = reply;
+          }
+
+          if (data.files && data.files.length > 0) {
             const fd = document.createElement("div");
             fd.style.cssText = "margin-top:8px;display:flex;flex-wrap:wrap;gap:8px";
-            for (const f of d.files) {
+            for (const f of data.files) {
               const a = document.createElement("a");
               a.href = (ONLINE ? API : "") + f.url + "?download=1";
               a.textContent = "📄 " + f.filename;
@@ -589,7 +658,7 @@
               fd.appendChild(a);
             }
             p.appendChild(fd);
-            const last = d.files[d.files.length - 1];
+            const last = data.files[data.files.length - 1];
             el.reportArea.innerHTML = `<iframe class="report-iframe" src="${ONLINE ? API : ""}/api/artifact/${last.filename}"></iframe>`;
           }
           chatHistory.push({ role: "assistant", content: reply });

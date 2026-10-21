@@ -285,6 +285,63 @@ def _fetch_bili_favorites(cookies, headers):
 app = Flask(__name__, static_folder="frontend", static_url_path="")
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
+PENDING_CONFIRMS = {}  # confirm_id -> {"event": Event, "allow": bool, "message": str}
+CHAT_PENDING = {}      # confirm_id -> {"tool": Tool, "args": dict}（对话里的危险操作）
+CONFIRM_TIMEOUT = 120  # 秒；超时按「取消」处理
+
+
+def _ask_confirm(message, notify=None, timeout=CONFIRM_TIMEOUT):
+    """危险操作二次确认：挂起等前端点「同意/取消」。
+
+    notify(cid, message) 用于把确认请求推给前端（检测流程走 SSE）。
+    超时未回应按取消处理，保证主循环不会永远卡住。
+    """
+    cid = uuid.uuid4().hex[:8]
+    rec = {"event": threading.Event(), "allow": False, "message": message}
+    PENDING_CONFIRMS[cid] = rec
+    if notify:
+        try:
+            notify(cid, message)
+        except Exception:
+            pass
+    got = rec["event"].wait(timeout)
+    PENDING_CONFIRMS.pop(cid, None)
+    allowed = bool(got and rec["allow"])
+    print(f"[确认] {'同意' if allowed else '取消/超时'}: {message[:60]}")
+    return allowed
+
+
+@app.route("/api/confirm", methods=["POST"])
+def confirm_answer():
+    """前端回答确认请求（检测流程）。"""
+    data = request.get_json(force=True) or {}
+    cid = data.get("id", "")
+    rec = PENDING_CONFIRMS.get(cid)
+    if not rec:
+        return jsonify({"ok": False, "error": "确认已过期或不存在"})
+    rec["allow"] = bool(data.get("allow"))
+    rec["event"].set()
+    return jsonify({"ok": True, "allow": rec["allow"]})
+
+
+@app.route("/api/chat/confirm", methods=["POST"])
+def chat_confirm():
+    """前端回答对话中的危险操作确认：同意则执行，取消则跳过。"""
+    data = request.get_json(force=True) or {}
+    cid = data.get("id", "")
+    allow = bool(data.get("allow"))
+    rec = CHAT_PENDING.pop(cid, None)
+    if not rec:
+        return jsonify({"reply": "这次确认已经过期了，重新说一遍我就再问你一次。", "files": []})
+    if not allow:
+        return jsonify({"reply": "好，那我不动原文件，保留现在的版本。", "files": []})
+    try:
+        result = rec["tool"].run(**rec["args"])
+        d = result.get("data") or {}
+        files = [{"filename": d.get("filename", ""), "url": d.get("url", "")}] if d.get("filename") else []
+        return jsonify({"reply": result.get("summary", "已完成"), "files": files})
+    except Exception as e:
+        return jsonify({"reply": f"执行失败：{e}", "files": []})
 
 
 @app.after_request
@@ -412,7 +469,9 @@ def run_agent(task_id, identity, sample, q):
         result = loop_run(
             task=f"分析观看记录 {path}", identity=identity,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
-            on_confirm=lambda msg: True,
+            on_confirm=lambda msg: _ask_confirm(
+                msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
+            ),
         )
         # 致命错误（数据不可用/步数用尽）或压根没产出报告 → 当作失败，不要发 done
         if result.get("fatal") or not report_id:
@@ -613,6 +672,18 @@ def chat():
                                  resources=ctx["resources"], plan=ctx["plan"], identity=ctx["identity"])
             tool = office_tools.get(tool_name)
             if tool:
+                # 危险操作（覆盖同名文件）先挂起，等前端确认后再执行
+                ask = None
+                try:
+                    ask = tool.confirm_message(tool_args)
+                except Exception:
+                    ask = None
+                if ask:
+                    cid = uuid.uuid4().hex[:8]
+                    CHAT_PENDING[cid] = {"tool": tool, "args": tool_args}
+                    print(f"[确认] 对话中的危险操作: {ask}")
+                    return jsonify({"reply": ask, "files": files,
+                                    "need_confirm": {"id": cid, "message": ask}})
                 try:
                     result = tool.run(**tool_args)
                     files.append(result["data"])
