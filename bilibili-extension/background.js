@@ -2,13 +2,49 @@
  * 关键改动：B站标签页里的 content script 不存在时（扩展刚更新、页面没刷新），
  * 用 chrome.scripting 注入后再触发采集，避免「点了没反应」。
  */
-const BACKEND = "http://127.0.0.1:8000";
+const BACKENDS = ["http://127.0.0.1:8000", "http://localhost:8000"];
+let BACKEND = BACKENDS[0];
 const BILI_AUTO_URL = "https://www.bilibili.com/?minibuddy=auto";
 let logs = [];
 
 function log(msg) {
   logs.push(new Date().toLocaleTimeString() + " " + msg);
   chrome.storage.local.set({ biliLogs: logs });
+}
+
+/* 上传数据：依次试 127.0.0.1 / localhost，并把「网络不通」和「HTTP 报错」区分开 */
+async function postToBackend(payload) {
+  let lastErr = "";
+  for (const base of BACKENDS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const resp = await fetch(base + "/api/bilibili-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const text = await resp.text();
+      let j = null;
+      try {
+        j = JSON.parse(text);
+      } catch (e) {
+        return { ok: false, error: `后端返回非 JSON（HTTP ${resp.status}）：${(text || "空响应").slice(0, 150)}` };
+      }
+      if (!resp.ok) {
+        return { ok: false, error: `HTTP ${resp.status}：${(j && j.error) || text.slice(0, 150)}` };
+      }
+      BACKEND = base;
+      return { ok: true, data: j };
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = `${base} → ${e.name}: ${e.message}`;
+      log("上传尝试失败: " + lastErr);
+    }
+  }
+  return { ok: false, error: "连不上本地后端（" + lastErr + "）。请确认 run.bat 窗口还开着，且地址栏是 127.0.0.1:8000" };
 }
 
 /* 给 B站标签页发指令；content script 不在就注入后重试一次 */
@@ -80,11 +116,15 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     chrome.storage.local.set({ biliStatus: "uploading", biliData: msg.data });
     const biliTabId = sender.tab ? sender.tab.id : null;
 
-    fetch(BACKEND + "/api/bilibili-data", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(msg.data),
-    }).then(function (resp) { return resp.json(); }).then(function (j) {
+    postToBackend(msg.data).then(function (res) {
+      if (!res.ok) {
+        log("上传失败: " + res.error);
+        chrome.storage.local.set({ biliStatus: "error", biliError: res.error });
+        sendResponse({ ok: false, error: res.error });
+        jumpBack("bili_ready=0&err=" + encodeURIComponent(res.error), biliTabId, false);
+        return;
+      }
+      const j = res.data;
       log("后端响应: " + JSON.stringify(j).slice(0, 200));
       if (!j || !j.ok) {
         const err = (j && j.error) || "后端未接收数据";
@@ -99,15 +139,32 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       if (j.span) q += "&span=" + encodeURIComponent(j.span);
       sendResponse({ ok: true, count: j.count, span: j.span || "" });
       jumpBack(q, biliTabId, true);
-    }).catch(function (e) {
-      const err = "连不上本地后端 127.0.0.1:8000，请先启动 run.bat";
-      log("后端连接失败: " + e);
-      chrome.storage.local.set({ biliStatus: "error", biliError: err });
-      // 网络异常也要回执，否则页面永远停在"正在发送"
-      try { sendResponse({ ok: false, error: err }); } catch (e2) {}
-      jumpBack("bili_ready=0&err=" + encodeURIComponent(err), biliTabId, false);
     });
     return true;   // 异步响应：等后端结果再回给 content.js
+  }
+
+  if (msg.type === "HEALTH_CHECK") {
+    (async function () {
+      const lines = ["插件版本 " + chrome.runtime.getManifest().version];
+      const granted = await new Promise((r) => {
+        try {
+          chrome.permissions.contains({ origins: ["http://127.0.0.1:8000/*"] }, (ok) => r(!!ok));
+        } catch (e) { r(false); }
+      });
+      lines.push("host 权限(127.0.0.1:8000)：" + (granted ? "已授予" : "未授予 ← 这就是连不上的原因"));
+      for (const base of BACKENDS) {
+        try {
+          const r = await fetch(base + "/api/privacy", { method: "GET", cache: "no-store" });
+          const t = await r.text();
+          lines.push(`${base} → HTTP ${r.status}  ${(t || "").slice(0, 50)}`);
+        } catch (e) {
+          lines.push(`${base} → 失败 ${e.name}: ${e.message}`);
+        }
+      }
+      lines.push("提示：浏览器里能打开 http://127.0.0.1:8000 不代表插件能连，扩展要单独授权");
+      sendResponse({ ok: true, text: lines.join("\n") });
+    })();
+    return true;
   }
 
   if (msg.type === "START_FROM_POPUP") {

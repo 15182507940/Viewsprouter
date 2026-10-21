@@ -287,6 +287,23 @@ tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 
 
+@app.after_request
+def _allow_local_clients(resp):
+    """允许浏览器扩展（chrome-extension:// 源）访问本地后端。
+
+    插件 background 的 service worker 向 127.0.0.1 发 POST 时，
+    Chrome 会做 CORS 与私有网络（PNA）校验；服务端不返回这些头就表现为
+    「Failed to fetch / 连不上本地后端」。这里统一放行，仅监听本机回环地址，
+    不对外暴露，风险可控。
+    """
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    resp.headers["Access-Control-Allow-Private-Network"] = "true"
+    resp.headers["Access-Control-Max-Age"] = "86400"
+    return resp
+
+
 def _restore_bili_sample():
     """服务重启后，若上次采集的 CSV 还在，则重新注册为可用数据源，
     避免前端显示"已就绪"但后端回落到样例数据分析（静默算错数据）。"""

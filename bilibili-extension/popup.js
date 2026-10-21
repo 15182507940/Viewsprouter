@@ -2,6 +2,20 @@ const statusEl = document.getElementById("status");
 const btn = document.getElementById("actionBtn");
 const info = document.getElementById("info");
 const logBox = document.getElementById("logBox");
+const diagBtn = document.getElementById("diagBtn");
+const diagBox = document.getElementById("diag");
+
+diagBtn.addEventListener("click", () => {
+  diagBox.style.display = "block";
+  diagBox.textContent = "测试中...";
+  chrome.runtime.sendMessage({ type: "HEALTH_CHECK" }, (res) => {
+    if (chrome.runtime.lastError || !res) {
+      diagBox.textContent = "自检失败：" + (chrome.runtime.lastError ? chrome.runtime.lastError.message : "无响应");
+      return;
+    }
+    diagBox.textContent = res.text;
+  });
+});
 
 function updateUI(s) {
   const st = s.biliStatus;
