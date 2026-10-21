@@ -355,13 +355,15 @@
             fd.style.cssText = "margin-top:8px;display:flex;flex-wrap:wrap;gap:8px";
             for (const f of d.files) {
               const a = document.createElement("a");
-              a.href = (ONLINE ? API : "") + f.url;
+              a.href = (ONLINE ? API : "") + f.url + "?download=1";
               a.textContent = "📄 " + f.filename;
               a.setAttribute("download", f.filename);
               a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px;cursor:pointer";
               fd.appendChild(a);
             }
             p.appendChild(fd);
+            const last = d.files[d.files.length - 1];
+            el.reportArea.innerHTML = `<iframe class="report-iframe" src="${ONLINE ? API : ""}/api/artifact/${last.filename}"></iframe>`;
           }
           chatHistory.push({ role: "assistant", content: reply });
           el.chatLog.scrollTop = el.chatLog.scrollHeight;

@@ -324,7 +324,8 @@ def _mock_chat_reply(message, ctx):
 
 @app.route("/api/artifact/<path:filename>")
 def artifact(filename):
-    return send_from_directory(WORKSPACE, filename, as_attachment=True)
+    download = request.args.get("download", "")
+    return send_from_directory(WORKSPACE, filename, as_attachment=bool(download))
 
 
 @app.route("/")
