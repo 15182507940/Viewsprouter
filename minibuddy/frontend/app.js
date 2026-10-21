@@ -343,7 +343,10 @@
       chatHistory.push({ role: "user", content: text });
       fetch(API + "/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, report_id: lastReportId || "", history: chatHistory }),
+        body: JSON.stringify({
+          message: text, report_id: lastReportId || "", history: chatHistory,
+          page_state: { sample: currentSample, analyzed: analyzed, identity: el.identityInput.placeholder },
+        }),
       })
         .then((r) => r.json())
         .then((d) => {

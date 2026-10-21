@@ -234,6 +234,7 @@ def chat():
     message = data.get("message", "").strip()
     report_id = data.get("report_id", "")
     history = data.get("history", [])
+    page_state = data.get("page_state", {})
     if not message:
         return jsonify({"error": "消息为空"}), 400
 
@@ -243,12 +244,32 @@ def chat():
     if getattr(llm, "mock", False):
         return jsonify({"reply": _mock_chat_reply(message, ctx), "files": []})
 
+    project_ctx = (
+        "你正在 MiniWorkBuddy 信息茧房检测 Agent 的网页里工作。\n"
+        "这是一个帮助大学生分析视频观看习惯、检测信息茧房的产品。\n\n"
+        "产品流程：用户选择样例数据（茧房型/均衡型）→ 点「开始检测」→ Agent 自主跑 6 步"
+        "（读取记录→计算六维指标→推断心理画像→检索破壁资源→生成雷达图→组装报告）"
+        "→ 报告显示在右侧 → 用户可和你自由对话。\n\n"
+        "六维指标含义：\n"
+        "- 信息熵：品类分布的多样性，越高越好\n"
+        "- 内容多样性：观看内容的丰富程度\n"
+        "- 重复率：重复观看同系列的比例，越高越茧房\n"
+        "- 深夜占比：22:00-02:00 观看比例\n"
+        "- 看完率：视频完播率\n"
+        "- 收藏观看差：收藏多但没看，暗示「假装学习」\n\n"
+        "你可以调用工具：write_document（创建文档）、create_summary（导出报告摘要）。\n"
+        "正常聊天就好，自然有人情味，用户问检测相关的就答，问别的也正常聊。"
+    )
+
+    sample_names = {"cocoon": "茧房型（娱乐集中）", "balanced": "均衡型（六品类均衡）"}
+    sample_label = sample_names.get(page_state.get("sample", ""), "未选择")
+    page_status = f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，选了「{sample_label}」样例。"
+
     if ctx:
         m = ctx["metrics"]
         sys_prompt = (
-            "你是一个友好的 AI 助手，正在和一位用户聊天。用户之前做过一次信息茧房检测，"
-            "以下是他的报告数据，聊到相关话题时可以自然引用，但不要主动往检测上引导，正常聊天就好。\n"
-            "你可以调用工具来帮用户创建文档、导出报告等，用户需要时主动用。\n\n"
+            f"{project_ctx}\n\n"
+            f"{page_status}\n"
             f"用户身份：{ctx['identity']}\n"
             f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
             f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
@@ -259,8 +280,8 @@ def chat():
         )
     else:
         sys_prompt = (
-            "你是一个友好的 AI 助手，和用户正常聊天就好，自然、简短、有人情味。\n"
-            "你可以调用工具帮用户创建文档，用户需要时主动用。"
+            f"{project_ctx}\n\n"
+            f"{page_status}可以引导他点「开始检测」。"
         )
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
