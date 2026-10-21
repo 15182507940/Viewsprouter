@@ -48,10 +48,10 @@ assert r6["ok"] and os.path.exists(r6["data"]["report_path"])
 
 print("\n=== 均衡型对比 ===")
 m2 = ComputeMetrics().run(path=BALANCED)["data"]
-print("茧房型 熵:", round(metrics["entropy"], 3), " 看完:", round(metrics["finish_rate"], 3))
-print("均衡型 熵:", round(m2["entropy"], 3), "  看完:", round(m2["finish_rate"], 3))
+print("茧房型 熵:", round(metrics["entropy"], 3), " 收藏率:", round(metrics["save_rate"], 3))
+print("均衡型 熵:", round(m2["entropy"], 3), "  收藏率:", round(m2["save_rate"], 3))
 assert m2["entropy"] > metrics["entropy"], "均衡型熵应高于茧房型"
-assert m2["finish_rate"] > metrics["finish_rate"], "均衡型看完率应高于茧房型"
+assert m2["save_rate"] < metrics["save_rate"], "均衡型收藏率应低于茧房型"
 
 print("\n=== 6 个工具全部验证通过，三类覆盖：读文件/算数据/出成品 ===")
 print(f"报告已生成: {r6['data']['report_path']}")

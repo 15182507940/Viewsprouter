@@ -117,12 +117,12 @@ def _bili_rows(history, favorites):
             "platform": "bilibili",
             "category": _clean_text(h.get("tag_name") or h.get("tname") or h.get("category")) or "其他",
             "duration_sec": dur,
-            # progress=-1 表示 B站没给进度（未开始/数据缺失），保留负值让引擎把它排除在完播率分母外
+            # progress=-1 表示 B站没给进度；保留负值，供后续分析使用（已不再用于任何指标）
             "watched_sec": (min(prog, dur) if dur else prog) if prog >= 0 else -1,
             "watched_at": _fmt_ts(h.get("view_at") or h.get("pubdate")),
             "liked": 0,
             "saved": 1 if (is_fav or key_hit) else 0,
-            # 看完的判定用比例（≥95%），不用「差 5 秒」：后者会把长视频误判成没看完
+            # finished 列保留（CSV 契约的一部分），但完播率指标已删除——进度数据不可靠，不再上报
             "finished": 1 if dur > 0 and prog >= dur * 0.95 else 0,
             "author": _clean_text(h.get("author") or h.get("author_name")) or "未知",
             "author_mid": int(h.get("author_mid") or 0),
@@ -158,16 +158,10 @@ def _write_bili_csv(rows):
         w.writeheader()
         w.writerows(rows)
     SAMPLES["bilibili"] = path
-    known = sum(1 for r in rows if int(r.get("duration_sec") or 0) > 0)
-    fin = sum(1 for r in rows if r.get("finished") == 1)
     sav = sum(1 for r in rows if r.get("saved") == 1)
     cats = len({r.get("category") for r in rows})
     auth = len({r.get("author") for r in rows})
-    print(f"[B站] CSV {len(rows)} 行：有时长 {known}、已看完 {fin}、收藏 {sav}、品类 {cats}、作者 {auth}")
-    if known == 0:
-        print("[B站] ⚠ 全部记录 duration=0 → 完播率会失真，请检查接口 duration 字段")
-    elif known < len(rows) * 0.5:
-        print(f"[B站] ⚠ 仅 {known}/{len(rows)} 条有时长，完播率按已知项计算")
+    print(f"[B站] CSV {len(rows)} 行：收藏 {sav}、品类 {cats}、作者 {auth}")
     return path
 
 
@@ -843,6 +837,123 @@ def bilibili_cookie():
     return jsonify({"ok": True, "count": len(rows), "username": username,
                     "history_count": len(history), "fav_count": len(favorites),
                     "span": span, "path": path})
+
+
+IMPORT_REQUIRED = ["title", "platform", "category", "duration_sec", "watched_sec",
+                   "watched_at", "liked", "saved", "finished"]
+
+IMPORT_TEMPLATE = """title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished
+示例：三分钟看懂信息茧房,抖音,知识,180,150,2026-10-20 21:05:00,1,0,1
+示例：深夜食堂第3集,抖音,娱乐,600,120,2026-10-20 23:40:00,0,1,0
+"""
+
+
+def _norm_dt(s):
+    """把各种常见写法统一成 'YYYY-MM-DD HH:MM:SS'（C++ 引擎按位置取小时）。"""
+    s = str(s or "").strip().replace("/", "-").replace("T", " ")
+    if not s:
+        return ""
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(s[:19] if len(s) >= 19 else s, fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    return s
+
+
+def _parse_import(text):
+    """解析用户导入的 CSV。返回 (rows, error)。"""
+    import csv as _csv
+    import io
+    text = (text or "").lstrip("\ufeff")
+    if not text.strip():
+        return None, "文件是空的"
+    try:
+        reader = _csv.DictReader(io.StringIO(text))
+        fields = [f.strip() for f in (reader.fieldnames or [])]
+        raw_rows = list(reader)
+    except Exception as e:
+        return None, f"CSV 解析失败：{e}"
+    missing = [f for f in IMPORT_REQUIRED if f not in fields]
+    if missing:
+        return None, (f"缺少必需列：{', '.join(missing)}。需要这 9 列：{', '.join(IMPORT_REQUIRED)}")
+
+    rows = []
+    for r in raw_rows:
+        r = {(k or "").strip(): (v if v is not None else "") for k, v in r.items()}
+        title = _clean_text(r.get("title"))
+        if not title:
+            continue
+        rows.append({
+            "title": title,
+            "platform": _clean_text(r.get("platform")) or "导入",
+            "category": _clean_text(r.get("category")) or "其他",
+            "duration_sec": int(_num(r.get("duration_sec"))),
+            "watched_sec": int(_num(r.get("watched_sec"))),
+            "watched_at": _norm_dt(r.get("watched_at")),
+            "liked": int(_num(r.get("liked"))),
+            "saved": int(_num(r.get("saved"))),
+            "finished": int(_num(r.get("finished"))),
+            "author": _clean_text(r.get("author")) or "未知",
+            "author_mid": 0, "device": 0, "videos": 0,
+        })
+    if not rows:
+        return None, "文件里没有可用的记录（title 列不能为空）"
+    return rows, None
+
+
+def _num(v):
+    try:
+        return float(str(v).strip() or 0)
+    except ValueError:
+        return 0
+
+
+@app.route("/api/import-template")
+def import_template():
+    """下载导入模板（含 9 列表头 + 两行示例）。"""
+    return Response(
+        "\ufeff" + IMPORT_TEMPLATE,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=minibuddy-import-template.csv"},
+    )
+
+
+@app.route("/api/import-records", methods=["POST"])
+def import_records():
+    """导入任意平台的观看记录（抖音/小红书/手动整理），校验后注册为数据源。"""
+    data = request.get_json(force=True) or {}
+    csv_text = data.get("csv_text") or ""
+    label = _clean_text(data.get("filename") or "导入记录", 30)
+    rows, err = _parse_import(csv_text)
+    if err:
+        print(f"[导入] 失败：{err}")
+        return jsonify({"ok": False, "error": err})
+
+    path = os.path.join(WORKSPACE, "imported_records.csv")
+    import csv as _csv
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        w = _csv.DictWriter(fh, fieldnames=BILI_CSV_COLS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    SAMPLES["imported"] = path
+
+    dates = sorted(r["watched_at"][:10] for r in rows if r.get("watched_at"))
+    span = ""
+    if dates:
+        try:
+            d1 = datetime.datetime.strptime(dates[0], "%Y-%m-%d").date()
+            d2 = datetime.datetime.strptime(dates[-1], "%Y-%m-%d").date()
+            span = f"{(d2 - d1).days + 1} 天（{dates[0]} ~ {dates[-1]}）"
+        except ValueError:
+            span = ""
+    cats = sorted({r["category"] for r in rows})
+    print(f"[导入] {label}：{len(rows)} 条，{len(cats)} 个分类，跨度 {span or '未知'}")
+    return jsonify({
+        "ok": True, "count": len(rows), "span": span,
+        "categories": len(cats), "category_preview": cats[:8],
+        "platforms": sorted({r["platform"] for r in rows}), "path": path,
+    })
 
 
 @app.route("/api/privacy")

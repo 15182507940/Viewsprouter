@@ -109,12 +109,12 @@ int main() {
     map<string, int> deviceCount;
     string firstDate, lastDate;
 
-    // durationKnown：时长>0 的记录数；finishKnown：时长>0 且进度有效(≥0)的记录数。
-    // 完播率分母只用 finishKnown —— 拿不到时长的不能算没看完，进度为 -1（B站未给）的也不能算。
-    int total = 0, nightCount = 0, finishCount = 0, saveCount = 0;
-    int durationKnown = 0, finishKnown = 0, progressMissing = 0;
+    // 原「看完率 / 收藏观看差」已删除：两者都依赖观看进度(progress)，
+    // 而 B站/抖音的历史接口不保证给出可靠进度，算出来会失真（曾出现全 0%）。
+    int total = 0, nightCount = 0, saveCount = 0;
     int idx_watched = -1;
     for (int i = 0; i < (int)header.size(); i++) if (header[i] == "watched_sec") idx_watched = i;
+    (void)idx_watched;
 
     for (size_t i = 1; i < rows.size(); i++) {
         if (rows[i].empty()) continue;
@@ -147,14 +147,7 @@ int main() {
             string name = deviceName(atoi(f[idx_device].c_str()));
             if (!name.empty()) deviceCount[name]++;
         }
-        if (f[idx_finished] == "1") finishCount++;
         if (f[idx_saved] == "1") saveCount++;
-        int d = 0, w = 0;
-        if (idx_duration >= 0 && (int)f.size() > idx_duration) d = atoi(f[idx_duration].c_str());
-        if (idx_watched >= 0 && (int)f.size() > idx_watched) w = atoi(f[idx_watched].c_str());
-        if (d > 0) durationKnown++;
-        if (w < 0) progressMissing++;          // B站未给进度
-        if (d > 0 && w >= 0) finishKnown++;     // 可用于判定完播的记录
     }
 
     if (total == 0) {
@@ -192,14 +185,10 @@ int main() {
     // 4. 深夜占比
     double nightRatio = (double)nightCount / total;
 
-    // 5. 看完率 = 已看完数 / 可判定完播的记录数
-    //    分母剔除「没有时长」和「进度为 -1」的记录，避免把数据缺失算成没看完
-    double finishRate = (finishKnown > 0) ? (double)finishCount / finishKnown : 0.0;
-
-    // 6. 收藏-观看差 = max(0, 收藏率 - 看完率)，反映假收藏程度
+    // 5. 收藏率（收藏过的记录占比）
+    //    原「看完率」已删除：B站/抖音的历史接口都不给可靠的观看进度，
+    //    用 progress>=95% 判定看完会得出 0% 这种失真的结论，宁可不报。
     double saveRate = (double)saveCount / total;
-    double saveWatchGap = saveRate - finishRate;
-    if (saveWatchGap < 0) saveWatchGap = 0;
 
     // 输出 JSON
     printf("{");
@@ -207,12 +196,8 @@ int main() {
     printf("\"diversity\":%.4f,", diversity);
     printf("\"repeat_rate\":%.4f,", repeatRate);
     printf("\"night_ratio\":%.4f,", nightRatio);
-    printf("\"finish_rate\":%.4f,", finishRate);
-    printf("\"save_watch_gap\":%.4f,", saveWatchGap);
+    printf("\"save_rate\":%.4f,", saveRate);
     printf("\"total\":%d,", total);
-    printf("\"duration_known\":%d,", durationKnown);
-    printf("\"finish_known\":%d,", finishKnown);
-    printf("\"progress_missing\":%d,", progressMissing);
     printf("\"author_count\":%d,", (int)authorCount.size());
 
     // 采集时间跨度（天）

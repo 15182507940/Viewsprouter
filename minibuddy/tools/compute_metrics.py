@@ -1,4 +1,4 @@
-"""compute_metrics：调 C++ 引擎计算六维信息营养指标。覆盖「算数据」类。
+"""compute_metrics：调 C++ 引擎计算五维信息营养指标。覆盖「算数据」类。
 
 引擎不存在时返回友好提示，不崩。
 """
@@ -10,7 +10,7 @@ from .base import Tool
 
 class ComputeMetrics(Tool):
     name = "compute_metrics"
-    description = "调用 C++ 引擎批量计算信息营养六维指标（信息熵/多样性/重复率/深夜占比/看完率/收藏观看差）"
+    description = "调用 C++ 引擎批量计算信息营养五维指标（信息熵/多样性/重复率/深夜占比/收藏率）"
     parameters = {
         "path": {"type": "string", "description": "CSV 文件路径，传给引擎 stdin"},
     }
@@ -42,22 +42,14 @@ class ComputeMetrics(Tool):
         if "error" in metrics:
             return {"ok": False, "fatal": True, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
 
-        # 数据完整性：完播率只按「有时长且进度有效」的记录计算，缺失时明确告警
-        known = metrics.get("finish_known", metrics.get("total", 0))
+        # 五项指标只依赖 分类/作者/观看时间/是否收藏，这几个字段各平台都能稳定拿到；
+        # 完播率因依赖不可靠的观看进度已被移除，不再告警。
         total = metrics.get("total", 0)
-        missing = metrics.get("progress_missing", 0)
-        warn = ""
-        if total and known == 0:
-            warn = "；⚠ 没有可用于判定完播的记录，完播率无效"
-        elif total and known < total * 0.9:
-            warn = f"；⚠ 仅 {known}/{total} 条可判定完播"
-        if missing:
-            warn += f"（{missing} 条无进度数据已排除）"
-
         return {
             "ok": True,
-            "summary": (f"六维指标计算完成（熵{metrics.get('entropy',0):.2f} "
-                        f"多样{metrics.get('diversity',0):.2f}，共 {total} 条{warn}）"),
+            "summary": (f"五维指标计算完成（熵{metrics.get('entropy',0):.2f} "
+                        f"多样{metrics.get('diversity',0):.2f} "
+                        f"收藏率{metrics.get('save_rate',0):.2f}，共 {total} 条）"),
             "data": metrics,
             "artifacts": [],
         }

@@ -55,7 +55,7 @@ def make_history(n=90, cocoon=True):
 def show(tag, metrics):
     print(f"  {tag}: 熵={metrics.get('entropy')} 多样={metrics.get('diversity')} "
           f"重复={metrics.get('repeat_rate')} 深夜={metrics.get('night_ratio')} "
-          f"完播={metrics.get('finish_rate')} 收藏差={metrics.get('save_watch_gap')}")
+          f"收藏率={metrics.get('save_rate')}")
     print(f"        品类={metrics.get('category_dist')}")
 
 def engine(path):
@@ -144,51 +144,20 @@ m = re.search(r"品类分布：([^<]+)", html)
 print("   报告品类行:", (m.group(1).strip() if m else "未找到")[:120])
 assert m and "其他 100%" not in m.group(1), "品类不应全为其他"
 
-print("\n[6] 时长缺失时，完播率分母只算已知时长（不能把拿不到时长的算成没看完）")
+print("\n[6] 完播率已删除：时长/进度缺失不再影响任何指标")
 no_dur = []
-for i in range(60):
+for i in range(40):
     ts = int(datetime.datetime(2026, 10, random.randint(1, 20), random.choice([10, 15, 21])).timestamp())
     no_dur.append({"title": f"无时长条目{i}", "bvid": f"BVND{i:06d}", "business": "archive",
                    "category": "知识", "author": f"作者{i%5}", "duration": 0,
-                   "progress": 0, "view_at": ts, "is_fav": 0})
+                   "progress": -1, "view_at": ts, "is_fav": 0})
 r = c.post("/api/bilibili-data", json={"history": no_dur, "favorites": []})
-p3 = r.get_json()["path"]
-m3 = engine(p3)
-print(f"   全部无时长: total={m3.get('total')} duration_known={m3.get('duration_known')} "
-      f"finish_rate={m3.get('finish_rate')}")
-assert m3["duration_known"] == 0, "无时长时 duration_known 应为 0"
-
-half = no_dur[:30] + make_history(30, False)[:30]
-r = c.post("/api/bilibili-data", json={"history": half, "favorites": []})
-p4 = r.get_json()["path"]
-m4 = engine(p4)
-print(f"   一半有时长: total={m4.get('total')} duration_known={m4.get('duration_known')} "
-      f"finish_rate={m4.get('finish_rate')}")
-assert 0 < m4["duration_known"] < m4["total"], "应识别出部分记录有时长"
-assert m4["finish_rate"] > 0, "分母只算已知时长后，完播率不应被压成 0"
-
-print("\n[7] progress=-1（B站未给进度）要排除出分母；看完按 ≥95% 比例判定")
-prog_cases = []
-for i in range(20):
-    ts = int(datetime.datetime(2026, 10, 20, 14, i).timestamp())
-    # 10 条 progress=-1，5 条看到 96%，5 条看到 30%
-    if i < 10:
-        dur, prog = 100, -1
-    elif i < 15:
-        dur, prog = 100, 96
-    else:
-        dur, prog = 100, 30
-    prog_cases.append({"title": f"进度用例{i}", "bvid": f"BVPR{i:06d}", "business": "archive",
-                       "category": "科技", "author": f"作者{i%3}", "duration": dur,
-                       "progress": prog, "view_at": ts, "is_fav": 0})
-r = c.post("/api/bilibili-data", json={"history": prog_cases, "favorites": []})
-p5 = r.get_json()["path"]
-m5 = engine(p5)
-print(f"   total={m5.get('total')} finish_known={m5.get('finish_known')} "
-      f"progress_missing={m5.get('progress_missing')} finish_rate={m5.get('finish_rate')}")
-assert m5["progress_missing"] == 10, "progress=-1 的记录应被计为进度缺失"
-assert m5["finish_known"] == 10, "分母应只剩 10 条有效记录"
-assert abs(m5["finish_rate"] - 0.5) < 0.01, "有效记录中 5 条看完，完播率应为 50%"
+m6 = engine(r.get_json()["path"])
+print("   全部无时长/无进度:", {k: m6[k] for k in ("entropy", "save_rate", "total")})
+assert "finish_rate" not in m6, "引擎不应再输出完播率"
+assert "save_watch_gap" not in m6, "依赖完播率的收藏观看差也应移除"
+assert m6["total"] == 40 and m6["entropy"] >= 0, "五维指标应照常计算"
+assert abs(m6["save_rate"]) < 1e-9, "都没收藏时收藏率应为 0"
 
 print("\n[8] 画像/方案必须引用真实记录，不得残留模板；判定按短板优先")
 from tools.search_resources import SearchResources
@@ -213,17 +182,17 @@ print(f"   画像: {pp['data']['psych'][:70]}…")
 assert pp["data"]["evidence_used"] is True, "画像应使用真实记录证据"
 assert any(a in pp["data"]["psych"] for a in real_authors), "画像应引用真实 UP 主"
 
-# 短板优先：完播率为 0 时不能判「信息均衡」
-bad_metrics = dict(metrics_one, finish_rate=0.0, entropy=0.95, diversity=0.9,
-                   repeat_rate=0.05, night_ratio=0.05, save_watch_gap=0.0)
+# 短板优先：收藏率 100%（收藏克制 0 分）时不能判「信息均衡」
+bad_metrics = dict(metrics_one, save_rate=1.0, entropy=0.95, diversity=0.9,
+                   repeat_rate=0.05, night_ratio=0.05)
 rep = MakeReport(workspace=A.WORKSPACE).run(metrics=bad_metrics, psych="x",
                                             resources=[], plan=[], identity="t", task_id="worstcase")
 html_bad = open(rep["data"]["report_path"], encoding="utf-8").read()
-print("   完播0%时的判定:", "信息失衡" if "信息失衡" in html_bad else
+print("   收藏全部失衡时的判定:", "信息失衡" if "信息失衡" in html_bad else
       ("信息亚健康" if "信息亚健康" in html_bad else "信息均衡"))
 assert "信息均衡" not in html_bad, "单项崩掉时不能判「信息均衡」"
-assert "最短板：<b>学习完成 0%</b>" in html_bad, "报告应标出最短板"
+assert "最短板：<b>收藏克制 0%</b>" in html_bad, "报告应标出最短板"
 assert "数据来源：" in html_bad, "报告应标注数据来源"
 
 print("\n" + "=" * 60)
-print("全部通过：字段映射 / 引擎指标 / 端到端报告 / 缺失处理 / 真实引用 / 短板判定")
+print("全部通过：字段映射 / 五维指标 / 端到端报告 / 完播率已移除 / 真实引用 / 短板判定")

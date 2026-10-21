@@ -121,8 +121,8 @@ req_clean = not any(b in req_src.lower() for b in banned)
 check("requirements.txt 不含 Agent 框架", req_clean)
 
 
-# ========== 5. 六维指标反向验证 ==========
-print("\n[5] 六维指标反向验证（答辩核心）")
+# ========== 5. 五维指标反向验证 ==========
+print("\n[5] 五维指标反向验证（答辩核心）")
 r = subprocess.run(
     [sys.executable, "-c",
      "import sys,os; sys.path.insert(0,'.'); "
@@ -143,20 +143,20 @@ try:
 except Exception:
     c_m, b_m, _ok = {}, {}, False
 if _ok:
-    dims = ["entropy", "diversity", "repeat_rate", "night_ratio", "finish_rate", "save_watch_gap"]
+    dims = ["entropy", "diversity", "repeat_rate", "night_ratio", "save_rate"]
     reverse_count = 0
     for d in dims:
-        if d in ("repeat_rate", "night_ratio", "save_watch_gap"):
+        if d in ("repeat_rate", "night_ratio", "save_rate"):
             if c_m[d] > b_m[d]:
                 reverse_count += 1
         else:
             if c_m[d] < b_m[d]:
                 reverse_count += 1
-    check(f"六维指标反向", reverse_count == 6, f"{reverse_count}/6 维反向")
-    check(f"  茕房型 熵={c_m['entropy']:.2f} 看完={c_m['finish_rate']:.2f} 重复={c_m['repeat_rate']:.2f}", True)
-    check(f"  均衡型 熵={b_m['entropy']:.2f} 看完={b_m['finish_rate']:.2f} 重复={b_m['repeat_rate']:.2f}", True)
+    check("五维指标反向", reverse_count == 5, f"{reverse_count}/5 维反向")
+    check(f"  茧房型 熵={c_m['entropy']:.2f} 重复={c_m['repeat_rate']:.2f} 收藏率={c_m['save_rate']:.2f}", True)
+    check(f"  均衡型 熵={b_m['entropy']:.2f} 重复={b_m['repeat_rate']:.2f} 收藏率={b_m['save_rate']:.2f}", True)
 else:
-    check("六维指标计算", False, "引擎调用失败")
+    check("五维指标计算", False, "引擎调用失败")
 
 
 # ========== 6. 工具三类覆盖 ==========

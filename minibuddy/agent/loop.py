@@ -19,7 +19,7 @@ SYSTEM_PROMPT = """你是 MiniWorkBuddy 信息茧房检测 Agent。用户会给�
 
 可用工具：
 - read_records(path): 读取观看记录 CSV，返回记录数和品类
-- compute_metrics(path): 计算六维信息营养指标，返回 entropy/diversity/repeat_rate/night_ratio/finish_rate/save_watch_gap
+- compute_metrics(path): 计算五维信息营养指标，返回 entropy/diversity/repeat_rate/night_ratio/save_rate
 - profile_psych(metrics, identity, path): 结合指标与自述推断心理画像；metrics 传上一步 compute_metrics 返回的完整 dict，path 传 CSV 路径（用于引用真实的UP主/视频标题）
 - search_resources(metrics, identity, path): 按破壁方向生成资源与动作；metrics 传上一步的完整 dict，path 传同一路径
 - make_chart(metrics): 生成雷达图 SVG，metrics 传完整 dict

@@ -12,9 +12,9 @@
     cocoon: {
       label: "demo_cocoon.csv", records: 180,
       userNote: "茧房型 · 娱乐游戏占 78% · 深夜过半",
-      metrics: { entropy: 0.52, diversity: 0.30, repeat_rate: 0.83, night_ratio: 0.59, finish_rate: 0.31, save_watch_gap: 0.54 },
+      metrics: { entropy: 0.52, diversity: 0.30, repeat_rate: 0.83, night_ratio: 0.59, save_rate: 0.86 },
       category_dist: { "娱乐": 0.83, "游戏": 0.11, "科技": 0.07 },
-      psych: "你的信息摄入正在进入「舒适区坍缩」状态。83% 的观看集中在娱乐类，深夜占比 59%。收藏率远超完播率——收藏带来的「我在进步」即时奖励替代了真实学习，形成「收藏越多→焦虑越重→收藏更多」的闭环。你不是懒，是算法和大脑的奖励机制合谋了。",
+      psych: "你的信息摄入正在进入「舒适区坍缩」状态。83% 的观看集中在娱乐类，深夜占比 59%。收藏率高达 86%——收藏带来的「我在进步」即时奖励替代了真实学习，形成「收藏越多→焦虑越重→收藏更多」的闭环。你不是懒，是算法和大脑的奖励机制合谋了。",
       resources: [
         { who: "UP: 硬核科技观察", what: "每周 3 期 · 科技行业拆解", why: "替代 Top3 重复作者" },
         { who: "关键词: 认知科学公开课", what: "每次 ≥25 分钟", why: "深夜时间置换为低刺激学习" },
@@ -26,12 +26,12 @@
         "把收藏夹 20% 改造为「本周必看」清单：看完才允许新增收藏。",
         "关注 3–5 位跨领域 UP 主，替代重复作者中的 2 位。",
       ],
-      verdict: { score: 32, grade: "信息亚健康", tone: "warn" },
+      verdict: { score: 30, grade: "信息亚健康", tone: "warn" },
     },
     balanced: {
       label: "demo_balanced.csv", records: 180,
       userNote: "均衡型 · 6 品类均衡 · 时段分散",
-      metrics: { entropy: 0.98, diversity: 0.82, repeat_rate: 0.13, night_ratio: 0.16, finish_rate: 0.73, save_watch_gap: 0.0 },
+      metrics: { entropy: 0.98, diversity: 0.82, repeat_rate: 0.13, night_ratio: 0.16, save_rate: 0.15 },
       category_dist: { "科技": 0.24, "知识": 0.22, "纪录": 0.20, "生活": 0.16, "娱乐": 0.10, "游戏": 0.08 },
       psych: "你的信息结构整体健康：品类均衡（信息熵 0.98），注意力质量良好（看完率 73%），深夜占比低，说明观看是主动选择而非被动吞噬。几乎没有「收藏焦虑」——学习转化是真实的。改进空间是适度引入 1-2 个陌生领域。",
       resources: [
@@ -44,7 +44,7 @@
         "主动采样 1–2 个陌生领域（哲学、天文），每次 15 分钟起步。",
         "把最感兴趣的三位创作者加入「深挖名单」，每周精读 1 期。",
       ],
-      verdict: { score: 86, grade: "信息均衡", tone: "good" },
+      verdict: { score: 83, grade: "信息均衡", tone: "good" },
     },
   };
 
@@ -115,7 +115,7 @@
 
   const SAMPLE_INFO = {
     cocoon: "茧房型 · 180 条 · 娱乐游戏占 83% · 深夜 59%",
-    balanced: "均衡型 · 180 条 · 6 分区均衡 · 完播 73%",
+    balanced: "均衡型 · 180 条 · 6 分区均衡 · 收藏克制",
   };
 
   /* 离线演示入口：不联网、不登录，直接用仓库里的样例 CSV 跑完整链路 */
@@ -125,7 +125,7 @@
       const cocoon = window.confirm(
         "用内置样例数据演示（不联网、不需要登录B站）：\n\n" +
         "「确定」= 茧房型（娱乐集中 + 深夜刷 + 收藏多看完少）\n" +
-        "「取消」= 均衡型（多分区 + 时段分散 + 完播高）"
+        "「取消」= 均衡型（多分区 + 时段分散 + 收藏克制）"
       );
       currentSample = cocoon ? "cocoon" : "balanced";
       dataReady = true;
@@ -336,10 +336,10 @@
 
   const TOOL_NAMES = {
     read_records: ["读取观看记录", "解析 CSV 并校验字段"],
-    compute_metrics: ["计算六维指标", "调 C++ 引擎批量计算"],
+    compute_metrics: ["计算五维指标", "调 C++ 引擎批量计算"],
     profile_psych: ["心理画像推断", "结合指标与自述推断心理模式"],
     search_resources: ["检索破壁资源", "匹配 UP 主/关键词/时长"],
-    make_chart: ["生成雷达图", "六维健康分 SVG"],
+    make_chart: ["生成雷达图", "五维健康分 SVG"],
     make_report: ["组装报告", "拼装单文件 HTML"],
     finish: ["完成", ""],
   };
@@ -480,7 +480,7 @@
 
     step("任务拆解", "planner", "拆解为可执行子任务"); await sleep(600); steps[steps.length-1].setState("done",""); steps[steps.length-1].addData("→ 读取/算指标/心理画像/破壁/图表/报告"); tick();
     const r = step("读取记录", "read_records", "解析 CSV"); await sleep(500); r.setState("done",""); r.addData(`✓ ${s.records} 条 · 9 字段校验通过`); tick();
-    const c = step("计算六维指标", "compute_metrics", "调 C++ 引擎"); await sleep(500); c.setState("done",""); c.addData(JSON.stringify(s.metrics,null,1)); tick();
+    const c = step("计算五维指标", "compute_metrics", "调 C++ 引擎"); await sleep(500); c.setState("done",""); c.addData(JSON.stringify(s.metrics,null,1)); tick();
     const p = step("心理画像", "profile_psych", "推断心理模式"); await sleep(700); p.setState("done",""); p.addData("→ " + s.psych.slice(0,50) + "…"); tick();
     const sr = step("破壁检索", "search_resources", "匹配 UP 主"); await sleep(500); sr.setState("done",""); tick();
     const ch = step("雷达图", "make_chart", "SVG"); await sleep(400); ch.setState("done",""); tick();
@@ -499,10 +499,10 @@
   /* ================= MOCK 报告渲染 ================= */
   function healthValues(s) {
     const m = s.metrics;
-    return [["视野广度",m.entropy],["内容多样",m.diversity],["作者多元",1-m.repeat_rate],["时段健康",1-m.night_ratio],["学习完成",m.finish_rate],["收藏克制",1-m.save_watch_gap]];
+    return [["视野广度",m.entropy],["内容多样",m.diversity],["作者多元",1-m.repeat_rate],["时段健康",1-m.night_ratio],["收藏克制",1-m.save_rate]];
   }
   function radarSVG(s, size=236) {
-    const R=size*0.335, cx=size/2, cy=(size+34)/2-4, n=6, pts=[];
+    const R=size*0.335, cx=size/2, cy=(size+34)/2-4, n=healthValues(s).length, pts=[];
     for (let i=0;i<n;i++){const a=-Math.PI/2+i*2*Math.PI/n; pts.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}
     const good=s.verdict.tone==="good", fill=good?"#34d399":"#f59e0b", fs=good?"rgba(52,211,153,0.28)":"rgba(245,158,11,0.28)";
     let g="",sp="",lb="";
@@ -684,9 +684,9 @@
     const s = SAMPLES[currentSample || "cocoon"], m = s.metrics, t = raw.trim();
     const has = (...res) => res.some((r) => r.test(t));
     let reply = "";
-    if (has(/指标|雷达|六维|得分/)) {
+    if (has(/指标|雷达|五维|得分/)) {
       const dims = healthValues(s).sort((a, b) => a[1] - b[1]);
-      reply = `六维里「${dims[0][0]}」(${pct(dims[0][1])}) 是最短板，最强是「${dims[5][0]}」(${pct(dims[5][1])})。判定「${s.verdict.grade}」。`;
+      reply = `五维里「${dims[0][0]}」(${pct(dims[0][1])}) 是最短板，最强是「${dims[dims.length-1][0]}」(${pct(dims[dims.length-1][1])})。判定「${s.verdict.grade}」。`;
     } else if (has(/方案|破壁|怎么改|行动/)) {
       reply = `报告给了 ${s.plan.length} 条动作，性价比最高：「${s.plan[0]}」`;
     } else if (has(/心理|画像|本质/)) {

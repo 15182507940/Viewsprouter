@@ -10,7 +10,7 @@ class MakeReport(Tool):
     name = "make_report"
     description = "把指标/心理画像/破壁方案拼装为单文件 HTML 检测报告，落盘到 workspace"
     parameters = {
-        "metrics": {"type": "object", "description": "六维指标"},
+        "metrics": {"type": "object", "description": "五维指标"},
         "psych": {"type": "string", "description": "心理画像文本"},
         "resources": {"type": "array", "description": "破壁资源列表"},
         "plan": {"type": "array", "description": "本周动作清单"},
@@ -62,7 +62,7 @@ class MakeReport(Tool):
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
 
-        # 判定用「短板优先」：任一维度崩掉就不能叫均衡（否则完播 2% 也会被判健康）
+        # 判定用「短板优先」：任一维度崩掉就不能叫均衡（避免均值掩盖单项塌陷）
         worst_i = min(range(len(vals)), key=lambda i: vals[i]) if vals else 0
         worst = vals[worst_i] if vals else 0
         # 得分 = 均值×0.7 + 最短板×0.3，避免单项崩掉时「74分却判失衡」的自相矛盾
@@ -85,8 +85,6 @@ class MakeReport(Tool):
             if m.get("date_first") and m.get("date_last"):
                 span += f"（{m['date_first']} ~ {m['date_last']}）"
             src_bits.append(span)
-        if m.get("finish_known") and m.get("finish_known") != m.get("total"):
-            src_bits.append(f"完播率基于 {m['finish_known']} 条有效记录")
         src_line = "数据来源：" + " · ".join(src_bits)
 
         device_dist = m.get("device_dist") or {}

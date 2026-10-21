@@ -1,8 +1,11 @@
-"""make_chart：生成六维健康分雷达图 SVG（内联，不依赖网络）。覆盖「出成品」类。"""
+"""make_chart：生成五维健康分雷达图 SVG（内联，不依赖网络）。覆盖「出成品」类。"""
 import math
 from .base import Tool
 
-DIMS = ["视野广度", "内容多样", "作者多元", "时段健康", "学习完成", "收藏克制"]
+DIMS = ["视野广度", "内容多样", "作者多元", "时段健康", "收藏克制"]
+# 说明：原「学习完成（完播率）」已删除——B站/抖音的历史接口都不保证给出可靠观看进度，
+# 用它判定「看完」会得出全 0% 这类失真结论。当前五个维度全部只依赖
+# 分类 / 作者 / 观看时间 / 是否收藏，这四个字段两种数据源都能稳定拿到。
 
 
 def health_values(metrics):
@@ -12,16 +15,15 @@ def health_values(metrics):
         m.get("diversity", 0),
         1 - m.get("repeat_rate", 0),
         1 - m.get("night_ratio", 0),
-        m.get("finish_rate", 0),
-        1 - m.get("save_watch_gap", 0),
+        1 - m.get("save_rate", 0),
     ]
 
 
 class MakeChart(Tool):
     name = "make_chart"
-    description = "把六维信息营养指标可视化为 SVG 雷达图"
+    description = "把五维信息营养指标可视化为 SVG 雷达图"
     parameters = {
-        "metrics": {"type": "object", "description": "六维指标 dict"},
+        "metrics": {"type": "object", "description": "五维指标 dict"},
     }
 
     def run(self, metrics=None, **_):
@@ -41,7 +43,7 @@ def radar_svg(metrics, size=240):
     R = size * 0.335
     cx = vb_w / 2
     cy = vb_h / 2 - 4
-    n = 6
+    n = len(DIMS)
     pts = []
     for i in range(n):
         a = -math.pi / 2 + (i * 2 * math.pi) / n

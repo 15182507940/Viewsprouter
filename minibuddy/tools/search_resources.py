@@ -13,10 +13,10 @@ from . import evidence as ev_mod
 
 class SearchResources(Tool):
     name = "search_resources"
-    description = ("根据六维短板生成破壁资源与本周动作清单，会引用用户真实看过的 UP 主/分区。"
+    description = ("根据五项指标短板生成破壁资源与本周动作清单，会引用用户真实看过的 UP 主/分区。"
                    "传入 path 可从记录中取真实作者与分区")
     parameters = {
-        "metrics": {"type": "object", "description": "六维指标"},
+        "metrics": {"type": "object", "description": "五项指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
     }
@@ -48,9 +48,9 @@ class SearchResources(Tool):
         known_authors = [a for a, _, _ in ev.get("top_authors", [])]
         prompt_user = (
             f"用户自述：{identity or '（未填写）'}\n\n"
-            f"六维指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
+            f"五项指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
             f"重复率 {m.get('repeat_rate',0):.2f}、深夜占比 {m.get('night_ratio',0):.2f}、"
-            f"完播率 {m.get('finish_rate',0):.2f}、收藏观看差 {m.get('save_watch_gap',0):.2f}\n\n"
+            f"收藏率 {m.get('save_rate',0):.2f}\n\n"
             f"真实记录事实：\n{ev_mod.to_prompt(ev)}\n\n"
             f"可引用的真实 UP 主（只能用这些名字）：{'、'.join(known_authors) or '（无）'}"
         )
@@ -64,7 +64,7 @@ class SearchResources(Tool):
                     "或 \"关键词: 搜索词\"（不要给 UP 主起名，因为你不知道谁真实存在）；\n"
                     "3. 每条动作必须带具体数字或具体时段，数字来自给定指标；\n"
                     "4. 动作要可执行（有频道/时长/频次），不要写「多看看其他内容」这种空话；\n"
-                    "4b. 不许建议「看更短的视频来提升完播率」这种刷分做法，要提专注和完整看完；\n"
+                    "4b. 不要提「完播率/看完率」，这个数据源拿不到可靠进度；要提专注与停留时长；\n"
                     "5. 引用 UP 主时只能说「你已看过他 N 条」这类数据里存在的事实，"
                     "严禁猜测他讲什么领域、粉丝多少、是否优质——你不知道这些；\n"
                     "6. 只输出 JSON，不要解释："
@@ -119,7 +119,7 @@ class SearchResources(Tool):
         night_hour = ev.get("night_peak_hour", "23点")
         night_cnt = ev.get("night_count", 0)
         total = ev.get("total", 0)
-        fr = m.get("finish_rate", 0)
+        save_rate = m.get("save_rate", 0)
 
         resources = []
         if top_author:
@@ -147,10 +147,12 @@ class SearchResources(Tool):
         })
 
         plan = []
-        if fr < 0.5:
-            plan.append(f"本周挑 3 条 ≥10 分钟的视频从头看到尾（当前完播率 {fr*100:.0f}%）。")
+        if avg_watch and avg_watch < 20:
+            plan.append(f"本周挑 3 条 ≥10 分钟的视频，每次只看一条、不切走（你现在平均停留 {avg_watch:.0f} 秒）。")
         else:
-            plan.append(f"保持当前完播水平（{fr*100:.0f}%），把其中 1 条换成跨分区内容。")
+            plan.append("保持现在的观看节奏，把其中 1 条换成跨分区内容，避免越刷越窄。")
+        if save_rate > 0.4:
+            plan.append(f"收藏率已达 {save_rate*100:.0f}%：本周先看完收藏夹里的 1 条，再允许新增收藏。")
         if night_cnt:
             plan.append(f"把 {night_hour} 之后的观看压到每晚 1 条以内（现在深夜共 {night_cnt} 条）。")
         else:

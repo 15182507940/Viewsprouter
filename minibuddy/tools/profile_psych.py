@@ -9,10 +9,10 @@ from . import evidence as ev_mod
 
 class ProfilePsych(Tool):
     name = "profile_psych"
-    description = ("结合六维指标与用户身份自述，推断观看行为背后的心理模式（产品灵魂）。"
+    description = ("结合五项指标与用户身份自述，推断观看行为背后的心理模式（产品灵魂）。"
                    "传入 path 可引用真实记录中的 UP 主/视频标题，画像会更具体")
     parameters = {
-        "metrics": {"type": "object", "description": "六维指标"},
+        "metrics": {"type": "object", "description": "五项指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
     }
@@ -46,9 +46,9 @@ class ProfilePsych(Tool):
                     )},
                     {"role": "user", "content": (
                         f"用户自述：{identity or '（未填写）'}\n\n"
-                        f"六维指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
+                        f"五项指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
                         f"重复率 {m.get('repeat_rate',0):.2f}、深夜占比 {m.get('night_ratio',0):.2f}、"
-                        f"完播率 {m.get('finish_rate',0):.2f}、收藏观看差 {m.get('save_watch_gap',0):.2f}\n\n"
+                        f"收藏率 {m.get('save_rate',0):.2f}\n\n"
                         f"真实记录事实：\n{ev_mod.to_prompt(ev)}"
                     )},
                 ]
@@ -65,8 +65,7 @@ class ProfilePsych(Tool):
         parts = []
         ent = m.get("entropy", 0)
         night = m.get("night_ratio", 0)
-        gap = m.get("save_watch_gap", 0)
-        fr = m.get("finish_rate", 0)
+        save_rate = m.get("save_rate", 0)
 
         if ev:
             top_cat, top_pct = ev["top_categories"][0]
@@ -77,19 +76,16 @@ class ProfilePsych(Tool):
                 parts.append(f"重复出现最多的是「{a}」（{c} 条）。")
             if night and ev["night_peak_hour"]:
                 parts.append(f"深夜时段有 {ev['night_count']} 条，最集中在 {ev['night_peak_hour']}。")
-            if ev["near_finished"]:
-                t, r = ev["near_finished"][0]
-                parts.append(f"最接近看完的是《{t}》，也只到 {r*100:.0f}%。")
+            if ev.get("saved_count"):
+                parts.append(f"其中 {ev['saved_count']} 条被收藏过（占 {save_rate*100:.0f}%）。")
         else:
             parts.append(f"品类集中度较高（信息熵 {ent:.2f}），深夜占比 {night*100:.0f}%。")
 
-        if fr < 0.2:
-            parts.append(f"完播率只有 {fr*100:.0f}%——你在快速扫视而不是在消费内容，"
-                         "这种「划过就获得信息量」的错觉会持续消耗注意力。")
-        elif fr < 0.5:
-            parts.append(f"完播率 {fr*100:.0f}%，说明你能沉下来一部分，但多数时候仍被打断。")
-
-        if gap > 0.2:
-            parts.append(f"收藏率比完播率高出 {gap*100:.0f}%，收藏带来的「我在进步」即时奖励"
-                         "替代了真实学习的迟到回报。")
+        avg_watch = (ev or {}).get("avg_watched_sec", 0)
+        if avg_watch and avg_watch < 20:
+            parts.append(f"平均每条只停留 {avg_watch:.0f} 秒，这种「划过就获得信息量」的错觉"
+                         "会持续消耗注意力。")
+        if save_rate > 0.5:
+            parts.append(f"收藏率高达 {save_rate*100:.0f}%，收藏带来的「我先存下来」的安全感，"
+                         "容易替代掉真正去看的那一步。")
         return "".join(parts) if parts else "记录不足，暂时无法给出可靠画像。"
