@@ -62,11 +62,12 @@ class MakeReport(Tool):
     def _build_html(self, m, psych, resources, plan, identity):
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
-        score = round(avg * 100)
 
         # 判定用「短板优先」：任一维度崩掉就不能叫均衡（否则完播 2% 也会被判健康）
         worst_i = min(range(len(vals)), key=lambda i: vals[i]) if vals else 0
         worst = vals[worst_i] if vals else 0
+        # 得分 = 均值×0.7 + 最短板×0.3，避免单项崩掉时「74分却判失衡」的自相矛盾
+        score = round((avg * 0.7 + worst * 0.3) * 100)
         if worst < 0.15:
             grade = "信息失衡"
         elif worst < 0.35 or avg < 0.6:
