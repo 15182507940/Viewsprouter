@@ -111,11 +111,40 @@
   let chatHistory = [];
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
-  biliBtn.addEventListener("click", () => {
+  biliBtn.addEventListener("click", async () => {
     currentSample = "bilibili";
     biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
-    window.open("https://www.bilibili.com?minibuddy=1", "_blank");
-    pushMsg("agent", "已为你打开 B 站！请确保已安装 MiniWorkBuddy 浏览器插件，登录 B 站后插件会自动采集数据，完成后自动跳回来 🎉\n如果还没装插件，点「🔧 安装插件」按钮一键安装！");
+    const sessdata = prompt(
+      "获取 B站数据（无需安装插件！）\n\n" +
+      "步骤：\n" +
+      "1. 打开 bilibili.com 并登录\n" +
+      "2. 按 F12 → Application → Cookies → bilibili.com\n" +
+      "3. 找到 SESSDATA，复制它的值\n" +
+      "4. 粘贴到下面：\n\n" +
+      "（只读浏览记录和收藏夹，不会存储密码）",
+      ""
+    );
+    if (!sessdata) return;
+    pushMsg("user", "获取B站数据（Cookie方式）");
+    const p = pushMsg("agent", "正在用 Cookie 获取你的 B站数据...", true);
+    try {
+      const r = await fetch(API + "/api/bilibili-cookie", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessdata }),
+      });
+      const d = await r.json();
+      p.classList.remove("typing");
+      if (d.ok) {
+        p.textContent = `获取成功！${d.username} 的 B站数据：${d.history_count} 条浏览记录 + ${d.fav_count} 条收藏（共 ${d.count} 条）。现在可以点「开始检测」了 🎉`;
+        dataReady = true; el.startBtn.disabled = false;
+      } else {
+        p.textContent = `获取失败：${d.error}`;
+      }
+    } catch (e) {
+      p.classList.remove("typing");
+      p.textContent = `请求失败：${e}`;
+    }
+    el.chatLog.scrollTop = el.chatLog.scrollHeight;
   });
   douyinBtn.addEventListener("click", () => {
     currentSample = "balanced";

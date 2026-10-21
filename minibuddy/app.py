@@ -423,6 +423,85 @@ def bilibili_data():
     return jsonify({"ok": True, "count": len(rows), "path": csv_path})
 
 
+@app.route("/api/bilibili-cookie", methods=["POST"])
+def bilibili_cookie():
+    """用户粘贴 SESSDATA Cookie，后端直接调 B站 API 获取数据。"""
+    import requests, csv, datetime
+    data = request.get_json(force=True)
+    sessdata = data.get("sessdata", "").strip()
+    if not sessdata:
+        return jsonify({"ok": False, "error": "请输入 SESSDATA Cookie 值"})
+
+    cookies = {"SESSDATA": sessdata}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    try:
+        nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
+        if nav.get("code") != 0 or not nav.get("data", {}).get("isLogin"):
+            return jsonify({"ok": False, "error": "Cookie 无效或未登录，请检查 SESSDATA 值"})
+        username = nav["data"].get("uname", "")
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"验证失败：{e}"})
+
+    history = []
+    for pn in range(1, 6):
+        try:
+            r = requests.get(f"https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn={pn}", cookies=cookies, headers=headers, timeout=10).json()
+            if r.get("code") != 0 or not r.get("data", {}).get("archives"):
+                break
+            for a in r["data"]["archives"]:
+                history.append(a)
+            if not r["data"].get("cursor", {}).get("is_end"):
+                break
+        except:
+            break
+
+    favorites = []
+    try:
+        r3 = requests.get("https://api.bilibili.com/x/v3/fav/folder/created/list-all", cookies=cookies, headers=headers, timeout=10).json()
+        if r3.get("code") == 0 and r3.get("data", {}).get("list"):
+            for folder in r3["data"]["list"][:3]:
+                try:
+                    r4 = requests.get(f"https://api.bilibili.com/x/v3/fav/resource/list?media_id={folder['id']}&ps=50&pn=1", cookies=cookies, headers=headers, timeout=10).json()
+                    if r4.get("code") == 0 and r4.get("data", {}).get("medias"):
+                        favorites.extend(r4["data"]["medias"])
+                except:
+                    pass
+    except:
+        pass
+
+    rows = []
+    fav_titles = {f.get("title", "") for f in favorites}
+    for h in history:
+        dur = int(h.get("duration", 0))
+        prog = int(h.get("progress", 0))
+        rows.append({
+            "title": h.get("title", ""), "platform": "bilibili", "category": h.get("tname", "未知"),
+            "duration_sec": dur, "watched_sec": min(prog, dur) if dur else prog,
+            "watched_at": datetime.datetime.fromtimestamp(h.get("pubdate", 0)).strftime("%Y-%m-%d %H:%M") if h.get("pubdate") else "",
+            "liked": 0, "saved": 1 if h.get("title", "") in fav_titles else 0,
+            "finished": 1 if dur > 0 and prog >= dur - 5 else 0,
+        })
+    for f in favorites:
+        rows.append({
+            "title": f.get("title", ""), "platform": "bilibili", "category": f.get("tname", "未知"),
+            "duration_sec": int(f.get("duration", 0)), "watched_sec": 0,
+            "watched_at": datetime.datetime.fromtimestamp(f.get("fav_time", 0)).strftime("%Y-%m-%d %H:%M") if f.get("fav_time") else "",
+            "liked": 0, "saved": 1, "finished": 0,
+        })
+
+    csv_path = os.path.join(WORKSPACE, "bilibili_records.csv")
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as fh:
+        if rows:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+    SAMPLES["bilibili"] = csv_path
+    print(f"B站Cookie方式获取成功：{len(rows)} 条记录（用户：{username}）")
+    return jsonify({"ok": True, "count": len(rows), "username": username,
+                     "history_count": len(history), "fav_count": len(favorites)})
+
+
 @app.route("/")
 def index():
     return send_from_directory("frontend", "index.html")
