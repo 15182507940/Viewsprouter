@@ -21,10 +21,10 @@ class ComputeMetrics(Tool):
 
     def run(self, path="", **_):
         if not os.path.exists(self.engine_path):
-            return {"ok": False, "summary": "引擎未编译，请先运行 cpp-engine/build.bat",
+            return {"ok": False, "fatal": True, "summary": "引擎未编译，请先运行 cpp-engine/build.bat",
                     "data": {}, "artifacts": []}
         if not path or not os.path.exists(path):
-            return {"ok": False, "summary": f"CSV 不存在：{path}", "data": {}, "artifacts": []}
+            return {"ok": False, "fatal": True, "summary": f"CSV 不存在：{path}", "data": {}, "artifacts": []}
         try:
             with open(path, encoding="utf-8-sig") as f:
                 r = subprocess.run(
@@ -40,7 +40,7 @@ class ComputeMetrics(Tool):
         except json.JSONDecodeError as e:
             return {"ok": False, "summary": f"引擎输出非 JSON：{e}", "data": {}, "artifacts": []}
         if "error" in metrics:
-            return {"ok": False, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
+            return {"ok": False, "fatal": True, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
 
         # 数据完整性：完播率只按「有时长且进度有效」的记录计算，缺失时明确告警
         known = metrics.get("finish_known", metrics.get("total", 0))

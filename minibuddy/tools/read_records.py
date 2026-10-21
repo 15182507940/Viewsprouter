@@ -15,17 +15,24 @@ class ReadRecords(Tool):
 
     def run(self, path="", **_):
         if not path:
-            return {"ok": False, "summary": "未提供文件路径", "data": {}, "artifacts": []}
+            return {"ok": False, "fatal": True, "summary": "未提供文件路径", "data": {}, "artifacts": []}
         if not os.path.exists(path):
-            return {"ok": False, "summary": f"文件不存在：{path}", "data": {}, "artifacts": []}
+            return {"ok": False, "fatal": True, "summary": f"文件不存在：{path}", "data": {}, "artifacts": []}
         import csv
-        with open(path, encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+        except Exception as e:
+            return {"ok": False, "fatal": True, "summary": f"CSV 读取失败：{e}", "data": {}, "artifacts": []}
         if not rows:
-            return {"ok": False, "summary": "CSV 为空，未读到记录", "data": {}, "artifacts": []}
+            return {"ok": False, "fatal": True,
+                    "summary": "CSV 里没有任何记录（只有表头或空文件）。请换一份有数据的观看记录再试。",
+                    "data": {}, "artifacts": []}
         missing = [fld for fld in REQUIRED_FIELDS if fld not in rows[0]]
         if missing:
-            return {"ok": False, "summary": f"缺少字段：{missing}", "data": {"missing": missing}, "artifacts": []}
+            return {"ok": False, "fatal": True,
+                    "summary": f"CSV 缺少必需字段 {missing}，需要 9 列：{', '.join(REQUIRED_FIELDS)}",
+                    "data": {"missing": missing}, "artifacts": []}
         cats = {}
         for r in rows:
             cats[r["category"]] = cats.get(r["category"], 0) + 1

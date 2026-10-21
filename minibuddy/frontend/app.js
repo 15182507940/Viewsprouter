@@ -111,6 +111,35 @@
   let chatHistory = [];
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
+  const sampleBtn = $("sampleBtn");
+
+  const SAMPLE_INFO = {
+    cocoon: "茧房型 · 180 条 · 娱乐游戏占 83% · 深夜 59%",
+    balanced: "均衡型 · 180 条 · 6 分区均衡 · 完播 73%",
+  };
+
+  /* 离线演示入口：不联网、不登录，直接用仓库里的样例 CSV 跑完整链路 */
+  if (sampleBtn) {
+    sampleBtn.addEventListener("click", () => {
+      if (!checkPrivacy()) return;
+      const cocoon = window.confirm(
+        "用内置样例数据演示（不联网、不需要登录B站）：\n\n" +
+        "「确定」= 茧房型（娱乐集中 + 深夜刷 + 收藏多看完少）\n" +
+        "「取消」= 均衡型（多分区 + 时段分散 + 完播高）"
+      );
+      currentSample = cocoon ? "cocoon" : "balanced";
+      dataReady = true;
+      analyzed = false;
+      el.startBtn.disabled = false;
+      el.statusText.textContent = "样例数据已载入";
+      sampleBtn.classList.add("active");
+      biliBtn.classList.remove("active");
+      douyinBtn.classList.remove("active");
+      pushMsg("agent",
+        `已载入内置样例：${SAMPLE_INFO[currentSample]}。\n` +
+        `这份数据来自仓库 samples/ 目录，用于离线演示和现场兜底。直接点「开始检测」即可。`);
+    });
+  }
 
   const PRIVACY_NOTICE =
     "📋 隐私声明与免责条款\n\n" +
@@ -296,14 +325,15 @@
   /* ================= LIVE 模式（SSE 接后端） ================= */
   async function runLive() {
     if (running) return;
-    if (!dataReady) { pushMsg("agent", "先点「📺 哔哩哔哩」或「🎵 抖音」获取数据，然后才能开始检测哦！"); return; }
+    if (!dataReady) { pushMsg("agent", "先选一个数据来源：📺 哔哩哔哩（联网采集）、🧪 样例数据（离线演示），然后点「开始检测」。"); return; }
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
     chatHistory = [];
     const identity = el.identityInput.value.trim() || "匿名用户";
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
-    pushMsg("user", `${identity}\n数据源：${currentSample === "balanced" ? "抖音" : "哔哩哔哩"}`);
+    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
+    pushMsg("user", `${identity}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}`);
     pushMsg("agent", "收到，正在自主拆解步骤并调用工具，执行过程实时显示在中间栏。");
 
     let resp;
@@ -343,10 +373,16 @@
       pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
       analyzed = true; el.sendBtn.disabled = false;
       if (ONLINE) fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
-      // 数据已按隐私声明删除，标记为不可用，避免下次点检测时静默回落到样例数据
-      dataReady = false;
-      el.startBtn.disabled = true;
-      pushMsg("agent", "按隐私声明，本次采集的原始数据已删除。想再检测一次，请重新点「📺 哔哩哔哩」采集。");
+      if (currentSample === "bilibili") {
+        // 真实采集的数据已按隐私声明删除，标记不可用，避免下次静默回落到样例
+        dataReady = false;
+        el.startBtn.disabled = true;
+        pushMsg("agent", "按隐私声明，本次采集的原始数据已删除。想再检测一次，请重新点「📺 哔哩哔哩」采集。");
+      } else {
+        // 内置样例没有被删除，可以直接再跑一次做对比演示
+        el.statusText.textContent = "样例数据就绪";
+        pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
+      }
       el.identityInput.placeholder = "就报告结果自由提问…";
       if (d.report_id) {
         lastReportId = d.report_id;
@@ -355,6 +391,16 @@
       } else {
         el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
       }
+      setRunning(false);
+    });
+
+    es.addEventListener("failed", (ev) => {
+      es.close();
+      let msg = "检测未完成";
+      try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
+      pushMsg("agent", "检测终止：" + msg);
+      el.reportArea.innerHTML = `<div class="report-empty"><p style="color:#b45309">未生成报告：${msg}</p></div>`;
+      el.statusText.textContent = "已终止";
       setRunning(false);
     });
 

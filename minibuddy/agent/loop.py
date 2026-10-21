@@ -85,7 +85,7 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
             except Exception as e:
                 result = {"ok": False, "summary": str(e), "data": {}, "artifacts": []}
 
-            if not result.get("ok") and retry < MAX_RETRY:
+            if not result.get("ok") and not result.get("fatal") and retry < MAX_RETRY:
                 # 【回灌错误】让模型修参数再试
                 mem.add_error(tc["name"], result.get("summary", "未知错误"))
                 red = llm.chat(mem.get(), tools=executor.schema())
@@ -104,6 +104,13 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
         if on_step:
             on_step(step, tc["name"], tc["args"], result, duration_ms)
+
+        # 【终止】数据本身不可用（空CSV/缺字段/引擎缺失）：重试没意义，直接停，
+        # 不调用 on_done，避免前端把「没出报告」当成「已完成」
+        if result and result.get("fatal"):
+            summary = result.get("summary") or "数据不可用，任务终止"
+            return {"ok": False, "fatal": True, "summary": summary,
+                    "steps": step + 1, "context": mem.get()}
 
     # 步数上限
     summary = f"达到步数上限 {MAX_STEPS}，返回已有产出"

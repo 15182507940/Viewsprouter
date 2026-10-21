@@ -373,7 +373,7 @@ def run_agent(task_id, identity, sample, q):
         try:
             _run_mock_sequential(path, identity, tools, q, task_id)
         except Exception as e:
-            q.put(("error", {"message": f"MOCK 路径异常: {e}"}))
+            q.put(("failed", {"message": f"MOCK 路径异常: {e}"}))
         return
 
     report_id = None
@@ -403,7 +403,10 @@ def run_agent(task_id, identity, sample, q):
     def on_done(summary, steps):
         if report_id:
             chat_contexts[report_id] = dict(ctx)
-        q.put(("done", {"summary": summary, "steps": steps, "report_id": report_id}))
+            q.put(("done", {"summary": summary, "steps": steps, "report_id": report_id}))
+        else:
+            # 没有报告就不算完成，让前端明确看到失败原因
+            q.put(("failed", {"message": summary or "流程结束但没有生成报告"}))
 
     try:
         result = loop_run(
@@ -411,6 +414,10 @@ def run_agent(task_id, identity, sample, q):
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
             on_confirm=lambda msg: True,
         )
+        # 致命错误（数据不可用/步数用尽）或压根没产出报告 → 当作失败，不要发 done
+        if result.get("fatal") or not report_id:
+            q.put(("failed", {"message": result.get("summary") or "任务未完成，未生成报告"}))
+            return
         for m in reversed(result.get("context", [])):
             d = m.get("content", "")
             if "report_path" in d:
@@ -420,7 +427,17 @@ def run_agent(task_id, identity, sample, q):
                     pass
                 break
     except Exception as e:
-        q.put(("error", {"message": str(e)}))
+        msg = str(e)
+        low = msg.lower()
+        # 把常见的配置类错误翻译成人能看懂的话
+        if "401" in msg or "authentication" in low or "invalid" in low and "key" in low:
+            msg = "DeepSeek API key 无效或已过期，请检查 minibuddy/.env 里的 DEEPSEEK_API_KEY 后重启 run.bat"
+        elif "insufficient" in low or "quota" in low or "balance" in low:
+            msg = "DeepSeek 账户余额不足，请充值后重试"
+        elif "timeout" in low or "timed out" in low or "connection" in low:
+            msg = "连接大模型失败（网络超时），请检查网络或代理后重试"
+        print(f"[Agent] 任务失败: {msg}")
+        q.put(("failed", {"message": msg}))
 
 
 def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
@@ -461,6 +478,10 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
             "index": i, "tool": name, "summary": result.get("summary", ""),
             "ok": result.get("ok", True), "duration_ms": duration_ms, "data": result.get("data", {}),
         }))
+        # 数据不可用就停：不要拿空指标硬凑一份全 0 的报告
+        if result.get("fatal"):
+            q.put(("failed", {"message": result.get("summary") or "数据不可用，任务终止"}))
+            return
 
     chat_contexts[report_id] = {
         "metrics": metrics, "psych": psych_text,
@@ -488,13 +509,13 @@ def stream(task_id):
     def gen():
         q = tasks.get(task_id)
         if not q:
-            yield "event: error\ndata: {\"message\":\"task not found\"}\n\n"
+            yield "event: failed\ndata: {\"message\":\"任务不存在或已结束，请重新提交\"}\n\n"
             return
         while True:
             try:
                 event, payload = q.get(timeout=30)
                 yield f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                if event in ("done", "error"):
+                if event in ("done", "failed"):
                     break
             except queue.Empty:
                 yield ": keepalive\n\n"
