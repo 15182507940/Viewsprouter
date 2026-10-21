@@ -176,7 +176,9 @@
       const d = await r.json();
       p.classList.remove("typing");
       if (d.ok) {
-        p.textContent = `获取成功！${d.username}：${d.history_count} 条浏览 + ${d.fav_count} 条收藏。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
+        p.textContent = `获取成功！${d.username || ""}${d.history_count} 条浏览 + ${d.fav_count} 条收藏` +
+          (d.span ? `，时间跨度 ${d.span}` : "") +
+          `。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
         dataReady = true; el.startBtn.disabled = false;
       } else {
         p.textContent = `获取失败：${d.error}`;
@@ -223,7 +225,8 @@
     dataReady = true;
     el.startBtn.disabled = false;
     biliBtn.classList.add("active");
-    pushMsg("agent", "B 站数据采集完成！现在可以点「开始检测」了 🎉");
+    const n = params.get("n"), span = params.get("span");
+    pushMsg("agent", `B 站数据采集完成！${n ? n + " 条记录" : ""}${span ? "，时间跨度 " + span : ""}。现在可以点「开始检测」了 🎉`);
     history.replaceState(null, "", location.pathname);
   }
 

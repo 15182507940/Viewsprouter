@@ -55,10 +55,11 @@ MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
 #             history.{bvid,business,oid}
 #   注意：is_finish 表示「剧集是否已完结」，不是「用户是否看完」，不能用于完播率。
 BILI_PS = 30
-BILI_MAX_PAGES = 6
+BILI_MAX_PAGES = 30          # 最多 900 条：原先 6 页只够一天，历史记录被截断
 BILI_KEEP_BIZ = ("archive", "pgc")  # 只保留稿件视频与剧集；直播/专栏没有 duration
 BILI_CSV_COLS = ["title", "platform", "category", "duration_sec", "watched_sec",
-                 "watched_at", "liked", "saved", "finished", "author"]
+                 "watched_at", "liked", "saved", "finished", "author",
+                 "author_mid", "device", "videos"]
 
 
 def _clean_text(s, limit=120):
@@ -77,6 +78,17 @@ def _fmt_ts(ts):
     if ts <= 0:
         return ""
     return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _span_text(records):
+    """按 view_at 算采集时间跨度文本。"""
+    ts = [int(r.get("view_at") or 0) for r in (records or []) if int(r.get("view_at") or 0) > 0]
+    if not ts:
+        return ""
+    first, last = _fmt_ts(min(ts))[:10], _fmt_ts(max(ts))[:10]
+    days = (datetime.datetime.strptime(last, "%Y-%m-%d").date()
+            - datetime.datetime.strptime(first, "%Y-%m-%d").date()).days + 1
+    return f"{days} 天（{first} ~ {last}）"
 
 
 def _bili_rows(history, favorites):
@@ -113,6 +125,9 @@ def _bili_rows(history, favorites):
             # 看完的判定用比例（≥95%），不用「差 5 秒」：后者会把长视频误判成没看完
             "finished": 1 if dur > 0 and prog >= dur * 0.95 else 0,
             "author": _clean_text(h.get("author") or h.get("author_name")) or "未知",
+            "author_mid": int(h.get("author_mid") or 0),
+            "device": int(h.get("device") or 0),
+            "videos": int(h.get("videos") or 0),
         })
 
     for f in favorites or []:
@@ -125,6 +140,9 @@ def _bili_rows(history, favorites):
             "watched_at": _fmt_ts(f.get("fav_time")),
             "liked": 0, "saved": 1, "finished": 0,
             "author": _clean_text(f.get("author") or (f.get("upper") or {}).get("name")) or "未知",
+            "author_mid": int(f.get("author_mid") or (f.get("upper") or {}).get("mid") or 0),
+            "device": 0,
+            "videos": 0,
         })
     return rows
 
@@ -162,8 +180,9 @@ def _bili_headers():
 
 
 def _fetch_bili_history(cookies, headers):
-    """游标翻页拉历史记录。返回 (records, last_resp)。"""
+    """游标翻页拉历史记录（深翻到 900 条）。返回 (records, last_resp)。"""
     import requests
+    import time
     out, seen = [], set()
     max_cursor, view_at, business = 0, 0, ""
     last = None
@@ -182,7 +201,7 @@ def _fetch_bili_history(cookies, headers):
         data = last.get("data") or {}
         lst = data.get("list") or data.get("archives") or []
         print(f"[B站] history 第{page+1}页 max={max_cursor} view_at={view_at} "
-              f"code={last.get('code')} 条数={len(lst)}")
+              f"code={last.get('code')} 条数={len(lst)} 累计={len(out)}")
         if last.get("code") != 0 or not lst:
             break
 
@@ -195,14 +214,18 @@ def _fetch_bili_history(cookies, headers):
             seen.add(key)
             out.append({
                 "title": it.get("title", ""),
+                "long_title": it.get("long_title", ""),
                 "bvid": h.get("bvid", ""),
                 "business": h.get("business", "archive"),
                 "tag_name": it.get("tag_name", ""),
                 "author": it.get("author_name", ""),
+                "author_mid": it.get("author_mid", 0),
                 "duration": it.get("duration", 0),
                 "progress": it.get("progress", 0),
                 "view_at": it.get("view_at", 0),
                 "is_fav": it.get("is_fav", 0),
+                "device": h.get("dt", 0),
+                "videos": it.get("videos", 0),
             })
             added += 1
         if not added:
@@ -214,7 +237,13 @@ def _fetch_bili_history(cookies, headers):
         max_cursor = c.get("max") or 0
         view_at = c.get("view_at") or 0
         business = c.get("business") or ""
+        time.sleep(0.18)   # 页间节流，避免 -352 风控
 
+    if out:
+        ts = [r["view_at"] for r in out if r.get("view_at")]
+        if ts:
+            print(f"[B站] 共 {len(out)} 条，时间跨度 "
+                  f"{_fmt_ts(min(ts))[:10]} ~ {_fmt_ts(max(ts))[:10]}")
     if not out and last is not None:
         print(f"[B站] 0 条诊断：code={last.get('code')} message={last.get('message')} "
               f"data_keys={list((last.get('data') or {}).keys())}")
@@ -618,7 +647,9 @@ def bilibili_data():
             "count": 0,
         })
     path = _write_bili_csv(rows)
-    return jsonify({"ok": True, "count": len(rows), "path": path})
+    span = _span_text(history)
+    return jsonify({"ok": True, "count": len(rows), "path": path, "span": span,
+                    "history_count": len(history), "fav_count": len(favorites)})
 
 
 @app.route("/api/bilibili-cookie", methods=["POST"])
@@ -671,9 +702,12 @@ def bilibili_cookie():
 
     rows = _bili_rows(history, favorites)
     path = _write_bili_csv(rows)
-    print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行（用户：{username}）")
+    span = _span_text(history)
+    print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行"
+          f"（用户：{username}，跨度 {span or '未知'}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
-                    "history_count": len(history), "fav_count": len(favorites), "path": path})
+                    "history_count": len(history), "fav_count": len(favorites),
+                    "span": span, "path": path})
 
 
 @app.route("/api/privacy")

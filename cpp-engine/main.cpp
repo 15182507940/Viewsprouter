@@ -14,6 +14,27 @@
 
 using namespace std;
 
+// 日期 → 连续天数（用于算采集时间跨度），采用 civil-from-days 反算
+int daysFromCivil(int y, int m, int d) {
+    y -= (m <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int)doe - 719468;
+}
+
+// 设备码 → 名称（B站 history.dt）
+const char* deviceName(int dt) {
+    switch (dt) {
+        case 1: case 3: case 5: case 7: return "手机";
+        case 2: return "网页";
+        case 4: case 6: return "平板";
+        case 33: return "TV";
+        default: return "";
+    }
+}
+
 // 按逗号分割一行（本样例字段不含逗号与引号，简单分割即可）
 vector<string> split(const string& line, char sep) {
     vector<string> out;
@@ -75,14 +96,18 @@ int main() {
     // 统计
     map<string, int> catCount;      // 品类 → 记录数
     map<string, int> authorCount;   // 作者 → 记录数
-    int idx_title = -1, idx_author = -1, idx_duration = -1;
+    int idx_title = -1, idx_author = -1, idx_duration = -1, idx_device = -1;
     for (int i = 0; i < (int)header.size(); i++) {
         if (header[i] == "title") idx_title = i;
         else if (header[i] == "author") idx_author = i;
         else if (header[i] == "duration_sec") idx_duration = i;
+        else if (header[i] == "device") idx_device = i;
     }
     // 有 author 列（B站真实数据）就用它；没有则退回 title 的 '#' 前缀（样例数据）
     bool useAuthorCol = (idx_author >= 0);
+
+    map<string, int> deviceCount;
+    string firstDate, lastDate;
 
     // durationKnown：时长>0 的记录数；finishKnown：时长>0 且进度有效(≥0)的记录数。
     // 完播率分母只用 finishKnown —— 拿不到时长的不能算没看完，进度为 -1（B站未给）的也不能算。
@@ -112,6 +137,15 @@ int main() {
         if (wt.size() >= 13) {
             int hour = (wt[11] - '0') * 10 + (wt[12] - '0');
             if (hour >= 22 || hour <= 2) nightCount++;
+        }
+        if (wt.size() >= 10) {
+            string d = wt.substr(0, 10);
+            if (firstDate.empty() || d < firstDate) firstDate = d;
+            if (d > lastDate) lastDate = d;
+        }
+        if (idx_device >= 0 && (int)f.size() > idx_device) {
+            string name = deviceName(atoi(f[idx_device].c_str()));
+            if (!name.empty()) deviceCount[name]++;
         }
         if (f[idx_finished] == "1") finishCount++;
         if (f[idx_saved] == "1") saveCount++;
@@ -180,6 +214,24 @@ int main() {
     printf("\"finish_known\":%d,", finishKnown);
     printf("\"progress_missing\":%d,", progressMissing);
     printf("\"author_count\":%d,", (int)authorCount.size());
+
+    // 采集时间跨度（天）
+    int daysSpan = 0;
+    if (firstDate.size() == 10 && lastDate.size() == 10) {
+        int y1 = atoi(firstDate.substr(0, 4).c_str()), m1 = atoi(firstDate.substr(5, 2).c_str()), d1 = atoi(firstDate.substr(8, 2).c_str());
+        int y2 = atoi(lastDate.substr(0, 4).c_str()), m2 = atoi(lastDate.substr(5, 2).c_str()), d2 = atoi(lastDate.substr(8, 2).c_str());
+        daysSpan = daysFromCivil(y2, m2, d2) - daysFromCivil(y1, m1, d1) + 1;
+    }
+    printf("\"days_span\":%d,", daysSpan);
+    printf("\"date_first\":\"%s\",\"date_last\":\"%s\",", firstDate.c_str(), lastDate.c_str());
+    printf("\"device_dist\":{");
+    bool dfirst = true;
+    for (auto& kv : deviceCount) {
+        if (!dfirst) printf(",");
+        printf("\"%s\":%.4f", kv.first.c_str(), (double)kv.second / total);
+        dfirst = false;
+    }
+    printf("},");
     printf("\"category_dist\":{");
     bool first = true;
     for (auto& kv : catCount) {

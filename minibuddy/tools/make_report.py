@@ -81,9 +81,20 @@ class MakeReport(Tool):
         src_bits = [f"{m.get('total', 0)} 条记录", f"{len(cat_dist)} 个分区"]
         if m.get("author_count"):
             src_bits.append(f"{m['author_count']} 位 UP 主")
+        if m.get("days_span"):
+            span = f"{m['days_span']} 天"
+            if m.get("date_first") and m.get("date_last"):
+                span += f"（{m['date_first']} ~ {m['date_last']}）"
+            src_bits.append(span)
         if m.get("finish_known") and m.get("finish_known") != m.get("total"):
             src_bits.append(f"完播率基于 {m['finish_known']} 条有效记录")
         src_line = "数据来源：" + " · ".join(src_bits)
+
+        device_dist = m.get("device_dist") or {}
+        device_line = ""
+        if device_dist:
+            device_line = ("<p style=\"font-size:12.5px;color:#6b7280;margin-top:4px\">观看设备："
+                           + " · ".join(f"{k} {v*100:.0f}%" for k, v in device_dist.items()) + "</p>")
 
         rows = ""
         for i, label in enumerate(DIMS):
@@ -137,6 +148,7 @@ class MakeReport(Tool):
 <h4>二、数据画像（客观事实）</h4>
 <table>{rows}</table>
 <p style="font-size:12.5px;color:#6b7280;margin-top:8px">品类分布：{dist_str}</p>
+{device_line}
 <p style="font-size:12.5px;color:#6b7280;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
 <p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#6b7280"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
 <p class="src">{src_line}</p>

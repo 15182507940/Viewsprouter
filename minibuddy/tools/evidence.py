@@ -68,6 +68,14 @@ def build(path, metrics=None, limit=5):
 
     night = sorted(((c, h) for h, c in hours.items() if h in (22, 23, 0, 1, 2)), reverse=True)
 
+    devices = collections.Counter()
+    for r in rows:
+        dv = _int(r.get("device"))
+        name = {1: "手机", 3: "手机", 5: "手机", 7: "手机",
+                2: "网页", 4: "平板", 6: "平板", 33: "TV"}.get(dv)
+        if name:
+            devices[name] += 1
+
     return {
         "total": n,
         "category_count": len(cats),
@@ -85,6 +93,8 @@ def build(path, metrics=None, limit=5):
         "saved_titles": saved_titles[:3],
         "short_video_ratio": round(short_cnt / n, 3),
         "avg_watched_sec": round(watched_sum / watched_cnt, 1) if watched_cnt else 0,
+        "days_span": m.get("days_span", 0),
+        "device_dist": {k: round(v / n, 3) for k, v in devices.most_common()},
     }
 
 
@@ -93,10 +103,13 @@ def to_prompt(ev):
     if not ev:
         return "（没有可用的原始记录，只能基于六维指标作答）"
     lines = [
-        f"- 记录总数：{ev['total']} 条；覆盖 {ev['category_count']} 个分区、{ev['author_count']} 位 UP 主",
+        f"- 记录总数：{ev['total']} 条；覆盖 {ev['category_count']} 个分区、{ev['author_count']} 位 UP 主"
+        + (f"；时间跨度 {ev['days_span']} 天" if ev.get("days_span") else ""),
         "- 观看最多的分区：" + "、".join(f"{k} {v*100:.0f}%" for k, v in ev["top_categories"]),
         "- 观看最多的 UP 主：" + "、".join(f"{k}（{c} 条）" for k, c, _ in ev["top_authors"]),
     ]
+    if ev.get("device_dist"):
+        lines.append("- 观看设备：" + "、".join(f"{k} {v*100:.0f}%" for k, v in ev["device_dist"].items()))
     if ev["night_count"]:
         lines.append(f"- 深夜（22:00–02:00）共 {ev['night_count']} 条，最集中在 {ev['night_peak_hour']}"
                      f"（{ev['night_peak_count']} 条）")

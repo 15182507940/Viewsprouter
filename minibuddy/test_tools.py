@@ -23,7 +23,8 @@ r2 = ComputeMetrics().run(path=COCOON)
 print("2. compute_metrics:", r2["ok"], r2["summary"])
 assert r2["ok"]
 metrics = r2["data"]
-print("   指标:", {k: round(v, 3) for k, v in metrics.items() if k != "category_dist"})
+print("   指标:", {k: round(v, 3) for k, v in metrics.items()
+                  if isinstance(v, (int, float)) and k != "category_dist"})
 
 r3 = ProfilePsych().run(metrics=metrics, identity="大三计算机学生")
 print("3. profile_psych:", r3["ok"], r3["data"]["psych"][:40] + "...")

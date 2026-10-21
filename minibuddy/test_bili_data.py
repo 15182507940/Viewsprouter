@@ -37,14 +37,18 @@ def make_history(n=90, cocoon=True):
                                    random.randint(0, 59)).timestamp())
         out.append({
             "title": f"某个视频标题, 含逗号 #{i}",       # 故意带逗号，测 CSV 清洗
+            "long_title": "",
             "bvid": f"BV{i:08d}",
             "business": "archive",
             "category": cat,
             "author": author,
+            "author_mid": 1000 + len(author),
             "duration": dur,
             "progress": prog,
             "view_at": ts,
             "is_fav": 1 if random.random() < (0.35 if cocoon else 0.1) else 0,
+            "device": random.choice([1, 2]),           # 1/3/5/7 手机, 2 网页
+            "videos": 1,
         })
     return out
 
@@ -87,6 +91,9 @@ m1 = engine(p1); show("茧房型指标", m1)
 assert m1["entropy"] > 0, "信息熵不能是 0（说明品类没取到）"
 assert m1["night_ratio"] > 0, "深夜占比不能是 0（说明 watched_at 没取到）"
 assert m1["repeat_rate"] > 0.3, "重复率应偏高（说明 author 映射成功）"
+print(f"   时间跨度={m1['days_span']} 天 ({m1['date_first']}~{m1['date_last']}) 设备={m1['device_dist']}")
+assert m1["days_span"] > 1, "应识别出跨多天的记录，而不是只有一天"
+assert m1["device_dist"], "应统计出设备分布"
 
 print("\n[3] 均衡型 payload")
 r = c.post("/api/bilibili-data", json={"history": make_history(90, False), "favorites": []})

@@ -46,7 +46,10 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         return;
       }
       log("跳回 MiniWorkBuddy...");
-      chrome.tabs.create({ url: BACKEND + "/?bili_ready=1" });
+      var url = BACKEND + "/?bili_ready=1";
+      if (j.count) url += "&n=" + j.count;
+      if (j.span) url += "&span=" + encodeURIComponent(j.span);
+      chrome.tabs.create({ url: url });
       if (sender.tab) chrome.tabs.remove(sender.tab.id).catch(function () {});
     }).catch(function (e) {
       log("后端连接失败: " + e);

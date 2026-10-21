@@ -13,9 +13,12 @@
     favList: "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
     favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
   };
-  const PS = 30;        // B站上限 30，传 50 会 -400
-  const MAX_PAGES = 6;  // 最多 180 条
+  const PS = 30;         // B站上限 30，传 50 会 -400
+  const MAX_PAGES = 30;  // 最多 900 条（原 6 页=180 条，只够一天，已改为深翻）
+  const PAGE_DELAY = 180; // 每页之间稍等，避免触发风控
   const KEEP_BIZ = ["archive", "pgc"];  // 只留稿件视频与剧集，直播/专栏没有时长
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function log(t) {
     try { chrome.runtime.sendMessage({ type: "LOG", text: t }); } catch (e) {}
@@ -44,6 +47,7 @@
     const h = it.history || {};
     return {
       title: it.title || "",
+      long_title: it.long_title || "",
       bvid: h.bvid || "",
       business: h.business || "archive",
       category: it.tag_name || "",
@@ -53,6 +57,8 @@
       progress: Number(it.progress) || 0,
       view_at: Number(it.view_at) || 0,
       is_fav: Number(it.is_fav) || 0,
+      device: Number(h.dt) || 0,     // 1/3/5/7 手机端, 2 web, 4/6 pad, 33 TV
+      videos: Number(it.videos) || 0, // 分P数
     };
   }
 
@@ -100,6 +106,8 @@
       max = Number(c.max) || 0;
       viewAt = Number(c.view_at) || 0;
       business = c.business || "";
+      if (page % 5 === 4) log("已翻 " + (page + 1) + " 页，累计 " + records.length + " 条，继续…");
+      await sleep(PAGE_DELAY);
     }
 
     if (!records.length) {
@@ -150,7 +158,13 @@
     log("已登录: " + username);
 
     const history = await fetchHistory();
-    log("浏览记录: " + history.length + " 条");
+    const times = history.map((r) => r.view_at).filter((t) => t > 0);
+    let spanTxt = "";
+    if (times.length) {
+      const fmt = (t) => new Date(t * 1000).toLocaleDateString("zh-CN");
+      spanTxt = fmt(Math.min(...times)) + " ~ " + fmt(Math.max(...times));
+    }
+    log("浏览记录: " + history.length + " 条" + (spanTxt ? "（" + spanTxt + "）" : ""));
 
     if (!history.length) {
       tip.textContent = "未采集到浏览记录（0 条）。可能原因：B站未登录 / 历史记录为空 / 接口风控，详情看插件弹窗日志。";
@@ -163,12 +177,13 @@
     tip.textContent = "浏览记录 " + history.length + " 条，正在获取收藏夹...";
     const favorites = await fetchFavorites();
     log("收藏夹: " + favorites.length + " 条");
-    tip.textContent = "采集完成！" + history.length + " 条浏览 + " + favorites.length + " 条收藏，正在发送...";
+    tip.textContent = "采集完成！" + history.length + " 条浏览 + " + favorites.length + " 条收藏" +
+      (spanTxt ? "（" + spanTxt + "）" : "") + "，正在发送...";
 
     const data = {
       source: "bilibili", collected_at: new Date().toISOString(),
       history: history, favorites: favorites,
-      stats: { history_count: history.length, fav_count: favorites.length },
+      stats: { history_count: history.length, fav_count: favorites.length, span: spanTxt },
     };
     chrome.runtime.sendMessage({ type: "DATA_COLLECTED", data: data });
     setTimeout(function () { tip.remove(); }, 3000);
