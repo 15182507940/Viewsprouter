@@ -357,8 +357,8 @@
               const a = document.createElement("a");
               a.href = (ONLINE ? API : "") + f.url;
               a.textContent = "📄 " + f.filename;
-              a.target = "_blank";
-              a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px";
+              a.setAttribute("download", f.filename);
+              a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px;cursor:pointer";
               fd.appendChild(a);
             }
             p.appendChild(fd);
