@@ -31,6 +31,7 @@
       try {
         const r = await fetch(API.history + pn, { credentials: "include" });
         const j = await r.json();
+        chrome.runtime.sendMessage({ type: "LOG", text: "history pn=" + pn + " code=" + j.code + " archives=" + (j.data && j.data.archives ? j.data.archives.length : 0) });
         if (j.code !== 0 || !j.data) break;
         const archives = j.data.archives || j.data.list || [];
         if (!archives.length) break;

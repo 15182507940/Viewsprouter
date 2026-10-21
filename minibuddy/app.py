@@ -452,12 +452,17 @@ def bilibili_cookie():
     else:
         cookies = {"SESSDATA": sessdata}
 
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+    }
 
     try:
         nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
+        print(f"[B站] nav 返回: code={nav.get('code')}, isLogin={nav.get('data', {}).get('isLogin')}")
         if nav.get("code") != 0 or not nav.get("data", {}).get("isLogin"):
-            return jsonify({"ok": False, "error": "Cookie 无效或未登录，请检查值是否正确复制"})
+            return jsonify({"ok": False, "error": f"Cookie 无效或未登录(code={nav.get('code')})，请检查值是否正确复制"})
         username = nav["data"].get("uname", "")
     except Exception as e:
         return jsonify({"ok": False, "error": f"验证失败：{e}"})
@@ -466,6 +471,7 @@ def bilibili_cookie():
     for pn in range(1, 6):
         try:
             r = requests.get(f"https://api.bilibili.com/x/web-interface/history/cursor?ps=50&pn={pn}", cookies=cookies, headers=headers, timeout=10).json()
+            print(f"[B站] history pn={pn} 返回: code={r.get('code')}, archives={len(r.get('data', {}).get('archives', [])) if r.get('data') else 'no data'}")
             if r.get("code") != 0 or not r.get("data", {}).get("archives"):
                 break
             for a in r["data"]["archives"]:
