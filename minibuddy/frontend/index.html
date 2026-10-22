@@ -144,6 +144,22 @@
       </div>
       <div class="dy-steps" id="dySteps"></div>
       <div class="dy-tip">扫码后会自动读取你自己的观看记录，数据只在本机处理。</div>
+
+      <div class="dy-alt" id="dyAlt">
+        <button type="button" class="dy-alt-toggle" id="dyAltToggle">
+          没装插件？点这里用另一条路
+        </button>
+        <div class="dy-alt-body" id="dyAltBody" hidden>
+          <p class="dy-alt-p">不用装任何东西，两步：</p>
+          <ol class="dy-alt-list">
+            <li>在刚打开的抖音页面按 <b>F12</b>，切到 <b>Console</b> 标签</li>
+            <li>点下面的按钮拿到脚本，粘贴进去回车</li>
+          </ol>
+          <button type="button" class="modal-btn primary dy-copy" id="dyCopy">复制采集脚本</button>
+          <p class="dy-alt-note" id="dyCopyNote">复制后到抖音页面粘贴，二维码会回到这个弹窗。</p>
+        </div>
+      </div>
+
       <div class="modal-actions">
         <button type="button" class="modal-btn ghost" id="dyFallback" hidden>改用手动导入</button>
         <button type="button" class="modal-btn ghost" id="dyCancel">取消</button>

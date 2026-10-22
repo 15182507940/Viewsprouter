@@ -287,7 +287,9 @@
   const dyMask = $("dyMask"), dyQr = $("dyQr"), dyQrPh = $("dyQrPh");
   const dyTitle = $("dyTitle"), dySteps = $("dySteps");
   const dyCancel = $("dyCancel"), dyFallback = $("dyFallback");
-  let dyTimer = null, dyDone = false, dySecs = 0;
+  const dyAltToggle = $("dyAltToggle"), dyAltBody = $("dyAltBody");
+  const dyCopy = $("dyCopy"), dyCopyNote = $("dyCopyNote");
+  let dyTimer = null, dyDone = false, dySecs = 0, dyAltOpened = false;
 
   const DY_TEXT = {
     idle: ["等待开始", ""],
@@ -337,6 +339,20 @@
       const r = await fetch(API + "/api/douyin/login/status");
       const s = await r.json();
       dyRender(s);
+
+      // 10 秒还没二维码 → 插件大概率没装，直接把备用路径摊开
+      if (dySecs >= 10 && !s.qr && !dyAltOpened && s.state !== "ready" && s.state !== "error") {
+        dyAltOpened = true;
+        if (dyAltBody) dyAltBody.hidden = false;
+        if (dyAltToggle) dyAltToggle.textContent = "收起";
+        if (dyQrPh && !dyQrPh.hidden) {
+          dyQrPh.textContent = "还没收到二维码";
+        }
+        if (dySteps) {
+          dySteps.textContent = "插件可能没装或没生效 —— 用下面那条路，不用装任何东西";
+        }
+      }
+
       if (s.state === "ready" && !dyDone) {
         dyDone = true;
         if (dyTimer) { clearInterval(dyTimer); dyTimer = null; }
@@ -359,6 +375,7 @@
     if (!checkPrivacy()) return;
     dyDone = false;
     dySecs = 0;
+    dyAltOpened = false;
     dyMask.hidden = false;
     dyQr.hidden = true;
     dyQr.removeAttribute("src");
@@ -401,6 +418,51 @@
       dyClose();
       pushMsg("agent", "改用手动导入：选一个抖音导出的 .json，或者 9 列 CSV 都行。");
       if (el.importInput) el.importInput.click();
+    });
+  }
+
+  /* 不装插件的备用路径：把采集脚本复制到剪贴板，用户粘到抖音页控制台 */
+  if (dyAltToggle) {
+    dyAltToggle.addEventListener("click", () => {
+      dyAltBody.hidden = !dyAltBody.hidden;
+      dyAltToggle.textContent = dyAltBody.hidden
+        ? "没装插件？点这里用另一条路"
+        : "收起";
+    });
+  }
+  if (dyCopy) {
+    dyCopy.addEventListener("click", async () => {
+      const btn = dyCopy;
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "正在准备…";
+      try {
+        const r = await fetch((ONLINE ? API : "") + "/douyin_console.js", { cache: "no-store" });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const text = await r.text();
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (e) {
+          // 非 https 或没有剪贴板权限 → 退回选中文本让用户手动复制
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.cssText = "position:fixed;left:-9999px;top:0";
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand("copy");
+          ta.remove();
+        }
+        btn.textContent = copied ? "已复制 ✓" : "复制失败，请手动选中";
+        dyCopyNote.textContent = copied
+          ? "去抖音页面按 Ctrl+V 回车，二维码会自动回到这个弹窗。"
+          : "自动复制被浏览器拦了，请打开 http://127.0.0.1:8000/douyin_console.js 手动全选复制。";
+      } catch (e) {
+        btn.textContent = "复制失败";
+        dyCopyNote.textContent = "拿不到脚本：" + e + "。可以直接打开 http://127.0.0.1:8000/douyin_console.js 复制。";
+      }
+      setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 2600);
     });
   }
   installExtBtn.addEventListener("click", () => {
