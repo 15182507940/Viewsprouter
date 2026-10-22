@@ -77,8 +77,25 @@
         </div>
       </aside>
 
-      <!-- 中：对话 + 执行过程 -->
+      <div class="gutter" data-edge="side" title="拖动调整宽度 · 双击复位" aria-hidden="true"></div>
+
+      <!-- 中：执行过程在上、对话在下，两者之间可拖 -->
       <section class="col center-col">
+        <div class="pane timeline-pane" id="timelinePane">
+          <div class="col-head">
+            <h2>执行过程</h2>
+            <span class="col-sub" id="stepCount">等待任务…</span>
+          </div>
+          <div class="timeline" id="timeline">
+            <div class="placeholder empty-state" id="timelineEmpty">
+              <div class="empty-ring"></div>
+              <p>点「开始检测」后<br>每一步的执行过程会实时显示在这里</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="hsplit" data-edge="timeline" title="拖动调整高度 · 双击复位" aria-hidden="true"></div>
+
         <div class="pane chat-pane">
           <div class="col-head">
             <h2>对话</h2>
@@ -98,20 +115,9 @@
             </div>
           </div>
         </div>
-
-        <div class="pane timeline-pane" id="timelinePane">
-          <div class="col-head">
-            <h2>执行过程</h2>
-            <span class="col-sub" id="stepCount">等待任务…</span>
-          </div>
-          <div class="timeline" id="timeline">
-            <div class="placeholder empty-state" id="timelineEmpty">
-              <div class="empty-ring"></div>
-              <p>点「开始检测」后<br>每一步的执行过程会实时显示在这里</p>
-            </div>
-          </div>
-        </div>
       </section>
+
+      <div class="gutter" data-edge="report" title="拖动调整宽度 · 双击复位" aria-hidden="true"></div>
 
       <!-- 右：报告（检测完成后才出现） -->
       <section class="col report-col" id="reportCol">

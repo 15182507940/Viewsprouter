@@ -82,6 +82,66 @@
     appEl.setAttribute("data-phase", p);
   }
 
+  /* ================= 拖动调整各框边界 =================
+     side / report：左右拖（改 flex-basis）
+     timeline：上下拖（改执行过程高度）
+     双击任一拖动条复位
+  */
+  (function initSplitters() {
+    const colEl = document.querySelector(".columns");
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    document.querySelectorAll(".gutter, .hsplit").forEach((g) => {
+      let drag = null;
+      g.addEventListener("pointerdown", (e) => {
+        if (!colEl || colEl.clientWidth < 821) return;
+        const sideEl = document.querySelector(".side-col");
+        const repEl = document.querySelector(".report-col");
+        const tlEl = document.querySelector(".timeline-pane");
+        drag = {
+          edge: g.dataset.edge, x: e.clientX, y: e.clientY,
+          side: sideEl.getBoundingClientRect().width,
+          report: repEl.getBoundingClientRect().width,
+          timeline: tlEl.getBoundingClientRect().height,
+          total: colEl.clientWidth,
+        };
+        g.classList.add("dragging");
+        document.body.classList.add("no-select");
+        try { g.setPointerCapture(e.pointerId); } catch (err) {}
+        e.preventDefault();
+      });
+      g.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        if (drag.edge === "side") {
+          const hi = Math.max(240, Math.min(480, drag.total - 480));
+          const w = clamp(drag.side + (e.clientX - drag.x), 210, hi);
+          appEl.style.setProperty("--side-w", Math.round(w) + "px");
+        } else if (drag.edge === "report") {
+          const hi = Math.max(320, drag.total - 560);
+          const w = clamp(drag.report - (e.clientX - drag.x), 300, hi);
+          appEl.style.setProperty("--report-w", Math.round(w) + "px");
+        } else {
+          const centerH = document.querySelector(".center-col").getBoundingClientRect().height;
+          const h = clamp(drag.timeline + (e.clientY - drag.y), 90, Math.max(120, centerH - 170));
+          appEl.style.setProperty("--timeline-h", Math.round(h) + "px");
+        }
+      });
+      const end = () => {
+        if (!drag) return;
+        drag = null;
+        g.classList.remove("dragging");
+        document.body.classList.remove("no-select");
+      };
+      g.addEventListener("pointerup", end);
+      g.addEventListener("pointercancel", end);
+      // 双击复位到该阶段的默认比例
+      g.addEventListener("dblclick", () => {
+        if (g.dataset.edge === "side") appEl.style.removeProperty("--side-w");
+        else if (g.dataset.edge === "report") appEl.style.removeProperty("--report-w");
+        else appEl.style.removeProperty("--timeline-h");
+      });
+    });
+  })();
+
   let currentSample = "";
   let running = false, analyzed = false, dataReady = false;
   let intakeAnswers = [];      // 检测前对话里用户说的现状/目标
