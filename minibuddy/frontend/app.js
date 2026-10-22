@@ -57,7 +57,7 @@
     sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
     modeBadge: $("modeBadge"), startHint: $("startHint"), intakeHint: $("intakeHint"),
-    reportCol: $("reportCol"), quickReplies: $("quickReplies"),
+    reportCol: $("reportCol"), quickReplies: $("quickReplies"), skipIntake: $("skipIntake"),
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
   };
   let pendingFiles = [];
@@ -85,19 +85,22 @@
   let running = false, analyzed = false, dataReady = false;
   let intakeAnswers = [];      // 检测前对话里用户说的现状/目标
   let intakeBusy = false;
+  let skippedIntake = false;   // 用户点了「跳过对话」
   const intakeHistory = [];    // 检测前对话（作为上下文给模型）
 
-  /* 开始检测的门槛：数据源就绪 + 已经聊过两轮（现状 + 目标） */
+  /* 开始检测的门槛：数据源就绪 + 至少说了一轮（或主动跳过对话） */
   function updateStartState() {
-    const ready = dataReady && intakeAnswers.length >= 2 && !running;
+    const spoke = intakeAnswers.length >= 1 || skippedIntake;
+    const ready = dataReady && spoke && !running;
     el.startBtn.disabled = !ready;
+    if (el.skipIntake) el.skipIntake.hidden = spoke || running;
     if (!el.startHint) return;
     if (running) el.startHint.textContent = "检测进行中…";
-    else if (!dataReady) el.startHint.textContent = intakeAnswers.length >= 2
-      ? "说得够了，选一个数据来源即可开始"
+    else if (!dataReady) el.startHint.textContent = spoke
+      ? "选一个数据来源就能开始"
       : "先聊聊你的情况，再选数据来源";
-    else if (intakeAnswers.length < 2) el.startHint.textContent = "再聊聊你的目标，了解清楚才好分析";
-    else el.startHint.textContent = "可以开始了";
+    else if (!spoke) el.startHint.textContent = "说一句就好，或者直接跳过";
+    else el.startHint.textContent = intakeAnswers.length >= 2 ? "可以开始了" : "可以开始了，也可以再补一句目标";
   }
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
@@ -253,6 +256,16 @@
     );
   });
 
+  if (el.skipIntake) {
+    el.skipIntake.addEventListener("click", () => {
+      skippedIntake = true;
+      if (el.intakeHint) el.intakeHint.textContent = "已跳过";
+      el.quickReplies && (el.quickReplies.innerHTML = "", el.quickReplies.classList.remove("has-items"));
+      pushMsg("agent", "好，那就直接看数据。想补充你的情况，随时在对话里说。");
+      updateStartState();
+    });
+  }
+
   const params = new URLSearchParams(location.search);
   if (params.get("bili_ready") === "1") {
     currentSample = "bilibili";
@@ -345,7 +358,7 @@
 
   /* 把检测前的对话压成一句「用户自述」，写进报告与画像 */
   function buildIdentity() {
-    if (!intakeAnswers.length) return "匿名用户";
+    if (!intakeAnswers.length) return skippedIntake ? "匿名用户（跳过自述）" : "匿名用户";
     const parts = [];
     if (intakeAnswers[0]) parts.push(`现状自评：${intakeAnswers[0]}`);
     if (intakeAnswers[1]) parts.push(`期望目标：${intakeAnswers[1]}`);
@@ -649,7 +662,7 @@
 
   const INTAKE = {
     greeting: "开始之前先聊两句，这比数据本身更重要。\n\n你自己怎么评价现在刷视频的状态？比如有没有「刷了两小时，回想起来一片空白」的时候？",
-    second: (q) => `「${q}」——这个我记下了。\n\n那你希望这个产品帮你做到什么？是「少刷一点」，还是「刷到的东西真能用上」？`,
+    second: (q) => `「${q}」——这个我记下了。\n\n再问一句（不想答也可以，直接点「开始检测」）：你更想要「少刷一点」，还是「刷到的东西真能用上」？`,
     done: () => "好，你的情况我大概清楚了。\n\n左边挑一个数据来源，点「开始检测」——我会把你的自述和真实记录放在一起看。",
   };
 
