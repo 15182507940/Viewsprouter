@@ -77,7 +77,10 @@ class MakeReport(Tool):
 
         cat_dist = m.get("category_dist", {})
         dist_str = " · ".join(f"{k} {v*100:.0f}%" for k, v in cat_dist.items())
-        src_bits = [f"{m.get('total', 0)} 条记录", f"{len(cat_dist)} 个分区"]
+        hist_n = m.get("history_count", m.get("total", 0))
+        fav_n = m.get("fav_count", 0)
+        src_bits = [f"观看 {hist_n} 条" + (f" + 收藏夹 {fav_n} 条" if fav_n else ""),
+                    f"{len(cat_dist)} 个分区"]
         if m.get("author_count"):
             src_bits.append(f"{m['author_count']} 位 UP 主")
         if m.get("days_span"):

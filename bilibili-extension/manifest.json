@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MiniWorkBuddy B站数据助手",
-  "version": "1.5",
+  "version": "1.6",
   "description": "获取B站浏览记录和收藏夹数据，发送到 MiniWorkBuddy 进行信息茧房检测",
   "permissions": [
     "storage",

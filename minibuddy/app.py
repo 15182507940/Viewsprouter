@@ -59,7 +59,7 @@ BILI_MAX_PAGES = 30          # 最多 900 条：原先 6 页只够一天，历�
 BILI_KEEP_BIZ = ("archive", "pgc")  # 只保留稿件视频与剧集；直播/专栏没有 duration
 BILI_CSV_COLS = ["title", "platform", "category", "duration_sec", "watched_sec",
                  "watched_at", "liked", "saved", "finished", "author",
-                 "author_mid", "device", "videos"]
+                 "author_mid", "device", "videos", "source"]
 
 
 def _clean_text(s, limit=120):
@@ -128,9 +128,21 @@ def _bili_rows(history, favorites):
             "author_mid": int(h.get("author_mid") or 0),
             "device": int(h.get("device") or 0),
             "videos": int(h.get("videos") or 0),
+            "source": "history",
         })
 
+    # 收藏夹：与历史重复的不再追加（否则同一条视频会被算两次、把品类和作者占比一起带偏）
+    seen = set()
+    for r in rows:
+        if r.get("bvid"):
+            seen.add(r["bvid"])
+        if r.get("title"):
+            seen.add(r["title"])
     for f in favorites or []:
+        fb = f.get("bvid")
+        ft = _clean_text(f.get("title"))
+        if (fb and fb in seen) or (ft and ft in seen):
+            continue
         rows.append({
             "title": _clean_text(f.get("title")),
             "platform": "bilibili",
@@ -143,7 +155,12 @@ def _bili_rows(history, favorites):
             "author_mid": int(f.get("author_mid") or (f.get("upper") or {}).get("mid") or 0),
             "device": 0,
             "videos": 0,
+            "source": "fav",
         })
+        if fb:
+            seen.add(fb)
+        if ft:
+            seen.add(ft)
     return rows
 
 
@@ -245,34 +262,50 @@ def _fetch_bili_history(cookies, headers):
 
 
 def _fetch_bili_favorites(cookies, headers):
+    """抓全部收藏夹的全部条目（原来只取前 3 个夹的第 1 页，最多 60 条）。"""
     import requests
+    import time
     items = []
+    PER_FOLDER = 300
     try:
         r3 = requests.get("https://api.bilibili.com/x/v3/fav/folder/created/list-all",
                           cookies=cookies, headers=headers, timeout=10).json()
         if r3.get("code") != 0 or not r3.get("data", {}).get("list"):
             print(f"[B站] 收藏夹列表返回 code={r3.get('code')}，跳过收藏")
             return items
-        for folder in r3["data"]["list"][:3]:
-            try:
-                r4 = requests.get(
-                    f"https://api.bilibili.com/x/v3/fav/resource/list?media_id={folder['id']}&ps=20&pn=1",
-                    cookies=cookies, headers=headers, timeout=10).json()
-                if r4.get("code") != 0 or not r4.get("data", {}).get("medias"):
-                    continue
-                for m in r4["data"]["medias"]:
+        folders = r3["data"]["list"]
+        print(f"[B站] 收藏夹数量: {len(folders)}")
+        for folder in folders:
+            got = 0
+            for pn in range(1, PER_FOLDER // 20 + 1):
+                try:
+                    r4 = requests.get(
+                        "https://api.bilibili.com/x/v3/fav/resource/list",
+                        params={"media_id": folder["id"], "ps": 20, "pn": pn},
+                        cookies=cookies, headers=headers, timeout=10).json()
+                except Exception:
+                    break
+                medias = (r4.get("data") or {}).get("medias") or []
+                if r4.get("code") != 0 or not medias:
+                    break
+                for m in medias:
                     items.append({
                         "title": m.get("title", ""),
                         "bvid": m.get("bvid", ""),
                         "category": m.get("tname", ""),
                         "author": (m.get("upper") or {}).get("name", ""),
+                        "author_mid": (m.get("upper") or {}).get("mid", 0),
                         "fav_time": m.get("fav_time", 0),
                         "duration": m.get("duration", 0),
+                        "folder": folder.get("title", ""),
                     })
-            except Exception:
-                pass
+                    got += 1
+                time.sleep(0.12)
+            if got:
+                print(f"[B站] 收藏夹「{folder.get('title','')}」{got} 条")
     except Exception as e:
         print(f"[B站] 收藏夹异常: {e}")
+    print(f"[B站] 收藏夹合计: {len(items)} 条")
     return items
 
 
@@ -909,6 +942,7 @@ def _parse_import(text):
             "finished": int(_num(r.get("finished"))),
             "author": _clean_text(r.get("author")) or "未知",
             "author_mid": 0, "device": 0, "videos": 0,
+            "source": (_clean_text(r.get("source")) or "history"),
         })
     if not rows:
         return None, "文件里没有可用的记录（title 列不能为空）"

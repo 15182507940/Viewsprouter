@@ -63,6 +63,7 @@ def build(path, metrics=None, limit=5):
 
     night = sorted(((c, h) for h, c in hours.items() if h in (22, 23, 0, 1, 2)), reverse=True)
 
+    plats = collections.Counter((r.get("platform") or "").strip() for r in rows)
     devices = collections.Counter()
     for r in rows:
         dv = _int(r.get("device"))
@@ -78,7 +79,7 @@ def build(path, metrics=None, limit=5):
         "author_count": len(authors),
         "top_authors": [[k, v, round(v / n, 3)] for k, v in authors.most_common(limit)],
         "night_count": sum(c for c, _ in night),
-        "night_peak_hour": (f"{night[0][1]:02d}点" if night else ""),
+        "night_peak_hour": (f"{night[0][1]:02d}:00" if night else ""),
         "night_peak_count": (night[0][0] if night else 0),
         "hour_counts": dict(sorted(hours.items())),
         "save_rate": m.get("save_rate", 0),
@@ -86,6 +87,7 @@ def build(path, metrics=None, limit=5):
         "saved_titles": saved_titles[:3],
         "short_video_ratio": round(short_cnt / n, 3),
         "avg_watched_sec": round(watched_sum / watched_cnt, 1) if watched_cnt else 0,
+        "platforms": [p for p, c in plats.most_common() if p],
         "days_span": m.get("days_span", 0),
         "device_dist": {k: round(v / n, 3) for k, v in devices.most_common()},
     }

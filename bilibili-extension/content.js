@@ -14,7 +14,7 @@
     favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
   };
   const PS = 30;         // B站上限 30，传 50 会 -400
-  const MAX_PAGES = 30;  // 最多 900 条（原 6 页=180 条，只够一天，已改为深翻）
+  const MAX_PAGES = 60;  // 最多 1800 条；翻到没有下一页为止
   const PAGE_DELAY = 180; // 每页之间稍等，避免触发风控
   const KEEP_BIZ = ["archive", "pgc"];  // 只留稿件视频与剧集，直播/专栏没有时长
 
@@ -117,30 +117,48 @@
     return records;
   }
 
+  /* 收藏夹：所有文件夹 + 逐页翻到底（原来只取前 3 个夹的第一页，最多 60 条） */
   async function fetchFavorites() {
     const items = [];
+    const PER_FOLDER = 300;
     try {
       const r = await fetch(API.favList, { credentials: "include" });
       const j = await r.json();
       if (j.code !== 0 || !j.data || !j.data.list) return items;
-      for (const folder of j.data.list.slice(0, 3)) {
-        try {
-          const r2 = await fetch(API.favItems + folder.id + "&ps=20&pn=1", { credentials: "include" });
-          const j2 = await r2.json();
-          if (j2.code !== 0 || !j2.data || !j2.data.medias) continue;
-          for (const m of j2.data.medias) {
-            items.push({
-              title: m.title || "",
-              bvid: m.bvid || "",
-              category: m.tname || "",
-              author: (m.upper && m.upper.name) || "",
-              fav_time: Number(m.fav_time) || 0,
-              duration: Number(m.duration) || 0,
-            });
-          }
-        } catch (e) {}
+      const folders = j.data.list;
+      log("收藏夹数量: " + folders.length);
+      for (const folder of folders) {
+        let pn = 1, got = 0;
+        while (pn <= Math.ceil(PER_FOLDER / 20)) {
+          let ok = false;
+          try {
+            const r2 = await fetch(API.favItems + folder.id + "&ps=20&pn=" + pn, { credentials: "include" });
+            const j2 = await r2.json();
+            if (j2.code === 0 && j2.data && j2.data.medias && j2.data.medias.length) {
+              ok = true;
+              for (const m of j2.data.medias) {
+                items.push({
+                  title: m.title || "",
+                  bvid: m.bvid || "",
+                  category: m.tname || "",
+                  author: (m.upper && m.upper.name) || "",
+                  author_mid: (m.upper && m.upper.mid) || 0,
+                  fav_time: Number(m.fav_time) || 0,
+                  duration: Number(m.duration) || 0,
+                  folder: folder.title || "",
+                });
+                got++;
+              }
+            }
+          } catch (e) {}
+          if (!ok) break;
+          pn++;
+          await sleep(120);
+        }
+        if (got) log("收藏夹「" + folder.title + "」" + got + " 条");
       }
     } catch (e) {}
+    log("收藏夹合计: " + items.length + " 条");
     return items;
   }
 

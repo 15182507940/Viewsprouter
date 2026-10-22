@@ -159,6 +159,33 @@ assert "save_watch_gap" not in m6, "依赖完播率的收藏观看差也应移�
 assert m6["total"] == 40 and m6["entropy"] >= 0, "五维指标应照常计算"
 assert abs(m6["save_rate"]) < 1e-9, "都没收藏时收藏率应为 0"
 
+print("\n[7] 收藏夹：与历史去重，且不污染时段与收藏率")
+hist, favs = [], []
+for i in range(10):
+    ts = int(datetime.datetime(2026, 10, 20, 14, i).timestamp())
+    hist.append({"title": f"历史{i}", "bvid": f"BVH{i:06d}", "business": "archive",
+                 "category": "知识", "author": "同一UP", "duration": 300, "progress": 30,
+                 "view_at": ts, "is_fav": 0})
+for i in range(3):                      # 3 条与历史重复
+    favs.append({"title": f"历史{i}", "bvid": f"BVH{i:06d}", "category": "知识",
+                 "author": "同一UP", "fav_time": 1790000000 + i, "duration": 300})
+for i in range(5):                      # 5 条只收藏没看过
+    favs.append({"title": f"纯收藏{i}", "bvid": f"BVF{i:06d}", "category": "娱乐",
+                 "author": f"收藏UP{i}", "fav_time": 1790000000 + i, "duration": 120})
+r = c.post("/api/bilibili-data", json={"history": hist, "favorites": favs})
+p7 = r.get_json()["path"]
+with open(p7, encoding="utf-8-sig") as fh:
+    rows7 = list(csv.DictReader(fh))
+m7 = engine(p7)
+print(f"   CSV {len(rows7)} 行 | 历史={m7.get('history_count')} 收藏={m7.get('fav_count')} "
+      f"收藏率={m7.get('save_rate'):.2f} 深夜={m7.get('night_ratio'):.2f}")
+assert len(rows7) == 15, f"10 历史 + 5 纯收藏 = 15 行，重复的 3 条不该重复计入，实际 {len(rows7)}"
+assert m7["history_count"] == 10 and m7["fav_count"] == 5
+# 历史里的第 0~2 条同时出现在收藏夹 → 这 3 条算「收藏过」；分母仍是 10 条历史
+assert abs(m7["save_rate"] - 0.3) < 0.01, f"收藏率应为 3/10，实际 {m7['save_rate']}"
+assert m7["night_ratio"] == 0, "历史都在 14 点，收藏夹条目不能把深夜占比带起来"
+assert set(r["source"] for r in rows7) == {"history", "fav"}, "应标记数据来源"
+
 print("\n[8] 画像/方案必须引用真实记录，不得残留模板；判定按短板优先")
 from tools.search_resources import SearchResources
 from tools.profile_psych import ProfilePsych
