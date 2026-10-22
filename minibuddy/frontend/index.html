@@ -7,83 +7,112 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="app">
+  <div class="app" data-phase="intake">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" fill="none">
-            <circle cx="16" cy="16" r="13.5" stroke="currentColor" stroke-width="1.6" opacity="0.35"/>
-            <circle cx="16" cy="16" r="8.5" stroke="currentColor" stroke-width="1.6" opacity="0.6"/>
+            <circle cx="16" cy="16" r="13.5" stroke="currentColor" stroke-width="1.8" opacity="0.3"/>
+            <circle cx="16" cy="16" r="8.5" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
             <circle cx="16" cy="16" r="3.6" fill="currentColor"/>
-            <line x1="16" y1="2" x2="16" y2="7" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
-            <line x1="16" y1="25" x2="16" y2="30" stroke="currentColor" stroke-width="1.6" opacity="0.5"/>
+            <line x1="16" y1="2" x2="16" y2="7" stroke="currentColor" stroke-width="1.8" opacity="0.45"/>
+            <line x1="16" y1="25" x2="16" y2="30" stroke="currentColor" stroke-width="1.8" opacity="0.45"/>
           </svg>
         </div>
         <div class="brand-text">
           <h1>MiniWorkBuddy</h1>
-          <p>信息茧房检测 Agent · 一句话 → 检测报告</p>
+          <p>信息茧房检测 Agent · 先说说你的情况，再出检测报告</p>
         </div>
       </div>
       <div class="topbar-right">
-        <span class="status-dot"></span>
-        <span class="status-text" id="statusText">空闲</span>
+        <span class="status-dot" id="statusDot"></span>
+        <span class="status-text" id="statusText">先聊聊你的情况</span>
         <span class="badge" id="modeBadge">DEMO · MOCK</span>
       </div>
-      <div class="topbar-glow" aria-hidden="true"></div>
     </header>
 
     <main class="columns">
-      <section class="col dialog-col">
+      <!-- 左：数据源与操作 -->
+      <aside class="col side-col">
         <div class="col-head">
-          <h2>对话区</h2>
-          <span class="col-sub">告诉我你是谁、想解决什么</span>
+          <h2>开始之前</h2>
         </div>
 
-        <div class="chat-log" id="chatLog">
+        <div class="side-block">
+          <div class="side-label">1 · 选择数据来源</div>
+          <div class="source-list">
+            <button type="button" class="source-item" id="biliBtn">
+              <span class="source-ico">📺</span>
+              <span class="source-txt"><b>哔哩哔哩</b><em>自动采集最近记录</em></span>
+            </button>
+            <button type="button" class="source-item" id="sampleBtn">
+              <span class="source-ico">🧪</span>
+              <span class="source-txt"><b>样例数据</b><em>离线演示，不联网</em></span>
+            </button>
+            <button type="button" class="source-item" id="importBtn">
+              <span class="source-ico">📁</span>
+              <span class="source-txt"><b>导入记录</b><em>抖音 / 任意平台 CSV</em></span>
+            </button>
+            <button type="button" class="source-item" id="douyinBtn">
+              <span class="source-ico">🎵</span>
+              <span class="source-txt"><b>抖音</b><em>需先导出个人数据</em></span>
+            </button>
+          </div>
         </div>
 
-        <div class="dialog-input" id="dropZone">
-          <div class="input-grip" title="拖动调整输入框高度" aria-hidden="true"></div>
-          <div id="fileList" class="file-list"></div>
-          <textarea id="identityInput" rows="3" spellcheck="false" placeholder="随时可以对话：提问、闲聊、上传文件…"></textarea>
-          <div class="input-actions">
-            <div class="source-switch" role="group" aria-label="选择数据源">
-              <button type="button" class="chip" id="biliBtn">📺 哔哩哔哩</button>
-              <button type="button" class="chip" id="sampleBtn" title="不联网，直接用内置样例数据跑一遍">🧪 样例数据</button>
-              <button type="button" class="chip" id="douyinBtn">🎵 抖音</button>
-              <button type="button" class="chip" id="installExtBtn" title="安装B站数据采集插件">🔧 安装插件</button>
-            </div>
-            <input type="file" id="fileInput" multiple style="display:none">
-            <div class="btn-group">
+        <div class="side-block">
+          <div class="side-label">2 · 开始检测</div>
+          <button type="button" id="startBtn" class="primary-btn block" disabled>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2 L10 6 L14 7 L11 10 L12 14 L8 12 L4 14 L5 10 L2 7 L6 6 Z"/></svg>
+            开始检测
+          </button>
+          <p class="side-hint" id="startHint">先聊聊你的情况，选好数据来源</p>
+        </div>
+
+        <div class="side-block">
+          <button type="button" class="ghost-btn block" id="installExtBtn">🔧 安装B站采集插件</button>
+          <p class="side-note">数据只在本机分析，检测完成后可一键删除原始记录。</p>
+        </div>
+      </aside>
+
+      <!-- 中：对话 + 执行过程 -->
+      <section class="col center-col">
+        <div class="pane chat-pane">
+          <div class="col-head">
+            <h2>对话</h2>
+            <span class="col-sub" id="intakeHint">了解你现在的状态和目标</span>
+          </div>
+          <div class="chat-log" id="chatLog"></div>
+          <div class="quick-replies" id="quickReplies"></div>
+          <div class="dialog-input" id="dropZone">
+            <div class="input-grip" title="拖动调整输入框高度" aria-hidden="true"></div>
+            <div id="fileList" class="file-list"></div>
+            <textarea id="identityInput" rows="2" spellcheck="false" placeholder="说说你的情况，或者随时提问…"></textarea>
+            <div class="input-actions">
+              <input type="file" id="fileInput" multiple style="display:none">
+              <input type="file" id="importInput" accept=".csv,.txt" style="display:none">
               <button type="button" id="uploadBtn" class="upload-btn" title="上传附件">📎</button>
               <button type="button" id="sendBtn" class="send-btn">发送 <kbd>↵</kbd></button>
-              <button type="button" id="startBtn" class="primary-btn" disabled>
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2 L10 6 L14 7 L11 10 L12 14 L8 12 L4 14 L5 10 L2 7 L6 6 Z"/></svg>
-                开始检测
-              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pane timeline-pane" id="timelinePane">
+          <div class="col-head">
+            <h2>执行过程</h2>
+            <span class="col-sub" id="stepCount">等待任务…</span>
+          </div>
+          <div class="timeline" id="timeline">
+            <div class="placeholder empty-state" id="timelineEmpty">
+              <div class="empty-ring"></div>
+              <p>点「开始检测」后<br>每一步的执行过程会实时显示在这里</p>
             </div>
           </div>
         </div>
       </section>
 
-      <div class="divider" data-edge="left" title="拖动调整 · 双击还原" aria-hidden="true"></div>
-
-      <section class="col timeline-col">
-        <div class="col-head">
-          <h2>执行过程</h2>
-          <span class="col-sub" id="stepCount">等待任务…</span>
-        </div>
-        <div class="timeline" id="timeline">
-          <div class="placeholder empty-state" id="timelineEmpty">
-            <div class="empty-ring"></div>
-            <p>输入任务并点击「开始检测」<br>每一步的执行过程会实时显示在这里</p>
-          </div>
-        </div>
-      </section>
-
-      <div class="divider" data-edge="right" title="拖动调整 · 双击还原" aria-hidden="true"></div>
-
-      <section class="col report-col">
+      <!-- 右：报告（检测完成后才出现） -->
+      <section class="col report-col" id="reportCol">
         <div class="col-head">
           <h2>检测报告</h2>
           <button type="button" id="downloadBtn" class="ghost-btn" disabled>下载报告</button>
@@ -91,14 +120,14 @@
         <div class="report-area" id="reportArea">
           <div class="report-empty">
             <div class="empty-line"></div>
-            <p>报告生成后会显示在这里<br>支持直接预览与下载离线 HTML</p>
+            <p>报告生成后会显示在这里</p>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-    <div class="modal-mask" id="confirmMask" hidden>
+  <div class="modal-mask" id="confirmMask" hidden>
     <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-title" id="confirmTitle">需要你确认</div>
       <div class="modal-body" id="confirmBody"></div>

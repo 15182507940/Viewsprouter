@@ -125,6 +125,10 @@ class MakeReport(Tool):
         .num{width:60px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
         .worst{display:inline-block;margin-left:6px;font-size:10px;color:#b45309;background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
         .src{font-size:11.5px;color:#9ca3af;margin-top:10px}
+        .self-note{margin:10px 0 4px;padding:10px 12px;background:#f6f8fb;border:1px solid #e4e8ef;border-left:3px solid #0f8f7e;border-radius:8px}
+        .self-note b{font-size:12px;color:#1f2937}
+        .self-note ul{margin:6px 0 0;padding-left:16px}
+        .self-note li{font-size:12.5px;color:#4b5563;line-height:1.7}
         .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
         .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
@@ -133,11 +137,22 @@ class MakeReport(Tool):
         .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af}
         .radar{display:flex;justify-content:center;margin:8px 0}"""
 
+        ident_parts = [x.strip() for x in (identity or "").split("；") if x.strip()]
+        has_self = any(("自评" in x or "目标" in x) for x in ident_parts)
+        if has_self:
+            self_html = ('<div class="self-note"><b>你的自述</b><ul>'
+                         + "".join(f"<li>{x}</li>" for x in ident_parts) + "</ul></div>")
+            ident_show = "本人"
+        else:
+            self_html = ""
+            ident_show = identity or "匿名"
+
         return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>{style}</style></head>
 <body><div class="sheet">
 <h3>信息茧房检测报告</h3>
-<div class="meta">受访人：{identity or '匿名'} ｜ 生成时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+<div class="meta">受访人：{ident_show} ｜ 生成时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+{self_html}
 
 <h4>一、信息营养雷达图</h4>
 <div class="radar">{radar_svg(m)}</div>

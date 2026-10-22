@@ -56,7 +56,8 @@
     timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
     sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
-    modeBadge: $("modeBadge"),
+    modeBadge: $("modeBadge"), startHint: $("startHint"), intakeHint: $("intakeHint"),
+    reportCol: $("reportCol"), quickReplies: $("quickReplies"),
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
   };
   let pendingFiles = [];
@@ -68,46 +69,39 @@
     el.modeBadge.textContent = "MOCK · 纯前端";
   }
 
-  /* ================= 分栏拖拽 ================= */
-  const columnsEl = document.querySelector(".columns");
-  const DIV_MIN = { left: 230, mid: 280, right: 400 };
-  const colState = { c1: 330, c3: null };
-  function defaultC3() { return columnsEl ? Math.max(400, Math.round(columnsEl.clientWidth * 0.47)) : 400; }
-  function applyCols() {
-    if (!columnsEl || columnsEl.clientWidth < 720) return;
-    const usable = columnsEl.clientWidth - 16;
-    let c1 = colState.c1, c3 = colState.c3 == null ? defaultC3() : colState.c3;
-    c1 = Math.min(Math.max(c1, DIV_MIN.left), usable - DIV_MIN.mid - DIV_MIN.right);
-    c3 = Math.min(Math.max(c3, DIV_MIN.right), usable - DIV_MIN.mid - c1);
-    colState.c1 = c1; colState.c3 = c3;
-    columnsEl.style.gridTemplateColumns = `${c1}px 8px minmax(0, 1fr) 8px ${c3}px`;
+  /* ================= 阶段控制 =================
+     intake  → 对话为主，边聊边了解用户
+     running → 执行过程为主，对话缩小
+     done    → 报告登场，流程收窄，对话保留
+     分栏宽度全部交给 CSS（.app[data-phase]），不再用拖拽改内联样式。
+  */
+  const appEl = document.querySelector(".app");
+  function setPhase(p) {
+    if (!appEl) return;
+    appEl.setAttribute("data-phase", p);
   }
-  document.querySelectorAll(".divider").forEach((div) => {
-    let dragging = null;
-    div.addEventListener("pointerdown", (e) => {
-      if (!columnsEl || columnsEl.clientWidth < 720) return;
-      dragging = { edge: div.dataset.edge, startX: e.clientX, c1: colState.c1, c3: colState.c3 == null ? defaultC3() : colState.c3 };
-      div.classList.add("dragging"); document.body.classList.add("no-select");
-      try { div.setPointerCapture(e.pointerId); } catch (err) {}
-      e.preventDefault();
-    });
-    div.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - dragging.startX;
-      if (dragging.edge === "left") colState.c1 = dragging.c1 + dx;
-      else colState.c3 = dragging.c3 - dx;
-      applyCols();
-    });
-    const end = () => { if (!dragging) return; dragging = null; div.classList.remove("dragging"); document.body.classList.remove("no-select"); };
-    div.addEventListener("pointerup", end); div.addEventListener("pointercancel", end);
-    div.addEventListener("dblclick", () => { colState.c1 = 330; colState.c3 = null; columnsEl.style.gridTemplateColumns = ""; applyCols(); });
-  });
-  window.addEventListener("resize", applyCols); applyCols();
 
   let currentSample = "";
   let running = false, analyzed = false, dataReady = false;
+  let intakeAnswers = [];      // 检测前对话里用户说的现状/目标
+  let intakeBusy = false;
+  const intakeHistory = [];    // 检测前对话（作为上下文给模型）
+
+  /* 开始检测的门槛：数据源就绪 + 已经聊过两轮（现状 + 目标） */
+  function updateStartState() {
+    const ready = dataReady && intakeAnswers.length >= 2 && !running;
+    el.startBtn.disabled = !ready;
+    if (!el.startHint) return;
+    if (running) el.startHint.textContent = "检测进行中…";
+    else if (!dataReady) el.startHint.textContent = intakeAnswers.length >= 2
+      ? "说得够了，选一个数据来源即可开始"
+      : "先聊聊你的情况，再选数据来源";
+    else if (intakeAnswers.length < 2) el.startHint.textContent = "再聊聊你的目标，了解清楚才好分析";
+    else el.startHint.textContent = "可以开始了";
+  }
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
+
   let chatHistory = [];
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
@@ -124,20 +118,21 @@
       if (!checkPrivacy()) return;
       const cocoon = window.confirm(
         "用内置样例数据演示（不联网、不需要登录B站）：\n\n" +
-        "「确定」= 茧房型（娱乐集中 + 深夜刷 + 收藏多看完少）\n" +
+        "「确定」= 茧房型（娱乐集中 + 深夜刷 + 收藏失控）\n" +
         "「取消」= 均衡型（多分区 + 时段分散 + 收藏克制）"
       );
       currentSample = cocoon ? "cocoon" : "balanced";
       dataReady = true;
       analyzed = false;
-      el.startBtn.disabled = false;
+      updateStartState();
       el.statusText.textContent = "样例数据已载入";
       sampleBtn.classList.add("active");
       biliBtn.classList.remove("active");
       douyinBtn.classList.remove("active");
       pushMsg("agent",
         `已载入内置样例：${SAMPLE_INFO[currentSample]}。\n` +
-        `这份数据来自仓库 samples/ 目录，用于离线演示和现场兜底。直接点「开始检测」即可。`);
+        `数据来自仓库 samples/ 目录，用于离线演示和现场兜底。` +
+        (intakeAnswers.length >= 2 ? "可以直接点「开始检测」了。" : "先在对话里说说你的情况，聊完就能开始。"));
     });
   }
 
@@ -213,7 +208,7 @@
         p.textContent = `获取成功！${d.username || ""}${d.history_count} 条浏览 + ${d.fav_count} 条收藏` +
           (d.span ? `，时间跨度 ${d.span}` : "") +
           `。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
-        dataReady = true; el.startBtn.disabled = false;
+        dataReady = true; updateStartState();
         el.statusText.textContent = "数据就绪";
       } else {
         p.textContent = `获取失败：${d.error}`;
@@ -225,9 +220,13 @@
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
   });
   douyinBtn.addEventListener("click", () => {
-    // 抖音未接入：不改 currentSample，避免下次检测静默拿样例数据分析
-    douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
-    pushMsg("agent", "抖音数据获取功能开发中，敬请期待！先用「📺 哔哩哔哩」采集数据吧 🎵");
+    // 抖音没有可用的历史接口（网页版无观看历史页），只能走导入
+    pushMsg("agent",
+      "抖音没有公开的观看历史接口，网页版也没有历史页面，所以不支持自动采集。\n\n" +
+      "可用方式：\n" +
+      "① App 里申请「导出个人数据」→ 把压缩包里的记录整理成 CSV\n" +
+      "② 或者直接用「📁 导入记录」上传你已有的 CSV\n\n" +
+      "格式：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished");
   });
   installExtBtn.addEventListener("click", () => {
     const url = (ONLINE ? API : "") + "/api/extension";
@@ -258,7 +257,7 @@
   if (params.get("bili_ready") === "1") {
     currentSample = "bilibili";
     dataReady = true;
-    el.startBtn.disabled = false;
+    updateStartState();
     biliBtn.classList.add("active");
     const n = params.get("n"), span = params.get("span");
     el.statusText.textContent = "数据就绪";
@@ -344,19 +343,30 @@
     finish: ["完成", ""],
   };
 
+  /* 把检测前的对话压成一句「用户自述」，写进报告与画像 */
+  function buildIdentity() {
+    if (!intakeAnswers.length) return "匿名用户";
+    const parts = [];
+    if (intakeAnswers[0]) parts.push(`现状自评：${intakeAnswers[0]}`);
+    if (intakeAnswers[1]) parts.push(`期望目标：${intakeAnswers[1]}`);
+    if (intakeAnswers[2]) parts.push(`补充：${intakeAnswers[2]}`);
+    return parts.join("；");
+  }
+
   /* ================= LIVE 模式（SSE 接后端） ================= */
   async function runLive() {
     if (running) return;
-    if (!dataReady) { pushMsg("agent", "先选一个数据来源：📺 哔哩哔哩（联网采集）、🧪 样例数据（离线演示），然后点「开始检测」。"); return; }
+    if (!dataReady) { pushMsg("agent", "先选一个数据来源（左栏），再点「开始检测」。"); return; }
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    setPhase("running");
     chatHistory = [];
-    const identity = el.identityInput.value.trim() || "匿名用户";
+    const identity = buildIdentity();
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
     const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
-    pushMsg("user", `${identity}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}`);
-    pushMsg("agent", "收到，正在自主拆解步骤并调用工具，执行过程实时显示在中间栏。");
+    pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
+    el.startHint.textContent = "检测进行中…";
 
     let resp;
     try {
@@ -418,6 +428,8 @@
         el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
       }
       setRunning(false);
+      setPhase("done");
+      el.startHint.textContent = "已完成，可以就报告提问";
       el.identityInput.placeholder = "就报告结果自由提问…";
 
       if (ONLINE && currentSample === "bilibili") {
@@ -450,9 +462,10 @@
       let msg = "检测未完成";
       try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
       pushMsg("agent", "检测终止：" + msg);
-      el.reportArea.innerHTML = `<div class="report-empty"><p style="color:#b45309">未生成报告：${msg}</p></div>`;
+      el.reportArea.innerHTML = `<div class="report-empty"><p style="color:#c2740a">未生成报告：${msg}</p></div>`;
       el.statusText.textContent = "已终止";
       setRunning(false);
+      setPhase("done");
     });
 
     es.addEventListener("error", () => {
@@ -465,14 +478,14 @@
   async function runMock() {
     if (running) return;
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
+    setPhase("running");
     chatHistory = [];
     const s = SAMPLES[currentSample || "cocoon"];
-    const userText = el.identityInput.value.trim() || "匿名用户";
+    const userText = buildIdentity();
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 / 0 步";
-    pushMsg("user", `${userText}\n数据源：${s.label}（${s.userNote}）`);
-    pushMsg("agent", `收到，正在分析「${s.label}」。（MOCK 模式，纯前端演示）`);
+    pushMsg("agent", `开始分析「${s.label}」。（MOCK 模式，纯前端演示）\n用户自述：${userText}`);
 
     const steps = [];
     const tick = () => { el.stepCount.textContent = `${steps.length} 步`; };
@@ -494,6 +507,8 @@
     el.identityInput.placeholder = "就报告结果自由提问…";
     renderMockReport(s); el.downloadBtn.disabled = false;
     setRunning(false);
+    setPhase("done");
+    el.startHint.textContent = "已完成，可以就报告提问";
   }
 
   /* ================= MOCK 报告渲染 ================= */
@@ -605,10 +620,89 @@
     if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
   });
 
+  /* ================= 检测前的「了解你」对话 ================= */
+  const QUICK = {
+    1: ["每天刷两三个小时，刷完就忘", "刷得挺杂，但没留下什么", "主要睡前刷，白天还好"],
+    2: ["想少刷一点", "想刷到的东西真能用上", "想少刷又能学到东西"],
+  };
+
+  function renderQuick() {
+    const box = el.quickReplies;
+    if (!box) return;
+    const n = intakeAnswers.length;
+    const items = n >= 2 ? [] : (QUICK[n + 1] || []);
+    box.innerHTML = "";
+    items.forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "quick-chip";
+      b.textContent = t;
+      b.addEventListener("click", () => {
+        if (intakeBusy) return;
+        pushMsg("user", t);
+        sendIntake(t);
+      });
+      box.appendChild(b);
+    });
+    box.classList.toggle("has-items", items.length > 0);
+  }
+
+  const INTAKE = {
+    greeting: "开始之前先聊两句，这比数据本身更重要。\n\n你自己怎么评价现在刷视频的状态？比如有没有「刷了两小时，回想起来一片空白」的时候？",
+    second: (q) => `「${q}」——这个我记下了。\n\n那你希望这个产品帮你做到什么？是「少刷一点」，还是「刷到的东西真能用上」？`,
+    done: () => "好，你的情况我大概清楚了。\n\n左边挑一个数据来源，点「开始检测」——我会把你的自述和真实记录放在一起看。",
+  };
+
+  function quoteOf(text) {
+    const t = text.replace(/\s+/g, " ").trim();
+    return t.length > 16 ? t.slice(0, 16) + "…" : t;
+  }
+
+  async function sendIntake(text) {
+    if (intakeBusy) return;
+    intakeBusy = true;
+    intakeAnswers.push(text);
+    intakeHistory.push({ role: "user", content: text });
+    const n = intakeAnswers.length;
+    if (el.intakeHint) el.intakeHint.textContent = n >= 2 ? "了解完成" : `已了解 ${n}/2`;
+    const p = pushMsg("agent", "思考中", true);
+
+    let reply = "";
+    if (ONLINE) {
+      try {
+        const r = await fetch(API + "/api/chat", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: text, report_id: "", history: intakeHistory,
+            page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
+          }),
+        });
+        const d = await r.json();
+        reply = (d && d.reply) || "";
+      } catch (e) { reply = ""; }
+    }
+    if (!reply) {
+      reply = n === 1 ? INTAKE.second(quoteOf(text)) : INTAKE.done();
+    }
+    p.classList.remove("typing");
+    p.textContent = reply;
+    intakeHistory.push({ role: "assistant", content: reply });
+    el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    intakeBusy = false;
+    renderQuick();
+    updateStartState();
+  }
+
   function sendFree() {
     const text = el.identityInput.value.trim();
     if (!text) return;
     el.identityInput.value = "";
+    // 检测前：这段对话只用于了解用户，不进入报告问答
+    if (appEl && appEl.getAttribute("data-phase") === "intake") {
+      pushMsg("user", text);
+      sendIntake(text);
+      return;
+    }
     pushMsg("user", text);
     const p = pushMsg("agent", "思考中", true);
     if (ONLINE) {
@@ -699,5 +793,27 @@
     const prev = (has(/刚刚|上面|之前/) && talkMemory.lastTopic) ? `\n（接上次「${talkMemory.lastTopic}」）` : "";
     talkMemory.lastTopic = t.slice(0, 14); talkMemory.lastReply = reply.slice(0, 36);
     return reply + prev;
+  }
+
+  /* ================= 启动 ================= */
+  const _q = new URLSearchParams(location.search);
+  // 调试用：?phase=running / ?phase=done 可直接预览对应布局
+  const _ph = _q.get("phase");
+  setPhase(["intake", "running", "done"].includes(_ph) ? _ph : "intake");
+  updateStartState();
+  if (!_q.get("bili_ready")) {
+    // 首屏就把用户拉进对话：先聊现状，再聊目标
+    pushMsg("agent", INTAKE.greeting);
+  }
+  renderQuick();
+  el.identityInput.focus();
+  // 调试/彩排用：?demo=1 直接跑一遍 MOCK 全流程
+  if (_q.get("demo") === "1") {
+    setTimeout(() => {
+      currentSample = _q.get("sample") || "cocoon";
+      dataReady = true;
+      updateStartState();
+      runMock();
+    }, 400);
   }
 })();

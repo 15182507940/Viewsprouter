@@ -640,7 +640,19 @@ def chat():
     sample_label = sample_names.get(page_state.get("sample", ""), "未选择")
     page_status = f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，选了「{sample_label}」样例。"
 
-    if ctx:
+    if page_state.get("stage") == "intake":
+        step = int(page_state.get("step") or 1)
+        sys_prompt = (
+            f"{project_ctx}\n\n"
+            "现在处于「检测前的了解阶段」，目标是让用户说清楚两件事："
+            "（1）他对自己现在刷视频/信息摄入状态的自我评价；（2）他希望这个产品帮他达成什么。\n"
+            f"用户刚回答了第 {step} 个问题。请先用一句自然的话回应他（可以引用他自己的原话），"
+            + ("然后追问第 2 个问题：他更想要「少刷一点」还是「刷到的东西真能用上」，可以给两个选项帮他表达。"
+               if step < 2 else
+               "然后告诉他情况已经了解，可以挑一个数据来源、点「开始检测」。")
+            + "\n要求：口语化，像朋友聊天，2-3 句、总共不超过 90 字；不要提指标、不要提报告、不要列要点、不要用感叹号堆情绪。"
+        )
+    elif ctx:
         m = ctx["metrics"]
         sys_prompt = (
             f"{project_ctx}\n\n"
