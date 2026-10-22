@@ -58,6 +58,7 @@
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
     modeBadge: $("modeBadge"), startHint: $("startHint"), intakeHint: $("intakeHint"),
     reportCol: $("reportCol"), quickReplies: $("quickReplies"), skipIntake: $("skipIntake"),
+    importBtn: $("importBtn"), importInput: $("importInput"), tmplLink: $("tmplLink"),
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
   };
   let pendingFiles = [];
@@ -256,6 +257,85 @@
     );
   });
 
+  /* ================= 导入任意平台的观看记录 ================= */
+  function decodeCsv(buf) {
+    // Excel 导出的 CSV 常见 GBK，先按 UTF-8 严格解码，失败再退回 GBK
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    } catch (e) {
+      try { return new TextDecoder("gbk").decode(buf); } catch (e2) {
+        return new TextDecoder("utf-8").decode(buf);
+      }
+    }
+  }
+
+  function importStats(d) {
+    const bits = [`${d.count} 条记录`];
+    if (d.span) bits.push(`跨度 ${d.span}`);
+    if (d.categories) bits.push(`${d.categories} 个分类`);
+    if (d.platforms && d.platforms.length) bits.push(`平台 ${d.platforms.join("/")}`);
+    return bits.join(" · ");
+  }
+
+  async function uploadImport(file) {
+    const p = pushMsg("agent", "正在解析 " + file.name + " …", true);
+    try {
+      const buf = await file.arrayBuffer();
+      const text = decodeCsv(buf);
+      const r = await fetch(API + "/api/import-records", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv_text: text, filename: file.name }),
+      });
+      const d = await r.json();
+      p.classList.remove("typing");
+      if (!d.ok) {
+        p.textContent = "导入失败：" + (d.error || "未知错误") +
+          "\n\n需要 9 列表头：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished" +
+          "\n点左边「下载导入模板 CSV」可以拿到一份可直接改的样例。";
+        return;
+      }
+      currentSample = "imported";
+      dataReady = true;
+      analyzed = false;
+      el.statusText.textContent = "导入数据就绪";
+      [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
+      pushMsg("agent",
+        `导入成功：${importStats(d)}。` +
+        (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
+        "\n\n" + (intakeAnswers.length >= 1 || skippedIntake
+          ? "「开始检测」已经点亮，点它出报告。"
+          : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));
+      updateStartState();
+    } catch (e) {
+      p.classList.remove("typing");
+      p.textContent = "导入请求失败：" + e;
+    }
+    el.chatLog.scrollTop = el.chatLog.scrollHeight;
+  }
+
+  if (el.importBtn && el.importInput) {
+    el.importBtn.addEventListener("click", () => el.importInput.click());
+    el.importInput.addEventListener("change", () => {
+      const f = el.importInput.files && el.importInput.files[0];
+      el.importInput.value = "";
+      if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { pushMsg("agent", "文件太大了（>8MB），请先精简一下。"); return; }
+      uploadImport(f);
+    });
+  }
+
+  if (el.tmplLink) {
+    el.tmplLink.addEventListener("click", () => {
+      fetch(API + "/api/import-template").then((r) => r.blob()).then((b) => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(b);
+        a.download = "minibuddy-import-template.csv";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      }).catch(() => pushMsg("agent", "模板下载失败，请确认后端已启动。"));
+    });
+  }
+
   if (el.skipIntake) {
     el.skipIntake.addEventListener("click", () => {
       skippedIntake = true;
@@ -377,7 +457,7 @@
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
-    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
+    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: "导入的记录", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
     pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
     el.startHint.textContent = "检测进行中…";
 

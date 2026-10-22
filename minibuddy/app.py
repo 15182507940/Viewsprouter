@@ -927,7 +927,7 @@ def import_template():
     """下载导入模板（含 9 列表头 + 两行示例）。"""
     return Response(
         "\ufeff" + IMPORT_TEMPLATE,
-        mimetype="text/csv; charset=utf-8",
+        content_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=minibuddy-import-template.csv"},
     )
 

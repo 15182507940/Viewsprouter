@@ -205,6 +205,7 @@ test_scripts = [
     ("test_bili_data.py", "B站数据链路（字段映射→CSV→引擎→报告）"),
     ("test_robustness.py", "鲁棒性（坏数据/缺依赖必须明确失败）"),
     ("test_confirm.py", "二次确认（拒绝/超时不误执行）"),
+    ("test_import.py", "导入记录（模板→导入→检测）"),
 ]
 all_test_ok = True
 for script, label in test_scripts:
