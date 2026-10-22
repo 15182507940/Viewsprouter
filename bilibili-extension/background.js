@@ -86,6 +86,53 @@ function jumpBack(query, biliTabId, closeBiliTab) {
 }
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+  /* 抖音：content script 把主世界的数据转发到本地后端
+   * 放在 background 发请求，才不受抖音页面的跨域策略限制。 */
+  if (msg.type === "mw-douyin-post") {
+    const body = msg.body || {};
+    (async function () {
+      let lastErr = "本地服务未启动";
+      for (const base of BACKENDS) {
+        try {
+          const r = await fetch(base + msg.path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = await r.json();
+          BACKEND = base;
+          sendResponse({ ok: true, data: j });
+          return;
+        } catch (e) {
+          lastErr = String(e);
+        }
+      }
+      sendResponse({ ok: false, error: lastErr });
+    })();
+    return true;   // 异步响应
+  }
+
+  /* 抖音：把主世界脚本注入到页面（world:MAIN）
+   * 必须走 MAIN 世界，隔离世界里的 fetch 不会被抖音安全 SDK 接管，拿不到签名。 */
+  if (msg.type === "mw-inject-main-world") {
+    const tabId = sender.tab && sender.tab.id;
+    if (!tabId) {
+      sendResponse({ ok: false, error: "no tab" });
+      return true;
+    }
+    chrome.scripting.executeScript(
+      { target: { tabId: tabId }, world: "MAIN", files: [msg.file || "douyin_main.js"] },
+      function () {
+        if (chrome.runtime.lastError) {
+          sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+        } else {
+          sendResponse({ ok: true });
+        }
+      }
+    );
+    return true;   // 异步响应
+  }
+
   if (msg.type === "LOG") {
     log(msg.text);
     sendResponse({ ok: true });

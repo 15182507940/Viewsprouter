@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 from agent.llm import LLM
 from agent.executor import Executor
 import douyin_import
+import douyin_plugin
 from agent.loop import run as loop_run
 from agent.planner import plan
 from tools.read_records import ReadRecords
@@ -1003,16 +1004,16 @@ def import_template():
     )
 
 
-@app.route("/api/import-records", methods=["POST"])
-def import_records():
-    """导入任意平台的观看记录（抖音/小红书/手动整理），校验后注册为数据源。"""
-    data = request.get_json(force=True) or {}
-    csv_text = data.get("csv_text") or ""
-    label = _clean_text(data.get("filename") or "导入记录", 30)
-    rows, err, meta = _parse_import(csv_text)
+def _ingest(text, label):
+    """把一份记录文本（CSV/JSON）落盘并注册为当前数据源。
+
+    扫码采集和文件导入共用这一条链路，保证两条入口的分析结果完全一致。
+    返回 (payload, error, stats)；stats 是给采集状态机看的精简版。
+    """
+    rows, err, meta = _parse_import(text)
     if err:
         print(f"[导入] 失败：{err}")
-        return jsonify({"ok": False, "error": err})
+        return None, err, {}
 
     path = os.path.join(WORKSPACE, "imported_records.csv")
     import csv as _csv
@@ -1043,7 +1044,76 @@ def import_records():
         payload["parts"] = meta.get("parts") or {}
         payload["skipped"] = meta.get("skipped") or {}
         payload["warnings"] = meta.get("warnings") or []
+    return payload, None, payload
+
+
+@app.route("/api/import-records", methods=["POST"])
+def import_records():
+    """导入任意平台的观看记录（抖音/小红书/手动整理），校验后注册为数据源。"""
+    data = request.get_json(force=True) or {}
+    csv_text = data.get("csv_text") or ""
+    label = _clean_text(data.get("filename") or "导入记录", 30)
+    payload, err, _ = _ingest(csv_text, label)
+    if err:
+        return jsonify({"ok": False, "error": err})
     return jsonify(payload)
+
+
+# ---------------------------------------------------------------- 抖音扫码采集（插件协作）
+# 由浏览器插件在用户自己的抖音页面里读码 + 采集，后端只收状态、收数据。
+# 原因：自动化启动的浏览器会被抖音判定为陌生环境，登录弹窗不生成二维码（实测）。
+@app.route("/api/douyin/pending")
+def douyin_pending():
+    """插件启动时问一句：现在有人在等抖音数据吗？（避免用户平时刷抖音被打扰）"""
+    return jsonify({"ok": True, "pending": douyin_plugin.is_pending()})
+
+
+@app.route("/api/douyin/login/start", methods=["POST"])
+def douyin_login_start():
+    """用户点了「抖音」：标记等待中，前端据此新开一个抖音标签页。"""
+    return jsonify({"ok": True, **douyin_plugin.start()})
+
+
+@app.route("/api/douyin/login/status")
+def douyin_login_status():
+    """前端轮询：waiting_qr / qr_ready / waiting_scan / collecting / importing / ready / error。"""
+    return jsonify({"ok": True, **douyin_plugin.snapshot()})
+
+
+@app.route("/api/douyin/login/cancel", methods=["POST"])
+def douyin_login_cancel():
+    return jsonify({"ok": True, **douyin_plugin.cancel()})
+
+
+@app.route("/api/douyin/qr", methods=["POST"])
+def douyin_qr():
+    """插件上报二维码（data:image/png;base64）。"""
+    d = request.get_json(force=True) or {}
+    return jsonify({"ok": True, **douyin_plugin.set_qr(
+        image=d.get("image") or "",
+        fallback=bool(d.get("fallback")),
+        text=d.get("text") or "",
+    )})
+
+
+@app.route("/api/douyin/plugin-status", methods=["POST"])
+def douyin_plugin_status():
+    """插件上报进度与错误。"""
+    d = request.get_json(force=True) or {}
+    return jsonify({"ok": True, **douyin_plugin.set_status(
+        d.get("stage") or "", d.get("text") or "")})
+
+
+@app.route("/api/douyin/collect", methods=["POST"])
+def douyin_collect():
+    """插件上报采集结果，走和文件导入完全相同的入库链路。"""
+    d = request.get_json(force=True) or {}
+    payload, err, stats = _ingest(json.dumps(d, ensure_ascii=False), "抖音扫码采集")
+    if err:
+        douyin_plugin.mark_error(err)
+        return jsonify({"ok": False, "error": err})
+    douyin_plugin.mark_ready(stats)
+    return jsonify({"ok": True, **stats})
 
 
 @app.route("/api/privacy")

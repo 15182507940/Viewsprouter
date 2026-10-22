@@ -283,18 +283,126 @@
     }
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
   });
-  douyinBtn.addEventListener("click", () => {
+  /* ---------- 抖音扫码采集（浏览器插件协作） ---------- */
+  const dyMask = $("dyMask"), dyQr = $("dyQr"), dyQrPh = $("dyQrPh");
+  const dyTitle = $("dyTitle"), dySteps = $("dySteps");
+  const dyCancel = $("dyCancel"), dyFallback = $("dyFallback");
+  let dyTimer = null, dyDone = false, dySecs = 0;
+
+  const DY_TEXT = {
+    idle: ["等待开始", ""],
+    waiting_qr: ["正在打开抖音…", "① 已打开抖音标签页   ② 等它把二维码传回来"],
+    qr_ready: ["请用抖音 App 扫码", "① 已打开抖音   ② 扫码登录   ③ 自动采集"],
+    waiting_scan: ["请用抖音 App 扫码登录", "① 已打开抖音   ② 扫码登录   ③ 自动采集"],
+    collecting: ["登录成功，正在采集…", "① 已扫码   ② 采集中   ③ 自动导入"],
+    importing: ["正在解析并写入…", "① 已扫码   ② 已采集   ③ 写入数据源"],
+    ready: ["采集完成", "① 已扫码   ② 已采集   ③ 已就绪"],
+    error: ["采集没成功", ""],
+  };
+
+  function dyRender(s) {
+    const t = DY_TEXT[s.state] || ["处理中…", ""];
+    dyTitle.textContent = t[0];
+    dySteps.textContent = s.message || t[1];
+    if (s.qr && dyQr.getAttribute("src") !== s.qr) {
+      dyQr.src = s.qr;
+      dyQr.hidden = false;
+      dyQrPh.hidden = true;
+    }
+    if (s.state === "error") {
+      dyQr.hidden = true;
+      dyQrPh.hidden = false;
+      dyQrPh.textContent = s.error || s.message || "未知错误";
+      dyFallback.hidden = false;
+    }
+    // 迟迟等不到二维码：多半是没装采集助手
+    if (s.state === "waiting_qr" && dySecs > 22 && dyQr.hidden) {
+      dyQrPh.textContent =
+        "没有收到抖音的二维码。\n\n" +
+        "通常是浏览器里还没装「MiniWorkBuddy 数据采集助手」：\n" +
+        "点左栏「安装浏览器插件」→ 解压 → 扩展页加载已解压的文件夹 → 刷新抖音页重试。\n\n" +
+        "已经装了就关掉抖音标签页，重新点一次「抖音」。";
+      dyFallback.hidden = false;
+    }
+  }
+
+  function dyClose() {
+    if (dyTimer) { clearInterval(dyTimer); dyTimer = null; }
+    dyMask.hidden = true;
+  }
+
+  async function dyPoll() {
+    dySecs += 1.5;
+    try {
+      const r = await fetch(API + "/api/douyin/login/status");
+      const s = await r.json();
+      dyRender(s);
+      if (s.state === "ready" && !dyDone) {
+        dyDone = true;
+        if (dyTimer) { clearInterval(dyTimer); dyTimer = null; }
+        setTimeout(dyClose, 700);
+        applyImported(s.stats || {}, "抖音扫码采集");
+      } else if (s.state === "error" && dyTimer) {
+        clearInterval(dyTimer);
+        dyTimer = null;
+      } else if (s.state === "idle" && dyTimer) {
+        clearInterval(dyTimer);
+        dyTimer = null;
+      }
+    } catch (e) {
+      if (dyTimer) { clearInterval(dyTimer); dyTimer = null; }
+      dyRender({ state: "error", error: "无法连接本地服务：" + e });
+    }
+  }
+
+  douyinBtn.addEventListener("click", async () => {
     if (!checkPrivacy()) return;
-    // 抖音官方没有开放「我的观看历史」接口（个人开发者申请不到网站应用），
-    // 所以走导出文件导入：工具导出的 JSON 直接选，后端自动识别并映射成统一记录。
+    dyDone = false;
+    dySecs = 0;
+    dyMask.hidden = false;
+    dyQr.hidden = true;
+    dyQr.removeAttribute("src");
+    dyQrPh.hidden = false;
+    dyQrPh.textContent = "正在打开抖音…";
+    dyFallback.hidden = true;
+    dyTitle.textContent = "正在打开抖音…";
+    dySteps.textContent = "① 打开抖音   ② 扫码登录   ③ 自动采集";
     pushMsg("agent",
-      "抖音数据导入 —— 选一个导出的 JSON 文件就行，不用转 CSV。\n\n" +
-      "① 用抖音数据导出工具（或官方「导出个人数据」）拿到 .json\n" +
-      "② 点下面按钮选中它，或直接把文件拖到页面上\n\n" +
-      "会自动识别观看历史 / 点赞 / 收藏，把话题映射成统一分类再算指标。\n" +
-      "现在打开文件选择框…");
-    if (el.importInput) el.importInput.click();
+      "抖音数据采集 —— 扫码即可，不用自己导出文件。\n\n" +
+      "① 会新开一个抖音标签页（你自己的浏览器，登录状态正常）\n" +
+      "② 二维码会显示在这个弹窗里，用抖音 App 扫\n" +
+      "③ 登录后自动读取观看历史 / 喜欢 / 收藏，写进数据源\n\n" +
+      "全程在本机完成，数据不上传。");
+
+    // 必须在用户手势里同步开窗，await 之后会被弹窗拦截
+    const win = window.open("https://www.douyin.com/", "mw_douyin_tab");
+
+    try {
+      const r = await fetch(API + "/api/douyin/login/start", { method: "POST" });
+      const s = await r.json();
+      dyRender(s);
+      if (dyTimer) clearInterval(dyTimer);
+      dyTimer = setInterval(dyPoll, 1500);
+      if (win) win.focus();          // 让抖音页面拿到焦点，插件才好注入
+      window.focus();                // 焦点回到本页，二维码看得见
+    } catch (e) {
+      dyRender({ state: "error", error: "启动失败：" + e });
+    }
   });
+
+  if (dyCancel) {
+    dyCancel.addEventListener("click", () => {
+      dyClose();
+      fetch(API + "/api/douyin/login/cancel", { method: "POST" }).catch(() => {});
+    });
+  }
+  if (dyFallback) {
+    dyFallback.addEventListener("click", () => {
+      dyClose();
+      pushMsg("agent", "改用手动导入：选一个抖音导出的 .json，或者 9 列 CSV 都行。");
+      if (el.importInput) el.importInput.click();
+    });
+  }
   installExtBtn.addEventListener("click", () => {
     const url = (ONLINE ? API : "") + "/api/extension";
     fetch(url).then((r) => r.blob()).then((blob) => {
@@ -340,6 +448,26 @@
     return bits.join(" · ");
   }
 
+  /* 数据就绪后的统一收尾：扫码采集和文件导入共用，保证两条入口体验一致 */
+  function applyImported(d, sourceLabel) {
+    currentSample = "imported";
+    dataReady = true;
+    analyzed = false;
+    el.statusText.textContent = (sourceLabel || "导入") + "数据就绪";
+    [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
+    const warn = (d.warnings && d.warnings.length)
+      ? "\n\n" + d.warnings.map((w) => "说明：" + w).join("\n")
+      : "";
+    pushMsg("agent",
+      `${sourceLabel || "导入"}成功：${importStats(d)}。` +
+      (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
+      warn +
+      "\n\n" + (intakeAnswers.length >= 1 || skippedIntake
+        ? "「开始检测」已经点亮，点它出报告。"
+        : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));
+    updateStartState();
+  }
+
   async function uploadImport(file) {
     const p = pushMsg("agent", "正在解析 " + file.name + " …", true);
     try {
@@ -359,22 +487,7 @@
           "\n点左边「下载导入模板 CSV」可以拿到一份可直接改的样例。";
         return;
       }
-      currentSample = "imported";
-      dataReady = true;
-      analyzed = false;
-      el.statusText.textContent = "导入数据就绪";
-      [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
-      const warn = (d.warnings && d.warnings.length)
-        ? "\n\n" + d.warnings.map((w) => "说明：" + w).join("\n")
-        : "";
-      pushMsg("agent",
-        `导入成功：${importStats(d)}。` +
-        (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
-        warn +
-        "\n\n" + (intakeAnswers.length >= 1 || skippedIntake
-          ? "「开始检测」已经点亮，点它出报告。"
-          : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));
-      updateStartState();
+      applyImported(d, "导入");
     } catch (e) {
       p.classList.remove("typing");
       p.textContent = "导入请求失败：" + e;

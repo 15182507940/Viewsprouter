@@ -55,7 +55,7 @@
             </button>
             <button type="button" class="source-item" id="douyinBtn">
               <span class="source-ico">🎵</span>
-              <span class="source-txt"><b>抖音</b><em>拖入导出 JSON，自动解析</em></span>
+              <span class="source-txt"><b>抖音</b><em>扫码登录，自动采集</em></span>
             </button>
           </div>
           <button type="button" class="link-btn" id="tmplLink">下载导入模板 CSV</button>
@@ -133,6 +133,22 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div class="modal-mask" id="dyMask" hidden>
+    <div class="modal dy-modal" role="dialog" aria-modal="true" aria-labelledby="dyTitle">
+      <div class="modal-title" id="dyTitle">请用抖音 App 扫码</div>
+      <div class="dy-qr-wrap">
+        <img id="dyQr" class="dy-qr" alt="抖音登录二维码" hidden>
+        <div class="dy-qr-ph" id="dyQrPh">正在获取二维码…</div>
+      </div>
+      <div class="dy-steps" id="dySteps"></div>
+      <div class="dy-tip">扫码后会自动读取你自己的观看记录，数据只在本机处理。</div>
+      <div class="modal-actions">
+        <button type="button" class="modal-btn ghost" id="dyFallback" hidden>改用手动导入</button>
+        <button type="button" class="modal-btn ghost" id="dyCancel">取消</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal-mask" id="confirmMask" hidden>
