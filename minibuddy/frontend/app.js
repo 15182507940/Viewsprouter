@@ -284,13 +284,16 @@
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
   });
   douyinBtn.addEventListener("click", () => {
-    // 抖音没有可用的历史接口（网页版无观看历史页），只能走导入
+    if (!checkPrivacy()) return;
+    // 抖音官方没有开放「我的观看历史」接口（个人开发者申请不到网站应用），
+    // 所以走导出文件导入：工具导出的 JSON 直接选，后端自动识别并映射成统一记录。
     pushMsg("agent",
-      "抖音没有公开的观看历史接口，网页版也没有历史页面，所以不支持自动采集。\n\n" +
-      "可用方式：\n" +
-      "① App 里申请「导出个人数据」→ 把压缩包里的记录整理成 CSV\n" +
-      "② 或者直接用「📁 导入记录」上传你已有的 CSV\n\n" +
-      "格式：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished");
+      "抖音数据导入 —— 选一个导出的 JSON 文件就行，不用转 CSV。\n\n" +
+      "① 用抖音数据导出工具（或官方「导出个人数据」）拿到 .json\n" +
+      "② 点下面按钮选中它，或直接把文件拖到页面上\n\n" +
+      "会自动识别观看历史 / 点赞 / 收藏，把话题映射成统一分类再算指标。\n" +
+      "现在打开文件选择框…");
+    if (el.importInput) el.importInput.click();
   });
   installExtBtn.addEventListener("click", () => {
     const url = (ONLINE ? API : "") + "/api/extension";
@@ -350,7 +353,9 @@
       p.classList.remove("typing");
       if (!d.ok) {
         p.textContent = "导入失败：" + (d.error || "未知错误") +
-          "\n\n需要 9 列表头：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished" +
+          "\n\n支持两种文件：\n" +
+          "· 抖音导出工具生成的 .json —— 直接选，不用改\n" +
+          "· 9 列 CSV：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished" +
           "\n点左边「下载导入模板 CSV」可以拿到一份可直接改的样例。";
         return;
       }
@@ -359,9 +364,13 @@
       analyzed = false;
       el.statusText.textContent = "导入数据就绪";
       [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
+      const warn = (d.warnings && d.warnings.length)
+        ? "\n\n" + d.warnings.map((w) => "说明：" + w).join("\n")
+        : "";
       pushMsg("agent",
         `导入成功：${importStats(d)}。` +
         (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
+        warn +
         "\n\n" + (intakeAnswers.length >= 1 || skippedIntake
           ? "「开始检测」已经点亮，点它出报告。"
           : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));

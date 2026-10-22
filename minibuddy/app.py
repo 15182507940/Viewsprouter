@@ -28,6 +28,7 @@ sys.path.insert(0, HERE)
 
 from agent.llm import LLM
 from agent.executor import Executor
+import douyin_import
 from agent.loop import run as loop_run
 from agent.planner import plan
 from tools.read_records import ReadRecords
@@ -907,22 +908,58 @@ def _norm_dt(s):
     return s
 
 
+def _parse_douyin_json(text):
+    """抖音导出的 JSON → 9 列记录。返回 (rows, error, meta)。"""
+    try:
+        parsed, meta = douyin_import.parse_text(text)
+    except Exception as exc:                              # 解析器自身异常也不能让接口 500
+        return None, f"JSON 解析失败：{exc}", {}
+    if not parsed:
+        return None, meta.get("error") or "JSON 里没有可用的观看记录", meta
+
+    rows = []
+    for r in parsed:
+        rows.append({
+            "title": _clean_text(r["title"]),
+            "platform": _clean_text(r["platform"]) or "抖音",
+            "category": _clean_text(r["category"]) or "其他",
+            "duration_sec": int(r.get("duration_sec") or 0),
+            "watched_sec": int(r.get("watched_sec", -1)),
+            "watched_at": _norm_dt(r.get("watched_at")),
+            "liked": int(r.get("liked") or 0),
+            "saved": int(r.get("saved") or 0),
+            "finished": int(r.get("finished") or 0),
+            "author": _clean_text(r.get("author")) or "未知",
+            "author_mid": 0, "device": 0, "videos": 0,
+            "source": _clean_text(r.get("source")) or "history",
+        })
+    return rows, None, meta
+
+
 def _parse_import(text):
-    """解析用户导入的 CSV。返回 (rows, error)。"""
+    """解析用户导入的记录文件（CSV 或 JSON）。返回 (rows, error, meta)。
+
+    JSON 走抖音解析器：它同时兼容第三方导出工具格式和任意嵌套结构（字段嗅探）。
+    """
     import csv as _csv
     import io
     text = (text or "").lstrip("\ufeff")
     if not text.strip():
-        return None, "文件是空的"
+        return None, "文件是空的", {}
+    head = text.lstrip()[:1]
+    if head in ("{", "["):
+        rows, err, meta = _parse_douyin_json(text)
+        return rows, err, meta
     try:
         reader = _csv.DictReader(io.StringIO(text))
         fields = [f.strip() for f in (reader.fieldnames or [])]
         raw_rows = list(reader)
     except Exception as e:
-        return None, f"CSV 解析失败：{e}"
+        return None, f"CSV 解析失败：{e}", {}
     missing = [f for f in IMPORT_REQUIRED if f not in fields]
     if missing:
-        return None, (f"缺少必需列：{', '.join(missing)}。需要这 9 列：{', '.join(IMPORT_REQUIRED)}")
+        return None, (f"缺少必需列：{', '.join(missing)}。需要这 9 列：{', '.join(IMPORT_REQUIRED)}"
+                      f"（如果是抖音导出的 JSON，直接把文件拖进来即可，不用转 CSV）"), {}
 
     rows = []
     for r in raw_rows:
@@ -945,8 +982,8 @@ def _parse_import(text):
             "source": (_clean_text(r.get("source")) or "history"),
         })
     if not rows:
-        return None, "文件里没有可用的记录（title 列不能为空）"
-    return rows, None
+        return None, "文件里没有可用的记录（title 列不能为空）", {}
+    return rows, None, {}
 
 
 def _num(v):
@@ -972,7 +1009,7 @@ def import_records():
     data = request.get_json(force=True) or {}
     csv_text = data.get("csv_text") or ""
     label = _clean_text(data.get("filename") or "导入记录", 30)
-    rows, err = _parse_import(csv_text)
+    rows, err, meta = _parse_import(csv_text)
     if err:
         print(f"[导入] 失败：{err}")
         return jsonify({"ok": False, "error": err})
@@ -996,11 +1033,17 @@ def import_records():
             span = ""
     cats = sorted({r["category"] for r in rows})
     print(f"[导入] {label}：{len(rows)} 条，{len(cats)} 个分类，跨度 {span or '未知'}")
-    return jsonify({
+    payload = {
         "ok": True, "count": len(rows), "span": span,
         "categories": len(cats), "category_preview": cats[:8],
         "platforms": sorted({r["platform"] for r in rows}), "path": path,
-    })
+    }
+    if meta:
+        # JSON 来源特有的说明：哪些分区纳入了、哪些跳过了、多少条认不出分类
+        payload["parts"] = meta.get("parts") or {}
+        payload["skipped"] = meta.get("skipped") or {}
+        payload["warnings"] = meta.get("warnings") or []
+    return jsonify(payload)
 
 
 @app.route("/api/privacy")
