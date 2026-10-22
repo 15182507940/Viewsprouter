@@ -667,6 +667,7 @@ body {
   line-height: 1.7;
   padding: 0 12px;
   word-break: break-word;
+  white-space: pre-line;
 }
 .dy-qr-ph[hidden] { display: none; }
 .dy-steps {

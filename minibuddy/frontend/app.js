@@ -371,40 +371,75 @@
     }
   }
 
+  /* 主路径：优先连用户自己已登录的浏览器（它有你真实的登录态，抖音不当它是机器人）。
+     连不上才退回弹窗里的授权指引 / 粘贴脚本 / 导入文件。 */
   douyinBtn.addEventListener("click", async () => {
     if (!checkPrivacy()) return;
     dyDone = false;
     dySecs = 0;
     dyAltOpened = false;
+
+    let live = null;
+    try {
+      live = await fetch(API + "/api/douyin/live/status").then((r) => r.json());
+    } catch (e) { /* 本地服务异常 → 走兜底弹窗 */ }
+
+    if (live && live.ready) {
+      const label = live.ready_label || "浏览器";
+      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据…`, true);
+      let decided = false;
+      try {
+        const r = await fetch(API + "/api/douyin/live/collect", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ browser: live.ready_id || "" }),
+        });
+        const d = await r.json();
+        p.classList.remove("typing");
+        if (d.ok) {
+          p.textContent = `已从 ${label} 读到抖音数据，正在解析…`;
+          applyImported(d, "抖音浏览器采集");
+          return;
+        }
+        if (d.need_login) {
+          p.textContent = `抖音还没登录。已经在 ${label} 里打开抖音页面了，登录完再点一次「抖音」就行 —— 之后都不用再登录。`;
+          return;
+        }
+        p.textContent = "自动读取没成功：" + (d.error || "未知原因") +
+          "\n\n下面给你两条备用路径，随便选一条都能拿到数据。";
+      } catch (e) {
+        p.classList.remove("typing");
+        p.textContent = "连接浏览器失败：" + e + "\n下面给你备用路径。";
+      }
+      if (!decided) { /* 继续走兜底 */ }
+    }
+
+    // 兜底：弹窗给出「一次性授权」和「粘贴脚本」两条路
     dyMask.hidden = false;
     dyQr.hidden = true;
     dyQr.removeAttribute("src");
     dyQrPh.hidden = false;
-    dyQrPh.textContent = "正在打开抖音…";
-    dyFallback.hidden = true;
-    dyTitle.textContent = "正在打开抖音…";
-    dySteps.textContent = "① 打开抖音   ② 扫码登录   ③ 自动采集";
+    dyQrPh.textContent =
+      "① 在你已登录抖音的浏览器里打开：\n" +
+      "edge://inspect/#remote-debugging\n\n" +
+      "② 勾上「允许远程调试」\n\n" +
+      "③ 回来再点一次「抖音」";
+    dyFallback.hidden = false;
+    dyTitle.textContent = live && live.browsers && live.browsers.length
+      ? "让你的浏览器允许读取（只需一次）"
+      : "先装个浏览器再用";
+    dySteps.textContent = "授权后就是全自动，不用扫码、不用选文件";
+    if (dyAltBody) dyAltBody.hidden = false;
+    if (dyAltToggle) dyAltToggle.textContent = "收起备用方案";
+    dyAltOpened = true;
+
     pushMsg("agent",
-      "抖音数据采集 —— 扫码即可，不用自己导出文件。\n\n" +
-      "① 会新开一个抖音标签页（你自己的浏览器，登录状态正常）\n" +
-      "② 二维码会显示在这个弹窗里，用抖音 App 扫\n" +
-      "③ 登录后自动读取观看历史 / 喜欢 / 收藏，写进数据源\n\n" +
-      "全程在本机完成，数据不上传。");
-
-    // 必须在用户手势里同步开窗，await 之后会被弹窗拦截
-    const win = window.open("https://www.douyin.com/", "mw_douyin_tab");
-
-    try {
-      const r = await fetch(API + "/api/douyin/login/start", { method: "POST" });
-      const s = await r.json();
-      dyRender(s);
-      if (dyTimer) clearInterval(dyTimer);
-      dyTimer = setInterval(dyPoll, 1500);
-      if (win) win.focus();          // 让抖音页面拿到焦点，插件才好注入
-      window.focus();                // 焦点回到本页，二维码看得见
-    } catch (e) {
-      dyRender({ state: "error", error: "启动失败：" + e });
-    }
+      "抖音这条我换了做法：不再让程序另开一个浏览器（那样会被抖音当成机器人，二维码出不来），" +
+      "而是直接连接你现在用的浏览器 —— 里面已经是你自己的登录态。\n\n" +
+      "需要你做一次授权（仅一次）：\n" +
+      "① 浏览器地址栏输入 edge://inspect/#remote-debugging 回车\n" +
+      "② 勾上「允许远程调试」\n" +
+      "③ 回来再点一次「抖音」\n\n" +
+      "之后每次都是点一下就自动读数据。如果不想授权，弹窗下方有「复制采集脚本」，粘一次也行。");
   });
 
   if (dyCancel) {
@@ -1144,6 +1179,20 @@
   }
   renderQuick();
   el.identityInput.focus();
+
+  // 自动发现：本机已有导出文件就直接拿来用，用户不用选文件、不用点按钮。
+  // 只读扫描指定目录，导入过的按指纹记住，不会重复导入。
+  if (!_q.get("sample") && !_q.get("demo")) {
+    setTimeout(async () => {
+      try {
+        const d = await fetch(API + "/api/auto-discover", { method: "POST" })
+          .then((r) => r.json());
+        if (d && d.ok && d.auto) {
+          applyImported(d, "自动发现「" + d.file + "」");
+        }
+      } catch (e) { /* 本机没数据或服务没起，静默跳过 */ }
+    }, 1600);
+  }
   // 调试/彩排用：?demo=1 直接跑一遍 MOCK 全流程
   if (_q.get("demo") === "1") {
     setTimeout(() => {

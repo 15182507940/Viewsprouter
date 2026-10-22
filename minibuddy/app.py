@@ -30,6 +30,8 @@ from agent.llm import LLM
 from agent.executor import Executor
 import douyin_import
 import douyin_plugin
+import douyin_live
+import auto_discover
 from agent.loop import run as loop_run
 from agent.planner import plan
 from tools.read_records import ReadRecords
@@ -1114,6 +1116,88 @@ def douyin_collect():
         return jsonify({"ok": False, "error": err})
     douyin_plugin.mark_ready(stats)
     return jsonify({"ok": True, **stats})
+
+
+@app.route("/api/douyin/live/status")
+def douyin_live_status():
+    """检查用户浏览器能否直接连接（读 DevToolsActivePort，不需要预设端口）。"""
+    try:
+        browsers = douyin_live.find_browsers()
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e), "browsers": []})
+    ready = [b for b in browsers if b.get("debugging")]
+    return jsonify({
+        "ok": True,
+        "browsers": browsers,
+        "ready": bool(ready),
+        "ready_id": ready[0]["id"] if ready else "",
+        "ready_label": ready[0]["label"] if ready else "",
+    })
+
+
+@app.route("/api/douyin/live/collect", methods=["POST"])
+def douyin_live_collect():
+    """连接用户自己已登录的浏览器，在页面主世界采集，再走统一入库链路。
+
+    这是「用户只需要登录」那条路：浏览器里已登录就直接出数据；没登录就提示登录。
+    """
+    d = request.get_json(force=True) or {}
+    browser_id = _clean_text(d.get("browser") or "", 20) or None
+    payload, err, info = douyin_live.collect(browser_id)
+    if err:
+        print(f"[抖音·实时] 失败：{err}")
+        return jsonify({"ok": False, "error": err, **info})
+    stats_rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False), "抖音浏览器采集")
+    if err2:
+        return jsonify({"ok": False, "error": err2, **info})
+    print(f"[抖音·实时] {info.get('browser')}：{stats.get('count')} 条入队")
+    return jsonify({"ok": True, **info, **stats})
+
+
+@app.route("/api/auto-discover", methods=["POST"])
+def auto_discover_run():
+    """自动发现本机已有的导出文件并导入（用户不需要选文件）。
+
+    只读扫描约定目录，不移动、不删除；导入过的按指纹记录，不会重复导入。
+    """
+    root = os.path.abspath(os.path.join(HERE, ".."))
+    dirs = [
+        root,
+        os.path.join(root, "新增工具"),
+        os.path.join(os.path.expanduser("~"), "Downloads"),
+    ]
+    state_path = os.path.join(WORKSPACE, "discovered.json")
+    try:
+        pending, state = auto_discover.find_new(dirs, state_path)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e), "scanned": dirs})
+
+    for item in pending:
+        rows, meta = auto_discover.probe(item["path"], _parse_import)
+        auto_discover.mark_seen(state_path, state, item["fingerprint"])
+        if not rows:
+            continue
+        try:
+            with open(item["path"], "rb") as f:
+                raw = f.read(auto_discover.MAX_SIZE)
+            for enc in ("utf-8-sig", "utf-8", "gbk", "gb18030"):
+                try:
+                    text = raw.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+        except Exception:
+            continue
+        result, err, stats = _ingest(text, item["name"])
+        if err:
+            continue
+        print(f"[自动发现] {item['name']}：{stats.get('count')} 条")
+        return jsonify({"ok": True, "auto": True, "file": item["name"],
+                        "path": item["path"], **stats})
+
+    return jsonify({"ok": True, "auto": False, "scanned": dirs,
+                    "pending": len(pending)})
+
 
 
 @app.route("/api/privacy")
