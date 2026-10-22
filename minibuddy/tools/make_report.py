@@ -79,10 +79,14 @@ class MakeReport(Tool):
         dist_str = " · ".join(f"{k} {v*100:.0f}%" for k, v in cat_dist.items())
         hist_n = m.get("history_count", m.get("total", 0))
         fav_n = m.get("fav_count", 0)
+        # 措辞跟随平台：B站说「分区/UP 主」，抖音说「分类/创作者」
+        _plats = " ".join(m.get("platforms") or [])
+        cat_word = "分类" if "抖音" in _plats else "分区"
+        author_word = "创作者" if "抖音" in _plats else "UP 主"
         src_bits = [f"观看 {hist_n} 条" + (f" + 收藏夹 {fav_n} 条" if fav_n else ""),
-                    f"{len(cat_dist)} 个分区"]
+                    f"{len(cat_dist)} 个{cat_word}"]
         if m.get("author_count"):
-            src_bits.append(f"{m['author_count']} 位 UP 主")
+            src_bits.append(f"{m['author_count']} 位{author_word}")
         if m.get("days_span"):
             span = f"{m['days_span']} 天"
             if m.get("date_first") and m.get("date_last"):

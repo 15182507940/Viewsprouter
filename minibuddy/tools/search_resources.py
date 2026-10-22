@@ -177,10 +177,14 @@ class SearchResources(Tool):
                 "why": f"他是你重复最多的作者，「{top_cat}」占你 {top_pct*100:.0f}% 的观看",
             })
         else:
+            # 抖音等来源没有观看进度，不能说「平均只停留 0 秒」，换成不依赖该字段的理由
+            why = (f"你现在每条平均只停留 {avg_watch:.0f} 秒，需要一次完整的注意力"
+                   if ev.get("watch_progress_available") and avg_watch
+                   else f"「{top_cat}」占你 {top_pct*100:.0f}% 的观看，但多是短切片，需要一次完整的")
             resources.append({
                 "who": f"{name}搜「{top_cat}」",
                 "what": "按「最多播放」排序，挑 1 条 20 分钟以上的看完",
-                "why": f"你现在每条平均只停留 {avg_watch:.0f} 秒，需要一次完整的注意力",
+                "why": why,
             })
         resources.append({
             "who": f"{name}搜「{low_cat}」",

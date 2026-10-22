@@ -42,6 +42,15 @@ class ComputeMetrics(Tool):
         if "error" in metrics:
             return {"ok": False, "fatal": True, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
 
+        # 引擎不算平台，这里补上：报告要靠它决定说「分区/UP 主」还是「分类/创作者」
+        try:
+            import csv as _csv
+            with open(path, encoding="utf-8-sig") as fh:
+                seen = {(row.get("platform") or "").strip() for row in _csv.DictReader(fh)}
+            metrics["platforms"] = sorted(p for p in seen if p)
+        except Exception:
+            metrics["platforms"] = []
+
         # 五项指标只依赖 分类/作者/观看时间/是否收藏，这几个字段各平台都能稳定拿到；
         # 完播率因依赖不可靠的观看进度已被移除，不再告警。
         total = metrics.get("total", 0)

@@ -87,6 +87,8 @@ def build(path, metrics=None, limit=5):
         "saved_titles": saved_titles[:3],
         "short_video_ratio": round(short_cnt / n, 3),
         "avg_watched_sec": round(watched_sum / watched_cnt, 1) if watched_cnt else 0,
+        # 抖音等平台不提供单条观看进度（watched_sec=-1），此时不能把 0 当成「看了 0 秒」
+        "watch_progress_available": watched_cnt > 0,
         "platforms": [p for p, c in plats.most_common() if p],
         "days_span": m.get("days_span", 0),
         "device_dist": {k: round(v / n, 3) for k, v in devices.most_common()},
@@ -97,11 +99,15 @@ def to_prompt(ev):
     """把证据压成一段中文事实清单，直接塞进提示词。"""
     if not ev:
         return "（没有可用的原始记录，只能基于五项指标作答）"
+    # 措辞跟随来源平台：B站说「分区/UP 主」，抖音说「分类/创作者」
+    is_douyin = "抖音" in (ev.get("platforms") or [])
+    cat_word = "分类" if is_douyin else "分区"
+    author_word = "创作者" if is_douyin else "UP 主"
     lines = [
-        f"- 记录总数：{ev['total']} 条；覆盖 {ev['category_count']} 个分区、{ev['author_count']} 位 UP 主"
+        f"- 记录总数：{ev['total']} 条；覆盖 {ev['category_count']} 个{cat_word}、{ev['author_count']} 位{author_word}"
         + (f"；时间跨度 {ev['days_span']} 天" if ev.get("days_span") else ""),
-        "- 观看最多的分区：" + "、".join(f"{k} {v*100:.0f}%" for k, v in ev["top_categories"]),
-        "- 观看最多的 UP 主：" + "、".join(f"{k}（{c} 条）" for k, c, _ in ev["top_authors"]),
+        f"- 观看最多的{cat_word}：" + "、".join(f"{k} {v*100:.0f}%" for k, v in ev["top_categories"]),
+        f"- 观看最多的{author_word}：" + "、".join(f"{k}（{c} 条）" for k, c, _ in ev["top_authors"]),
     ]
     if ev.get("device_dist"):
         lines.append("- 观看设备：" + "、".join(f"{k} {v*100:.0f}%" for k, v in ev["device_dist"].items()))
@@ -111,5 +117,12 @@ def to_prompt(ev):
     if ev.get("saved_count"):
         lines.append(f"- 收藏了 {ev['saved_count']} 条（占 {ev.get('save_rate',0)*100:.0f}%）"
                      + ("，例如：" + "、".join(f"《{t}》" for t in ev["saved_titles"]) if ev["saved_titles"] else ""))
-    lines.append(f"- 60 秒以内短视频占 {ev['short_video_ratio']*100:.0f}%；有点击记录的平均观看 {ev['avg_watched_sec']} 秒")
+    if ev.get("watch_progress_available"):
+        lines.append(f"- 60 秒以内短视频占 {ev['short_video_ratio']*100:.0f}%；"
+                     f"有点击记录的平均观看 {ev['avg_watched_sec']} 秒")
+    else:
+        # 抖音这类来源没有单条观看进度，说「平均 0 秒」会让模型编出「看完就划走」的结论
+        lines.append(f"- 60 秒以内短视频占 {ev['short_video_ratio']*100:.0f}%"
+                     "；该数据源不提供单条观看进度，无法判断每条是否看完，"
+                     "不要推测观看时长或完播情况")
     return "\n".join(lines)
