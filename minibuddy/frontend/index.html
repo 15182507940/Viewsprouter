@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MiniWorkBuddy · 信息茧房检测</title>
-  <link rel="stylesheet" href="style.css?v=20261026a">
+  <title>Viewsprouter · 信息茧房检测</title>
+  <link rel="stylesheet" href="style.css?v=202610290111">
 </head>
 <body>
   <div class="app" data-phase="intake">
@@ -20,11 +20,13 @@
           </svg>
         </div>
         <div class="brand-text">
-          <h1>MiniWorkBuddy</h1>
+          <h1>Viewsprouter</h1>
           <p>看清你每天在被什么喂 · 一份可执行的信息体检报告</p>
         </div>
       </div>
       <div class="topbar-right">
+        <button type="button" class="guide-open desk-btn" id="deskBtn" hidden
+                title="在桌面创建一个打开本产品的快捷方式">桌面图标</button>
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
         <span class="status-dot" id="statusDot"></span>
         <span class="status-text" id="statusText">先聊聊你的情况</span>
@@ -50,29 +52,7 @@
               <span class="source-ico">🎵</span>
               <span class="source-txt"><b>抖音</b><em id="dyRangeHint">点击选择时间范围</em></span>
             </button>
-            <!-- 这两个是轻量入口，压缩成一行，把纵向空间留给「开始检测」 -->
-            <div class="source-row">
-              <button type="button" class="source-item compact" id="sampleBtn" title="离线演示，不联网">
-                <span class="source-ico">🧪</span>
-                <span class="source-txt"><b>样例</b></span>
-              </button>
-              <button type="button" class="source-item compact" id="importBtn" title="CSV / JSON，任意平台">
-                <span class="source-ico">📁</span>
-                <span class="source-txt"><b>导入</b></span>
-              </button>
-            </div>
-            <!-- 样例其实有两种：茧房型 / 均衡型。之前用 window.confirm 让用户「确定=茧房、取消=均衡」，
-                 没人看得懂「取消」居然也是一种选择，改成展开两张卡片。 -->
-            <div class="sample-pick" id="samplePick" hidden>
-              <button type="button" class="sample-opt" data-sample="cocoon">
-                <b>茧房型</b><em>娱乐占 83% · 深夜刷 · 收藏失控</em>
-              </button>
-              <button type="button" class="sample-opt" data-sample="balanced">
-                <b>均衡型</b><em>六分区均衡 · 时段分散 · 收藏克制</em>
-              </button>
-            </div>
           </div>
-          <button type="button" class="link-btn" id="tmplLink">下载导入模板 CSV</button>
         </div>
 
         <div class="side-block">
@@ -139,7 +119,6 @@
             <textarea id="identityInput" rows="2" spellcheck="false" placeholder="说说你的情况，或者随时提问…也可以让我导出 Word / Excel"></textarea>
             <div class="input-actions">
               <input type="file" id="fileInput" multiple style="display:none">
-              <input type="file" id="importInput" accept=".csv,.txt,.json" style="display:none">
               <button type="button" id="uploadBtn" class="upload-btn" title="上传附件">📎</button>
               <button type="button" id="sendBtn" class="send-btn">发送 <kbd>↵</kbd></button>
             </div>
@@ -183,7 +162,7 @@
 
       <div class="dy-alt" id="dyAlt">
         <button type="button" class="dy-alt-toggle" id="dyAltToggle">
-          没装插件？点这里用另一条路
+          想自己跑一遍？点这里
         </button>
         <div class="dy-alt-body" id="dyAltBody" hidden>
           <p class="dy-alt-p">不用装任何东西，两步：</p>
@@ -197,7 +176,6 @@
       </div>
 
       <div class="modal-actions">
-        <button type="button" class="modal-btn ghost" id="dyFallback" hidden>改用手动导入</button>
         <button type="button" class="modal-btn ghost" id="dyCancel">取消</button>
       </div>
     </div>
@@ -310,6 +288,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261026a"></script>
+  <script src="app.js?v=202610290111"></script>
 </body>
 </html>

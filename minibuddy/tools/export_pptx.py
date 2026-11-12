@@ -218,9 +218,9 @@ def table_slide(title, columns, rows, page, total, color):
 # ---------- 包内固定部件 ----------
 
 _THEME = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="MiniWorkBuddy">
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Viewsprouter">
 <a:themeElements>
-<a:clrScheme name="MiniWorkBuddy">
+<a:clrScheme name="Viewsprouter">
 <a:dk1><a:srgbClr val="1F2A28"/></a:dk1>
 <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
 <a:dk2><a:srgbClr val="354744"/></a:dk2>
@@ -234,13 +234,13 @@ _THEME = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <a:hlink><a:srgbClr val="1A73E8"/></a:hlink>
 <a:folHlink><a:srgbClr val="7B4FA8"/></a:folHlink>
 </a:clrScheme>
-<a:fontScheme name="MiniWorkBuddy">
+<a:fontScheme name="Viewsprouter">
 <a:majorFont><a:latin typeface="微软雅黑"/><a:ea typeface="微软雅黑"/><a:cs typeface=""/>
 <a:font script="Hans" typeface="微软雅黑"/></a:majorFont>
 <a:minorFont><a:latin typeface="微软雅黑"/><a:ea typeface="微软雅黑"/><a:cs typeface=""/>
 <a:font script="Hans" typeface="微软雅黑"/></a:minorFont>
 </a:fontScheme>
-<a:fmtScheme name="MiniWorkBuddy">
+<a:fmtScheme name="Viewsprouter">
 <a:fillStyleLst>
 <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
 <a:solidFill><a:schemeClr val="phClr"><a:tint val="50000"/></a:schemeClr></a:solidFill>
@@ -290,8 +290,8 @@ _CORE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
  xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/"
  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-<dc:title>{title}</dc:title><dc:creator>MiniWorkBuddy</dc:creator>
-<cp:lastModifiedBy>MiniWorkBuddy</cp:lastModifiedBy>
+<dc:title>{title}</dc:title><dc:creator>Viewsprouter</dc:creator>
+<cp:lastModifiedBy>Viewsprouter</cp:lastModifiedBy>
 <dcterms:created xsi:type="dcterms:W3CDTF">{ts}</dcterms:created>
 <dcterms:modified xsi:type="dcterms:W3CDTF">{ts}</dcterms:modified>
 </cp:coreProperties>"""
@@ -370,7 +370,7 @@ def build_pptx_bytes(pages, title="", color=DEFAULT_COLOR):
     parts["[Content_Types].xml"] = _content_types(n)
     parts["_rels/.rels"] = _RELS_PKG
     ts = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ")
-    parts["docProps/core.xml"] = _CORE.format(title=_esc(title or "MiniWorkBuddy"), ts=ts)
+    parts["docProps/core.xml"] = _CORE.format(title=_esc(title or "Viewsprouter"), ts=ts)
     parts["ppt/presentation.xml"] = _presentation(n)
     parts["ppt/_rels/presentation.xml.rels"] = _presentation_rels(n)
     parts["ppt/presProps.xml"] = _PRES_PROPS
@@ -451,7 +451,7 @@ class ExportPptx(Tool):
             return {"ok": False, "summary": "没有可做成 PPT 的内容（title 和 slides 都是空的）。",
                     "data": {}, "artifacts": []}
         color = _color(theme_color)
-        date_text = "MiniWorkBuddy 生成 · " + datetime.datetime.now().strftime("%Y-%m-%d")
+        date_text = "Viewsprouter 生成 · " + datetime.datetime.now().strftime("%Y-%m-%d")
 
         # 先排好页序，才能把「第 n / 共 m 页」写进每页
         plan = []          # [(kind, payload_builder_input)]

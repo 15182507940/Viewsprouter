@@ -1,4 +1,4 @@
-/* MiniWorkBuddy 信息茧房检测 Agent 前端
+/* Viewsprouter 信息茧房检测 Agent 前端
  * 有后端时用 SSE 接真实主循环；纯前端打开时降级 MOCK。
  */
 (function () {
@@ -6,173 +6,6 @@
 
   const ONLINE = location.protocol.startsWith("http");
   const API = "";
-
-  /* ================= MOCK 数据（降级用） ================= */
-  // 注意：这里的 psych 必须跟后端 profile_psych 同格式（TYPE/FINDING/COST/MISMATCH/TURN），
-  // 否则离线演示时茧型卡会渲染不出来，一堆字段名直接摊在页面上。
-  const SAMPLES = {
-    cocoon: {
-      label: "茧房型样例", records: 180,
-      userNote: "茧房型 · 娱乐游戏占 78% · 深夜过半",
-      metrics: { entropy: 0.52, diversity: 0.30, repeat_rate: 0.83, night_ratio: 0.59, save_rate: 0.86 },
-      category_dist: { "娱乐": 0.83, "游戏": 0.11, "科技": 0.07 },
-      psych: "TYPE: 收藏当阅读型\n"
-        + "FINDING: 你这 180 条里，有 52 条是同一类东西：「萌宠搞笑」，28 天里有 27 天出现，而且全部来自「猫狗双全」一个人。后面接着的是「综艺现场」50 条、「爆笑瞬间」47 条。比如《萌宠搞笑｜经典回放》。\n"
-        + "COST: 你把「存下来」当成了「看过了」，收藏夹变成了待办清单。按这个结构，收藏了 154 条（占 86%），存下来的动作比看完多。\n"
-        + "MISMATCH: 你说自己停不下来，数据是同一件事，只是更具体：22 点以后有 116 条，最狠的一段 8 条挤在 22:06 到 22:41 之间。\n"
-        + "TURN: 打开收藏夹，从最早那条开始，只看一条；看完再决定它要不要留着。",
-      evidence: {
-        total: 180, days_span: 28, distinct_titles: 48, repeat_ratio: 0.733,
-        topic_clusters: [
-          { name: "萌宠搞笑", n: 52, share: 0.289, days: 27, author_n: 1, authors: ["猫狗双全"],
-            titles: ["萌宠搞笑｜经典回放", "萌宠搞笑｜这波操作我服", "萌宠搞笑｜同事发来的"] },
-          { name: "综艺现场", n: 50, share: 0.278, days: 26, author_n: 1, authors: ["综艺切片站"],
-            titles: ["综艺现场｜笑到打鸣", "综艺现场｜宿舍名场面", "综艺现场｜我妈以为我在学习"] },
-          { name: "爆笑瞬间", n: 47, share: 0.261, days: 23, author_n: 1, authors: ["沙雕图鉴"],
-            titles: ["爆笑瞬间｜经典回放", "爆笑瞬间｜期末周的室友", "爆笑瞬间｜这波操作我服"] },
-        ],
-        hour_slots: [
-          { slot: "上午 8–12 点", n: 14, cat: "娱乐", cat_n: 12 },
-          { slot: "午间 12–14 点", n: 9, cat: "娱乐", cat_n: 7 },
-          { slot: "下午 14–18 点", n: 21, cat: "娱乐", cat_n: 18 },
-          { slot: "晚上 18–22 点", n: 20, cat: "娱乐", cat_n: 15 },
-          { slot: "深夜 22–2 点", n: 116, cat: "娱乐", cat_n: 97 },
-        ],
-      },
-      pool: [
-        { label: "社会学", items: [
-          { who: "学院派Academia", fans_text: "162 万", space: "https://space.bilibili.com/96639395", video: { title: "【硬核社会学】996、内卷、打工人：马克思为什么是对的（上）", url: "https://www.bilibili.com/video/BV18z4y1C7rX", duration: "46:37", play_text: "709 万", fav_rate: 0.0594 } },
-          { who: "哈里大王", fans_text: "92.4 万", space: "https://space.bilibili.com/611092306", video: { title: "不合群？不想社交？社会学带你看清不合群的本质", url: "https://www.bilibili.com/video/BV1KPUZYTECq", duration: "25:51", play_text: "196 万", fav_rate: 0.0592 } },
-        ] },
-        { label: "生物与演化", items: [
-          { who: "龙女之声", fans_text: "195 万", space: "https://space.bilibili.com/18706318", video: { title: "这个王者明明超强却喜欢捡垃圾吃【龙女动物学15】软甲纲", url: "https://www.bilibili.com/video/BV1hz411i7cD", duration: "17:20", play_text: "498 万", fav_rate: 0.0256 } },
-          { who: "芳斯塔芙", fans_text: "499 万", space: "https://space.bilibili.com/72270557", video: { title: "【鬼谷闲谈】由癌细胞演化成的动物？", url: "https://www.bilibili.com/video/BV1Ze4y1t7Fe", duration: "14:12", play_text: "541 万", fav_rate: 0.0154 } },
-        ] },
-        { label: "物理与数学", items: [
-          { who: "毕导", fans_text: "843 万", space: "https://space.bilibili.com/254463269", video: { title: "【毕导】在这个简单的问题上，你学的教材可能一直是错的", url: "https://www.bilibili.com/video/BV1ZJ9CY4EzR", duration: "12:39", play_text: "1217 万", fav_rate: 0.0261 } },
-          { who: "尽整没用的", fans_text: "154 万", space: "https://space.bilibili.com/7428971", video: { title: "极致的物理学美感(序)", url: "https://www.bilibili.com/video/BV1HC4y1W7vX", duration: "9:35", play_text: "360 万", fav_rate: 0.0198 } },
-        ] },
-        { label: "数学与逻辑", items: [
-          { who: "漫士沉思录", fans_text: "152 万", space: "https://space.bilibili.com/266765166", video: { title: "全网最全！清华博士带你深入解读火柴人和数学的决斗（上）", url: "https://www.bilibili.com/video/BV1ou411t7Ho", duration: "19:10", play_text: "479 万", fav_rate: 0.0391 } },
-          { who: "两颗熟李子", fans_text: "12.1 万", space: "https://space.bilibili.com/594380494", video: { title: "这是你理解相对论的另一种方法", url: "https://www.bilibili.com/video/BV17P4y1V7BX", duration: "9:48", play_text: "483 万", fav_rate: 0.0548 } },
-        ] },
-        { label: "经济史", items: [
-          { who: "大蜡烛", fans_text: "104 万", space: "https://space.bilibili.com/3743849", video: { title: "一年血赚1000亿，世界最强医药公司发家资本史", url: "https://www.bilibili.com/video/BV1L7411g75v", duration: "10:57", play_text: "265 万", fav_rate: 0.0202 } },
-          { who: "十五喵金融", fans_text: "39.0 万", space: "https://space.bilibili.com/474849572", video: { title: "史上最昂贵实验：中国不复工，世界经济会崩吗？硬核数字告诉你", url: "https://www.bilibili.com/video/BV14E411n7eF", duration: "12:10", play_text: "193 万", fav_rate: 0.0117 } },
-        ] },
-      ],
-      resources: [
-        { who: "星球研究所", tag: "第一站 · 先看点好看的", step: 1, real: true, demo: true, platform: "B站",
-          fans_text: "580 万", why: "你 180 条里「娱乐」占 83%，这一站不换你爱看的形式，只换内容",
-          video: { title: "只有中国，才会在这种地方造桥 【新天工开物】", url: "https://www.bilibili.com/video/BV1fXnXzJETg",
-                   duration: "10:07", play_text: "1019 万", fav_text: "24.3 万", fav_rate: 0.0238 } },
-        { who: "大象放映室", tag: "第二站 · 把这件事讲透", step: 2, real: true, demo: true, platform: "B站",
-          fans_text: "529 万", why: "同一件事，换个把它讲透的人；短片负责让你入迷，长片负责让你懂",
-          video: { title: "1998年之后，中国洪水为什么再没造成特大伤亡？【大国之治·防洪指挥系统】", url: "https://www.bilibili.com/video/BV1rFKH65Ez3",
-                   duration: "26:44", play_text: "105 万", fav_text: "2.1 万", fav_rate: 0.02 } },
-        { who: "本子在隔壁", tag: "第三站 · 换一副眼镜", step: 3, real: true, demo: true, platform: "B站",
-          fans_text: "137 万", why: "你的记录里没有「社会学」——这一站是全新的框架，不是换个题材继续看",
-          video: { title: "他人的「凝视」，是怎么毁掉你的？硬核社会学带你找回自己的「主角感」！", url: "https://www.bilibili.com/video/BV1Dz421z7r2",
-                   duration: "10:03", play_text: "710 万", fav_text: "25.9 万", fav_rate: 0.0365 } },
-        { who: "毕导", tag: "第四站 · 再开一扇门", step: 4, real: true, demo: true, platform: "B站",
-          fans_text: "843 万", why: "你的记录里没有「物理与数学」——这一站是全新的框架，不是换个题材继续看",
-          video: { title: "【毕导】在这个简单的问题上，你学的教材可能一直是错的", url: "https://www.bilibili.com/video/BV1ZJ9CY4EzR",
-                   duration: "12:39", play_text: "1217 万", fav_text: "31.8 万", fav_rate: 0.0261 } },
-        { who: "酋知鱼", tag: "第五站 · 顺手多带一个", step: 5, real: true, demo: true, platform: "B站",
-          fans_text: "38.9 万", why: "你的记录里没有「海洋与深海」——这一站是全新的框架，不是换个题材继续看",
-          video: { title: "冰仅仅是比水重一点，会对生命和文明造成什么无法挽回的严重后果吗？", url: "https://www.bilibili.com/video/BV1gk9BYTE1x",
-                   duration: "13:56", play_text: "135 万", fav_text: "1.7 万", fav_rate: 0.0122 } },
-        { who: "温竣岩", tag: "工业与工程", step: 0, alt: true, real: true, demo: true, platform: "B站",
-          fans_text: "201 万", why: "同一个方向里另一条",
-          video: { title: "太空三峡、逐日工程、西安往事，六十年前的三线建设，如何造就今天的科技狂想", url: "https://www.bilibili.com/video/BV16U4y1z79F",
-                   duration: "24:52", play_text: "105 万", fav_text: "1.8 万", fav_rate: 0.0173 } },
-        { who: "江寒在此", tag: "社会学", step: 0, alt: true, real: true, demo: true, platform: "B站",
-          fans_text: "117 万", why: "社会学另一条，收藏率 3.9%",
-          video: { title: "为什么有的人看起来一般，却不缺对象？大格局脱单指南！", url: "https://www.bilibili.com/video/BV1uG4y1Q7QU",
-                   duration: "14:47", play_text: "225 万", fav_text: "8.7 万", fav_rate: 0.0386 } },
-        { who: "纳豆奶奶", tag: "社会学", step: 0, alt: true, real: true, demo: true, platform: "B站",
-          fans_text: "489 万", why: "社会学另一条",
-          video: { title: "为什么韩国女性集体“绝育”？砸2000亿催生失败背后的社会撕裂。。", url: "https://www.bilibili.com/video/BV1Q6dNYjE1A",
-                   duration: "10:18", play_text: "1084 万", fav_text: "11.5 万", fav_rate: 0.0106 } },
-        { who: "小王Albert", tag: "工业与工程·进深", step: 0, alt: true, real: true, demo: true, platform: "B站",
-          fans_text: "537 万", why: "基建的另一种讲法",
-          video: { title: "基建换时间，在高度一体化但极不公平的全球化里，中国做对了什么？", url: "https://www.bilibili.com/video/BV1jDBNBMEnC",
-                   duration: "19:54", play_text: "278 万", fav_text: "1.9 万", fav_rate: 0.0067 } },
-        { who: "极客队长GeekLead", tag: "工业与工程", step: 0, alt: true, real: true, demo: true, platform: "B站",
-          fans_text: "68.5 万", why: "芯片方向的入口",
-          video: { title: "中国芯片最大痛点：光刻机咋就这么难？硬核科普！", url: "https://www.bilibili.com/video/BV1Fz4y167By",
-                   duration: "8:29", play_text: "205 万", fav_text: "1.4 万", fav_rate: 0.007 } },
-      ],
-      plan: [
-        "关掉自动连播，22:30 一到就退出。你深夜占 59%，基本都是连播带出来的。",
-        "娱乐区看 20 分钟就插一条科技或纪录。科技只占 7%，这是最空的一格。",
-        "新建一个只放 5 条的收藏夹，看完一条才许加。你现在 155 条，看完的不到三成。",
-        "想刷娱乐时从搜索进，别从首页点。推荐位已经把你 83% 的时间锁住了。",
-      ],
-      check: "一周后看深夜占比有没有从 59% 掉到 45% 以下；没掉就是前两条没真做。",
-      method: [
-        "看完能一句话说出你原来不知道的东西吗？说不出就是白看",
-        "它给你的是结论，还是通向结论的路？只给结论的当娱乐看",
-        "三天后你还会想起它吗？想不起的，下次别再给 20 分钟",
-      ],
-      verdict: { score: 30, grade: "信息亚健康", tone: "warn" },
-    },
-    balanced: {
-      label: "均衡型样例", records: 180,
-      userNote: "均衡型 · 6 品类均衡 · 时段分散",
-      metrics: { entropy: 0.98, diversity: 0.82, repeat_rate: 0.13, night_ratio: 0.16, save_rate: 0.15 },
-      category_dist: { "科技": 0.24, "知识": 0.22, "纪录": 0.20, "生活": 0.16, "娱乐": 0.10, "游戏": 0.08 },
-      psych: "TYPE: 信息均衡型\n"
-        + "FINDING: 你这 180 条记录里，「科技」占 24%，《编程实战｜从零开始》这类东西反复出现。出现最多的是「数码测评局」，8 条。\n"
-        + "COST: 结构上没明显短板，真正的代价是浅：46 个人、100 个标题，最常看的「数码测评局」也只有 8 条——你换得很勤，但没有一个人被你真正跟住。\n"
-        + "MISMATCH: 你问有没有偏。题材上确实没偏——最多的「科技」也只占 24%；偏的是时段：晚上 18–22 点一段就有 69 条，占全天的最大头。\n"
-        + "TURN: 从你最少看的那个分区里挑一条，把唯一的那块缺口补上。",
-      evidence: {
-        total: 180, days_span: 28, distinct_titles: 100, repeat_ratio: 0.444,
-        topic_clusters: [],
-        hour_slots: [
-          { slot: "午间 12–14 点", n: 27, cat: "科技", cat_n: 8 },
-          { slot: "下午 14–18 点", n: 55, cat: "知识", cat_n: 12 },
-          { slot: "晚上 18–22 点", n: 69, cat: "科技", cat_n: 17 },
-          { slot: "深夜 22–2 点", n: 29, cat: "科技", cat_n: 12 },
-        ],
-      },
-      resources: [
-        { who: "谈三圈", tag: "第一站 · 先看点好看的", step: 1, real: true, demo: true, platform: "B站",
-          fans_text: "83.6 万", why: "6 个品类都没超过 25%，缺一个能跟到底的系列",
-          video: { title: "芯片制造详解01: 从沙子到晶圆｜芯片国产化之路有哪些坎", url: "https://www.bilibili.com/video/BV1Lf4y1V7uT",
-                   duration: "11:52", play_text: "119 万", fav_text: "3.0 万", fav_rate: 0.025 } },
-        { who: "空山猎人", tag: "第二站 · 把这件事讲透", step: 2, real: true, demo: true, platform: "B站",
-          fans_text: "103 万", why: "你已经知道芯片重要，这一条把产业链从头讲一遍",
-          video: { title: "【电力帝国】SK海力士人均320万年终奖？从光刻机到核电站", url: "https://www.bilibili.com/video/BV1STLU6oEk1",
-                   duration: "32:48", play_text: "70.2 万", fav_text: "1.2 万", fav_rate: 0.0173 } },
-        { who: "本子在隔壁", tag: "第三站 · 换一副眼镜", step: 3, real: true, demo: true, platform: "B站",
-          fans_text: "137 万", why: "你 6 个品类里没有社会学——这一站换了看人的角度",
-          video: { title: "他人的「凝视」，是怎么毁掉你的？硬核社会学带你找回自己的「主角感」！", url: "https://www.bilibili.com/video/BV1Dz421z7r2",
-                   duration: "10:03", play_text: "710 万", fav_text: "25.9 万", fav_rate: 0.0365 } },
-        { who: "星球研究所", tag: "第四站 · 再开一扇门", step: 4, real: true, demo: true, platform: "B站",
-          fans_text: "580 万", why: "你每样都碰一点，这一条给你一条能看完整的地理线索",
-          video: { title: "100年来，中国做了什么？——以地理的视角", url: "https://www.bilibili.com/video/BV1cg41137ZW",
-                   duration: "10:16", play_text: "693 万", fav_text: "28.2 万", fav_rate: 0.0407 } },
-        { who: "Linvo说宇宙", tag: "第五站 · 顺手多带一个", step: 5, real: true, demo: true, platform: "B站",
-          fans_text: "154 万", why: "天文在你 6 个品类里是零",
-          video: { title: "走到宇宙的尽头，外面还有什么？【宇宙杂谈】", url: "https://www.bilibili.com/video/BV1t8tq6xEm2",
-                   duration: "10:58", play_text: "131 万", fav_text: "2.1 万", fav_rate: 0.0157 } },
-      ],
-      plan: [
-        "挑一个品类往深里走：把纪录类的某一个系列从第一集看到最后一集。",
-        "每看完一条，用一句话写下它讲了什么。写不出说明这条没看进去。",
-        "每周留一个晚上不看新的，只回看这周存下的东西。",
-      ],
-      check: "一个月后看这 6 个品类里，有没有一个明显变厚；没有就是还在平摊。",
-      method: [
-        "看完能一句话说出你原来不知道的东西吗？说不出就是白看",
-        "它给你的是结论，还是通向结论的路？只给结论的当娱乐看",
-        "三天后你还会想起它吗？想不起的，下次别再给 20 分钟",
-      ],
-      verdict: { score: 83, grade: "信息均衡", tone: "good" },
-    },
-  };
 
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -183,23 +16,94 @@
     sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
     downloadWordBtn: $("downloadWordBtn"),
     expandReportBtn: $("expandReportBtn"), openReportBtn: $("openReportBtn"),
-    samplePick: $("samplePick"), reportPick: $("reportPick"), clearDataBtn: $("clearDataBtn"),
+    reportPick: $("reportPick"), clearDataBtn: $("clearDataBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
     modeBadge: $("modeBadge"), startHint: $("startHint"), intakeHint: $("intakeHint"),
     reportCol: $("reportCol"), quickReplies: $("quickReplies"), skipIntake: $("skipIntake"),
-    importBtn: $("importBtn"), importInput: $("importInput"), tmplLink: $("tmplLink"),
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
     cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
+    deskBtn: $("deskBtn"),
   };
   let pendingFiles = [];
 
   if (ONLINE) {
     el.modeBadge.textContent = "已连接";
     fetch(API + "/api/task", { method: "OPTIONS" }).catch(() => {});
+    // 关闭浏览器 → 后端退出：加载时报到（取消待退出），卸载时通知后端（延迟 3 秒退出）。
+    // 刷新时先触发 pagehide 再触发本段 alive，后到的 alive 会取消退出，所以刷新不会误退。
+    fetch(API + "/api/alive", { method: "POST", keepalive: true }).catch(() => {});
+    window.addEventListener("pagehide", () => {
+      navigator.sendBeacon(API + "/api/shutdown");
+    });
+    initDeskBtn();
   } else {
     el.modeBadge.textContent = "离线预览";
+  }
+
+  /* ================= 桌面快捷方式 =================
+     不放在启动时弹窗问（会跟自动打开的浏览器抢焦点，也打断静默启动），
+     而是顶栏一个按钮：需要才点。
+     状态有三种：没建 → “桌面图标”；建过但文件夹被改名/移动了 → “修复桌面图标”；
+     指向当前这份 → 直接隐藏，不占地方。 */
+  function initDeskBtn() {
+    const btn = el.deskBtn;
+    if (!btn) return;
+    let mode = "missing";
+
+    /* 三种状态都常驻显示，只有接口彻底挂掉才隐藏。
+       之前「已建好就隐藏」是错的：用户会以为根本没有这个功能——
+       他找不到入口，就是被这种「悄悄消失」坑的。 */
+    const paint = (state, busy) => {
+      if (busy) { btn.classList.remove("done"); btn.textContent = busy; return; }
+      mode = state;
+      btn.hidden = false;
+      btn.disabled = false;
+      btn.classList.toggle("done", state === "ok");
+      if (state === "ok") {
+        btn.textContent = "✓ 桌面图标";
+        btn.title = "桌面上已经有快捷方式了；点一下可以重建（比如文件夹又改名了）";
+      } else if (state === "stale") {
+        btn.textContent = "修复桌面图标";
+        btn.title = "文件夹位置变过了，点一下把快捷方式指到当前位置";
+      } else {
+        btn.textContent = "桌面图标";
+        btn.title = "在桌面创建一个打开本产品的快捷方式";
+      }
+    };
+
+    const refresh = () => {
+      fetch(API + "/api/shortcut")
+        .then((r) => r.json())
+        .then((d) => paint(d && d.state ? d.state : "missing"))
+        .catch(() => { btn.hidden = true; });
+    };
+
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      paint(mode, "创建中…");
+      fetch(API + "/api/shortcut", { method: "POST" })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d && d.ok) {
+            btn.textContent = "已放到桌面 ✓";
+            btn.classList.add("done");
+            setTimeout(() => paint("ok"), 2200);
+          } else {
+            paint(mode === "stale" ? "stale" : "missing", "创建失败");
+            btn.title = (d && d.error) || "创建失败，可能是权限或系统策略限制";
+            setTimeout(() => paint(mode), 2400);
+          }
+        })
+        .catch(() => {
+          paint("missing", "创建失败");
+          setTimeout(() => paint(mode), 2400);
+        });
+    });
+
+    refresh();
   }
 
   /* ================= 阶段控制 =================
@@ -371,7 +275,7 @@
     if (running) el.startHint.textContent = "检测进行中…";
     else if (!dataReady) el.startHint.textContent = spoke
       ? "选一个数据来源就能开始"
-      : "先选一个数据来源（采集/导入），再开始检测";
+      : "先选一个数据来源（采集），再开始检测";
     else if (!spoke) el.startHint.textContent = "说一句就好，或者直接跳过";
     else el.startHint.textContent = intakeAnswers.length >= 2 ? "可以开始了" : "可以开始了，也可以再补一句目标";
   }
@@ -384,59 +288,6 @@
   let chatHistory = [];
 
   const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn");
-  const sampleBtn = $("sampleBtn");
-
-  const SAMPLE_INFO = {
-    cocoon: "茧房型 · 180 条 · 娱乐游戏占 83% · 深夜 59%",
-    balanced: "均衡型 · 180 条 · 6 分区均衡 · 收藏克制",
-  };
-
-  /* 离线演示入口：不联网、不登录，直接用仓库里的样例 CSV 跑完整链路。
-     两种样例以前靠 window.confirm 二选一（确定=茧房型、取消=均衡型），
-     用户很难理解「取消」居然也是一种选择，改成点开两张卡片直接选。 */
-  const samplePick = $("samplePick");
-  function loadSample(key) {
-    currentSample = key;
-    dataReady = true;
-    analyzed = false;
-    updateStartState();
-    el.statusText.textContent = "样例数据已载入";
-    sampleBtn.classList.add("active");
-    biliBtn.classList.remove("active");
-    douyinBtn.classList.remove("active");
-    if (samplePick) { samplePick.hidden = true; samplePick.classList.remove("open"); }
-    sampleBtn.classList.remove("picking");
-    pushMsg("agent",
-      `已载入内置样例：${SAMPLE_INFO[key]}。\n` +
-      `数据来自仓库 samples/ 目录，用于离线演示和现场兜底。` +
-      (intakeAnswers.length >= 2 ? "可以直接点「开始检测」了。" : "先在对话里说说你的情况，聊完就能开始。"));
-  }
-  if (sampleBtn) {
-    sampleBtn.addEventListener("click", () => {
-      if (!checkPrivacy()) return;
-      if (!samplePick) { loadSample("cocoon"); return; }
-      const opening = !samplePick.classList.contains("open");
-      if (samplePick.hidden) {
-        // 第一次点：先让「只露一条标题条」的收起态渲染一帧，下一帧再展开。
-        // 不这么做浏览器不会补间，用户看到的是一下子蹦出来，没有「翻开一叠卡」的感觉。
-        samplePick.hidden = false;
-        samplePick.classList.remove("open");
-        requestAnimationFrame(function () {
-          requestAnimationFrame(function () { samplePick.classList.add("open"); });
-        });
-      } else {
-        // 再点就折回去，收起态本身是可读的标题条，不是一块空白
-        samplePick.classList.toggle("open", opening);
-      }
-      sampleBtn.classList.toggle("picking", opening);
-    });
-    if (samplePick) {
-      samplePick.addEventListener("click", (e) => {
-        const b = e.target.closest(".sample-opt");
-        if (b && b.dataset.sample) loadSample(b.dataset.sample);
-      });
-    }
-  }
 
   const PRIVACY_NOTICE =
     "📋 隐私声明与免责条款\n\n" +
@@ -882,7 +733,7 @@
   /* ---------- 抖音扫码采集（浏览器插件协作） ---------- */
   const dyMask = $("dyMask"), dyQr = $("dyQr"), dyQrPh = $("dyQrPh");
   const dyTitle = $("dyTitle"), dySteps = $("dySteps");
-  const dyCancel = $("dyCancel"), dyFallback = $("dyFallback");
+  const dyCancel = $("dyCancel");
   const dyAltToggle = $("dyAltToggle"), dyAltBody = $("dyAltBody");
   const dyCopy = $("dyCopy"), dyCopyNote = $("dyCopyNote");
   let dyTimer = null, dyDone = false, dySecs = 0, dyAltOpened = false;
@@ -911,16 +762,14 @@
       dyQr.hidden = true;
       dyQrPh.hidden = false;
       dyQrPh.textContent = s.error || s.message || "未知错误";
-      dyFallback.hidden = false;
     }
     // 迟迟等不到二维码：多半是没装采集助手
     if (s.state === "waiting_qr" && dySecs > 22 && dyQr.hidden) {
       dyQrPh.textContent =
         "没有收到抖音的二维码。\n\n" +
-        "通常是浏览器里还没装「MiniWorkBuddy 数据采集助手」：\n" +
+        "通常是浏览器里还没装「Viewsprouter 数据采集助手」：\n" +
         "点左栏「安装浏览器插件」→ 解压 → 扩展页加载已解压的文件夹 → 刷新抖音页重试。\n\n" +
         "已经装了就关掉抖音标签页，重新点一次「抖音」。";
-      dyFallback.hidden = false;
     }
   }
 
@@ -1086,7 +935,6 @@
       "edge://inspect/#remote-debugging\n\n" +
       "② 勾上「允许远程调试」\n\n" +
       "③ 回来再点一次「抖音」";
-    dyFallback.hidden = false;
     dyTitle.textContent = live && live.browsers && live.browsers.length
       ? "让你的浏览器允许读取（只需一次）"
       : "先装个浏览器再用";
@@ -1123,13 +971,6 @@
     dyCancel.addEventListener("click", () => {
       dyClose();
       fetch(API + "/api/douyin/login/cancel", { method: "POST" }).catch(() => {});
-    });
-  }
-  if (dyFallback) {
-    dyFallback.addEventListener("click", () => {
-      dyClose();
-      pushMsg("agent", "改用手动导入：选一个抖音导出的 .json，或者 9 列 CSV 都行。");
-      if (el.importInput) el.importInput.click();
     });
   }
 
@@ -1179,17 +1020,6 @@
     });
   }
   /* ================= 导入任意平台的观看记录 ================= */
-  function decodeCsv(buf) {
-    // Excel 导出的 CSV 常见 GBK，先按 UTF-8 严格解码，失败再退回 GBK
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(buf);
-    } catch (e) {
-      try { return new TextDecoder("gbk").decode(buf); } catch (e2) {
-        return new TextDecoder("utf-8").decode(buf);
-      }
-    }
-  }
-
   function importStats(d) {
     const bits = [`${d.count} 条记录`];
     if (d.span) bits.push(`跨度 ${d.span}`);
@@ -1205,7 +1035,7 @@
     dataReady = true;
     analyzed = false;
     el.statusText.textContent = (sourceLabel || "导入") + "数据就绪";
-    [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
+    [el.biliBtn, el.douyinBtn].forEach((b) => b && b.classList.remove("active"));
     const warn = (d.warnings && d.warnings.length)
       ? "\n\n" + d.warnings.map((w) => "说明：" + w).join("\n")
       : "";
@@ -1217,57 +1047,6 @@
         ? "「开始检测」已经点亮，点它出报告。"
         : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));
     updateStartState();
-  }
-
-  async function uploadImport(file) {
-    const p = pushMsg("agent", "正在解析 " + file.name + " …", true);
-    try {
-      const buf = await file.arrayBuffer();
-      const text = decodeCsv(buf);
-      const r = await fetch(API + "/api/import-records", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ csv_text: text, filename: file.name }),
-      });
-      const d = await r.json();
-      p.classList.remove("typing");
-      if (!d.ok) {
-        p.textContent = "导入失败：" + (d.error || "未知错误") +
-          "\n\n支持两种文件：\n" +
-          "· 抖音导出工具生成的 .json —— 直接选，不用改\n" +
-          "· 9 列 CSV：title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished" +
-          "\n点左边「下载导入模板 CSV」可以拿到一份可直接改的样例。";
-        return;
-      }
-      applyImported(d, "导入");
-    } catch (e) {
-      p.classList.remove("typing");
-      p.textContent = "导入请求失败：" + e;
-    }
-    el.chatLog.scrollTop = el.chatLog.scrollHeight;
-  }
-
-  if (el.importBtn && el.importInput) {
-    el.importBtn.addEventListener("click", () => el.importInput.click());
-    el.importInput.addEventListener("change", async () => {
-      const f = el.importInput.files && el.importInput.files[0];
-      el.importInput.value = "";
-      if (!f) return;
-      if (f.size > 8 * 1024 * 1024) { pushMsg("agent", "文件太大了（>8MB），请先精简一下。"); return; }
-      await discardPreviousData();
-      uploadImport(f);
-    });
-  }
-
-  if (el.tmplLink) {
-    el.tmplLink.addEventListener("click", () => {
-      fetch(API + "/api/import-template").then((r) => r.blob()).then((b) => {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(b);
-        a.download = "minibuddy-import-template.csv";
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-      }).catch(() => pushMsg("agent", "模板下载失败，请确认后端已启动。"));
-    });
   }
 
   if (el.skipIntake) {
@@ -1301,7 +1080,7 @@
   function pushMsg(who, text, typing) {
     const wrap = document.createElement("div");
     wrap.className = "msg " + who;
-    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "MiniWorkBuddy"}</div><p></p></div>`;
+    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "Viewsprouter"}</div><p></p></div>`;
     const pEl = wrap.querySelector("p");
     pEl.textContent = typing ? "思考中" : text;
     if (typing) pEl.classList.add("typing");
@@ -1388,7 +1167,7 @@
     [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
     el.stepCount.textContent = "0 步";
     cprogShow("正在执行任务", "任务已提交，等第一步结果…");
-    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
+    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录" };
     pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
     el.startHint.textContent = "检测进行中…";
 
@@ -1399,7 +1178,7 @@
         body: JSON.stringify({
           identity, task: buildTaskText(), sample: currentSample,
           // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
-          days: (currentSample === "cocoon" || currentSample === "balanced") ? 0 : biliDays,
+          days: biliDays,
         }),
       });
     } catch (e) {
@@ -1423,8 +1202,8 @@
           "我不会用演示数据顶替你采集的记录 —— 那样出来的报告跟你的数据无关。");
         return;
       }
-      pushMsg("agent", "后端没连上，先用内置样例演示流程（这些不是你采集的记录）。");
-      runMock(); return;
+      pushMsg("agent", "后端没连上，无法开始检测。请先启动后端（双击 启动.bat）。");
+      return;
     }
     if (!resp.ok) {
       setRunning(false);
@@ -1500,9 +1279,6 @@
       // 表现就是「再点采集，好像什么都没采到」。
       if (ONLINE && (currentSample === "bilibili" || currentSample === "imported")) {
         await autoCleanupAfterReport();
-      } else {
-        el.statusText.textContent = "样例数据就绪";
-        pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
       }
     });
 
@@ -1524,226 +1300,6 @@
     });
   }
 
-  /* ================= MOCK 模式（降级） ================= */
-  async function runMock() {
-    if (running) return;
-    setRunning(true); analyzed = false; el.sendBtn.disabled = true;
-    setPhase("running");
-    chatHistory = [];
-    const s = SAMPLES[currentSample || "cocoon"];
-    const userText = buildIdentity();
-    el.timeline.innerHTML = "";
-    el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中…</p></div>`;
-    el.downloadBtn.disabled = true;
-    if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
-    [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
-    el.stepCount.textContent = "0 / 0 步";
-    pushMsg("agent", `开始分析「${s.label}」。（离线演示：内置样例，不联网）\n用户自述：${userText}`);
-
-    const steps = [];
-    const tick = () => { el.stepCount.textContent = `${steps.length} 步`; };
-    const step = (n, t, d) => { const c = addStep(n, t, d); steps.push(c); return c; };
-
-    step("任务拆解", "planner", "拆解为可执行子任务"); await sleep(600); steps[steps.length-1].setState("done",""); steps[steps.length-1].addData("→ 读取/算指标/心理画像/破壁/图表/报告"); tick();
-    const r = step("读取记录", "read_records", "解析 CSV"); await sleep(500); r.setState("done",""); r.addData(`✓ ${s.records} 条 · 9 字段校验通过`); tick();
-    const c = step("计算五维指标", "compute_metrics", "调 C++ 引擎"); await sleep(500); c.setState("done",""); c.addData(JSON.stringify(s.metrics,null,1)); tick();
-    const p = step("茧型诊断", "profile_psych", "判定茧型并给出四段诊断"); await sleep(700); p.setState("done",""); p.addData("→ " + (parsePsych(s.psych).TYPE || s.psych.slice(0,40)) + " · " + (s.plan||[]).length + " 条动作"); tick();
-    const sr = step("网上找博主", "search_resources", "按缺口方向搜真实视频"); await sleep(900);
-    const _real = (s.resources||[]).filter(r=>r.real&&!r.alt).length;
-    const _alt = (s.resources||[]).filter(r=>r.real&&r.alt).length;
-    sr.setState("done",""); sr.addData("→ " + _real + " 站主推" + (_alt?` + ${_alt} 位备选`:"") + " · 均带真实视频链接"); tick();
-    const ch = step("雷达图", "make_chart", "SVG"); await sleep(400); ch.setState("done",""); tick();
-    const rp = step("组装报告", "make_report", "HTML"); await sleep(600); rp.setState("done",""); tick();
-
-    const foot = document.createElement("div"); foot.className = "timeline-foot";
-    foot.textContent = `✅ 完成：${steps.length} 步 · 报告已生成`;
-    el.timeline.appendChild(foot);
-    pushMsg("agent", `检测完成。结论「${s.verdict.grade}」，报告在右侧。`);
-    analyzed = true; el.sendBtn.disabled = false;
-    el.identityInput.placeholder = "就报告结果自由提问…";
-    renderMockReport(s);
-    // 演示数据必须一眼能认出来，否则用户会把它当成自己数据的分析结果
-    el.reportArea.insertAdjacentHTML("afterbegin",
-      '<div class="mock-banner">⚠️ 离线演示数据 · 不是你采集的记录，只用于展示界面</div>');
-    el.downloadBtn.disabled = false;
-    setRunning(false);
-    setPhase("done");
-    el.startHint.textContent = "已完成，可以就报告提问";
-  }
-
-  /* ================= MOCK 报告渲染 ================= */
-  function healthValues(s) {
-    const m = s.metrics;
-    return [["视野广度",m.entropy],["内容多样",m.diversity],["作者多元",1-m.repeat_rate],["时段健康",1-m.night_ratio],["收藏克制",1-m.save_rate]];
-  }
-  function radarSVG(s, size=236) {
-    const R=size*0.335, cx=size/2, cy=(size+34)/2-4, n=healthValues(s).length, pts=[];
-    for (let i=0;i<n;i++){const a=-Math.PI/2+i*2*Math.PI/n; pts.push([cx+R*Math.cos(a),cy+R*Math.sin(a)]);}
-    const good=s.verdict.tone==="good", fill=good?"#34d399":"#f59e0b", fs=good?"rgba(52,211,153,0.28)":"rgba(245,158,11,0.28)";
-    let g="",sp="",lb="";
-    for (const r of [0.25,0.5,0.75,1]) g+=`<polygon points="${pts.map(([x,y])=>(cx+(x-cx)*r)+","+(cy+(y-cy)*r)).join(" ")}" fill="none" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`;
-    sp=pts.map(([x,y])=>`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`).join("");
-    // 雷达图上的标签只放两个字：外侧顶点贴着画布边，四字标签会被裁掉一半
-    const SHORT={"视野广度":"视野","内容多样":"多样","作者多元":"作者","时段健康":"时段","收藏克制":"收藏"};
-    lb=healthValues(s).map((h,i)=>{const [x,y]=pts[i],lx=cx+(x-cx)*1.14,ly=cy+(y-cy)*1.14,an=lx<cx-6?"end":lx>cx+6?"start":"middle";return `<text x="${lx}" y="${ly}" font-size="9.5" fill="#4b5563" text-anchor="${an}" dominant-baseline="middle">${SHORT[h[0]]||h[0]}</text>`;}).join("");
-    const dp=healthValues(s).map((h,i)=>{const [x,y]=pts[i];return (cx+(x-cx)*h[1]*0.94)+","+(cy+(y-cy)*h[1]*0.94);}).join(" ");
-    return `<svg viewBox="0 0 ${size} ${size+34}" style="width:${size-14}px"><polygon points="${dp}" fill="${fs}" stroke="${fill}" stroke-width="2"/>${g}${sp}${lb}</svg>`;
-  }
-  /* 把 TYPE/FINDING/COST/MISMATCH/TURN 解析成对象；解析不出来返回 {}，让上层整段渲染 */
-  function parsePsych(text) {
-    const out = {};
-    let cur = null;
-    String(text || "").split(/\r?\n/).forEach((line) => {
-      const m = /^(TYPE|FINDING|COST|MISMATCH|TURN)\s*[:：]\s*(.*)$/.exec(line.trim());
-      if (m) { cur = m[1]; out[cur] = m[2].trim(); }
-      else if (cur && line.trim()) out[cur] += line.trim();
-    });
-    return out;
-  }
-  function cocoonHTML(psych) {
-    const p = parsePsych(psych);
-    if (!p.TYPE) return `<div class="insight"><span class="tag">AI 推断</span>${psych}</div>`;
-    const rows = [["FINDING", "数据里最反常的一条"], ["COST", "它在让你失去什么"],
-                  ["MISMATCH", "你说的和数据哪里不一样"], ["TURN", "今晚先做这一件"]]
-      .filter(([k]) => p[k])
-      .map(([k, label]) => `<div class="diag-row"><div class="diag-k">${label}</div><div class="diag-v">${p[k]}</div></div>`)
-      .join("");
-    return `<div class="cocoon"><div class="cocoon-type">你的茧型：<b>${p.TYPE}</b></div>${rows}</div>`;
-  }
-  /* 你的茧长什么样：主题簇 + 时段。空数据返回空串，不硬凑。 */
-  function cocoonBodyHTML(s) {
-    const e = s.evidence || {};
-    if (!e.total) return "";
-    const qt = (t) => { t = String(t || "").trim(); return /[《》]/.test(t) ? t : `《${t}》`; };
-    const total = e.total, distinct = e.distinct_titles || 0, rep = e.repeat_ratio || 0;
-    let lead = "";
-    if (distinct) {
-      lead = rep >= 0.35
-        ? `${total} 条记录，只有 <b>${distinct}</b> 个不同的标题——平均每个标题你看了 <b>${(total / distinct).toFixed(1)}</b> 遍。`
-        : `${total} 条记录，覆盖 <b>${distinct}</b> 个不同标题，摊得比较开。`;
-    }
-    const clusters = (e.topic_clusters || []).filter(c => (c.share || 0) >= 0.05).slice(0, 3);
-    const cards = clusters.map((c, i) => {
-      const au = (c.authors || []).filter(Boolean);
-      let who = "";
-      if (au.length === 1) who = `全部来自同一个人：<b>${au[0]}</b>`;
-      else if (au.length === 2) who = `只来自 2 个人：<b>${au[0]}</b>、<b>${au[1]}</b>`;
-      else if (au.length) who = `来自 ${c.author_n || au.length} 个人，主要是 <b>${au[0]}</b>、<b>${au[1]}</b>`;
-      const days = c.days
-        ? `${e.days_span ? e.days_span + " 天里有 " : ""}<b>${c.days}</b> 天出现` : "";
-      const titles = (c.titles || []).slice(0, 3).map(t => `<li>${qt(t)}</li>`).join("");
-      return `<div class="cl-card"><div class="cl-h"><span class="cl-no">${i + 1}</span>`
-        + `<b class="cl-name">${c.name}</b>`
-        + `<span class="cl-n">${c.n} 条 · ${Math.round((c.share || 0) * 100)}%</span>`
-        + `<span class="cl-d">${days}</span></div>`
-        + (titles ? `<ul class="cl-t">${titles}</ul>` : "")
-        + (who ? `<div class="cl-a">${who}</div>` : "") + `</div>`;
-    }).join("");
-    const slots = e.hour_slots || [];
-    const slotHTML = slots.length
-      ? `<div class="slot-box"><div class="slot-h">几点在看什么</div>`
-        + slots.map(x => `<div class="sl-row"><span class="sl-name">${x.slot}</span>`
-          + `<span class="sl-n">${x.n} 条</span>`
-          + `<span class="sl-c">${x.cat} ${x.cat_n} 条（${Math.round(x.cat_n / x.n * 100)}%）</span></div>`).join("")
-        + `</div>` : "";
-
-    let close = "";
-    if (clusters.length && slots.length) {
-      const cover = clusters.reduce((a, c) => a + c.n, 0);
-      const names = [];
-      clusters.forEach(c => (c.authors || []).forEach(a => { if (a && !names.includes(a)) names.push(a); }));
-      const big = slots.slice().sort((a, b) => b.n - a.n)[0];
-      if (cover >= total * 0.5 && names.length) {
-        close = `所以你的茧不是「爱看娱乐」这种笼统说法——是 ${names.length} 个人、${clusters.length} 种东西，在 <b>${big.slot}</b> 反复出现，占了你这 ${total} 条里的 <b>${cover}</b> 条。`;
-      }
-    }
-    const noCluster = clusters.length ? ""
-      : `<p class="cl-note">没有哪一类内容特别集中——下面是各时段的实际构成，偏的地方往往在时段，不在题材。</p>`;
-    return `<p class="cl-lead">${lead}</p>${cards}${noCluster}${slotHTML}`
-      + (close ? `<div class="cl-close">${close}</div>` : "");
-  }
-
-  /* 资源池：一条路之外的整张地图 */
-  function poolHTML(pool) {
-    const groups = pool || [];
-    const total = groups.reduce((a, g) => a + (g.items || []).length, 0);
-    if (!groups.length || total < 4) return "";
-    const blocks = groups.map(g => {
-      const rows = (g.items || []).map(it => {
-        const v = it.video || {}, meta = [];
-        if (it.fans_text) meta.push(`${it.fans_text}粉`);
-        if (v.duration) meta.push(v.duration);
-        if (v.play_text) meta.push(`${v.play_text}播放`);
-        if (v.fav_rate) meta.push(`收藏率 ${(v.fav_rate * 100).toFixed(1)}%`);
-        const qt = (t) => { t = String(t || "").trim(); return /[《》]/.test(t) ? t : `《${t}》`; };
-        return `<div class="pool-li"><a class="pool-who" href="${it.space || v.url || "#"}" target="_blank">${it.who}</a>`
-          + `<span class="pool-m">${meta.join(" · ")}</span>`
-          + `<a class="pool-t" href="${v.url || "#"}" target="_blank">${qt(v.title)}</a></div>`;
-      }).join("");
-      return `<div class="pool-g"><div class="pool-h">${g.label}<span>${(g.items || []).length} 位</span></div>${rows}</div>`;
-    }).join("");
-    return `<p class="res-lead">上面那条路是「先看什么」，这里是一张地图——哪一栏顺眼就从哪一栏开始。每一条都过了同一套筛子：百万级播放、收藏率 ≥1%、原创号。</p>${blocks}`;
-  }
-
-  function renderMockReport(s) {
-    const m=s.metrics, rows=healthValues(s).map(([l,v])=>`<tr><td>${l}</td><td class="bar-cell"><div class="bar ${v>0.5?"":"warn"}"><i style="width:${Math.round(v*100)}%"></i></div></td><td class="num">${Math.round(v*100)}%</td></tr>`).join("");
-    const dist=Object.entries(s.category_dist).map(([k,v])=>`${k} ${Math.round(v*100)}%`).join(" · ");
-    const plan=(s.plan||[]).map((p,i)=>`<li><span class="step">${i+1}</span>${p}</li>`).join("");
-    const aim={1:"门槛最低：不换你爱看的形式，只换内容",2:"同一个领域，从「看个热闹」到「看懂」",
-               3:"换的不再是题材，是解释世界的方式",4:"你从没碰过的方向，多开一扇窗",
-               5:"万一前几站不合口味，从这里拐"};
-    const head={1:"先看点好看的",2:"把这件事讲透",3:"换一副眼镜",4:"再开一扇门",5:"顺手多带一个"};
-    const realRes=(s.resources||[]).filter(r=>r.real&&!r.alt).sort((a,b)=>(a.step||9)-(b.step||9));
-    const altRes=(s.resources||[]).filter(r=>r.real&&r.alt);
-    const res=realRes.map(r=>{
-      const v=r.video||{};
-      return `<li class="route-stop"><div class="route-h"><span class="route-no">${r.step||""}</span>`
-        + `<span class="route-name">${head[r.step]||r.tag||"要看的人"}</span></div>`
-        + `<div class="route-aim">${aim[r.step]||""}</div>`
-        + `<div class="res-card"><div class="res-h"><b class="res-who">${r.who}</b>`
-        + (r.fans_text?`<span class="res-fans">粉丝 ${r.fans_text}</span>`:"")
-        + (r.space?`<a class="res-space" href="${r.space}" target="_blank">主页 ↗</a>`:"")
-        + `</div><a class="res-v" href="${v.url||"#"}" target="_blank"><span class="res-open">打开 ↗</span>`
-        + `<span class="res-vt">《${(v.title||"").replace(/^《|》$/g,"")}》</span>`
-        + `<span class="res-meta">时长 ${v.duration||"--"} · ${v.play_text||"?"}播放`
-        + (v.fav_text?` · 收藏 ${v.fav_text}（${((v.fav_rate||0)*100).toFixed(1)}%）`:"")+`</span></a>`
-        + `<div class="res-why">${r.why||""}</div></div></li>`;
-    }).join("");
-    const altHtml=altRes.length
-      ? `<p class="res-alt"><b>不合口味就换</b>：这一轮一共捞到 ${realRes.length+altRes.length} 位，`
-        + `下面这些也过了一遍同样的筛子（百万播放、收藏率达标、原创号），点名字直接看他那条。<br>`
-        + altRes.map(a=>`<a class="res-alt-a" href="${(a.video||{}).url||"#"}" target="_blank">${a.who}</a>`).join(" · ")
-        + `</p>` : "";
-    const check=s.check?`<div class="check"><b>怎么知道这四条有没有用</b><p>${s.check}</p></div>`:"";
-    const method=(s.method&&s.method.length)
-      ? `<div class="method"><div class="method-h">判断一条内容值不值得花时间</div>${s.method.map((x,i)=>`<div class="method-i"><span>${i+1}</span>${x}</div>`).join("")}</div>` : "";
-    const sheet=document.createElement("div"); sheet.className="report-sheet";
-    // 节号动态算：茧貌这一节在没有原始记录时会整段消失，写死编号会跳号
-    let n = 1;
-    const H = (t) => `<h4><span class="sec-no">${n++}</span>${t}</h4>`;
-    const cocoonBody = cocoonBodyHTML(s);
-    const poolBody = poolHTML(s.pool);
-    const poolGroups = s.pool || [];
-    const poolTotal = poolGroups.reduce((a, g) => a + (g.items || []).length, 0);
-    sheet.innerHTML=`<div class="sheet-head"><h3>信息茧房检测报告</h3><div class="sheet-meta"><span>${s.label}</span><span>${new Date().toLocaleString("zh-CN")}</span></div></div>
-      ${H("信息营养雷达图")}<div class="radar-wrap">${radarSVG(s)}</div>
-      ${H("五维分数（客观事实）")}<table class="metrics">${rows}</table><p style="font-size:11.5px;color:#4b5563;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#4b5563;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
-      ${cocoonBody ? H("你的茧长什么样") + cocoonBody : ""}
-      ${H(`茧型诊断 <span style="font-size:9.5px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span>`)}${cocoonHTML(s.psych)}
-      ${H("破壁方案（可直接照做）")}<ul class="plan">${plan}</ul>${check}${method}
-      ${H(`破茧路线：${realRes.length} 站，从你现在的位置往外走`)}<p class="res-lead">下面不是「推荐清单」，是一条路：第一站用你熟悉的形式装新内容，越往后越陌生。每一条都标了粉丝数和收藏率——收藏率就是「看完的人愿不愿意存下来」。</p><ol class="route">${res}</ol>${altHtml}
-      ${poolBody ? H(`资源池：${poolGroups.length} 个领域，${poolTotal} 位`) + poolBody : ""}
-      <div class="sheet-foot">MiniWorkBuddy · 演示数据（内置样例，非真实记录；资源为真实检索示例）</div>`;
-    el.reportArea.innerHTML=""; el.reportArea.appendChild(sheet);
-  }
-  function downloadMockReport(s) {
-    const style=`body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}.sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h3{margin:0 0 6px;font-size:22px}.meta{font-size:12.5px;color:#4b5563;margin-bottom:20px}h4{font-size:14.5px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}table{width:100%;border-collapse:collapse;font-size:13.5px}td{padding:5px 6px;border-bottom:1px solid #e5e7eb}.bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}.bar>i{display:block;height:100%;border-radius:99px;background:#059669}.bar.warn>i{background:#d97706}.num{width:60px;text-align:right;font-weight:700}.insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.85}ul.plan{list-style:none;padding:0;margin:0}ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:14px;line-height:1.6;position:relative}ul.plan li:before{content:"";position:absolute;left:2px;top:13px;width:7px;height:7px;border-radius:50%;background:#059669}.tag{display:inline-block;background:#10b98133;color:#6ee7b7;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}`;
-    const sheet = el.reportArea.querySelector(".report-sheet");
-    const html=`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>${style}</style></head><body><div class="sheet">${sheet ? sheet.innerHTML : ""}</div></body></html>`;
-    const blob=new Blob([html],{type:"text/html;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
-    a.href=url;a.download=`minibuddy-报告-${s.label}.html`;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
-  }
-
   /* ================= 下载按钮 ================= */
   /* 报告文件名别用时间戳 id（20261026-131615.html）——发给老师看着像临时文件 */
   function reportFileBase(rid) {
@@ -1760,7 +1316,7 @@
       a.download = `${reportFileBase(lastReportId)}.html`;
       a.click();
     } else {
-      downloadMockReport(SAMPLES[currentSample || "cocoon"]);
+      pushMsg("agent", "没有可下载的报告：请先连接后端并完成一次检测。");
     }
     setTimeout(() => done("已下载 ✓"), 420);
   });
@@ -1775,7 +1331,7 @@
   if (el.openReportBtn) {
     el.openReportBtn.addEventListener("click", () => {
       if (ONLINE && lastReportId) window.open(`${API}/api/artifact/${lastReportId}.html`, "_blank");
-      else pushMsg("agent", "离线演示模式没有真实报告文件，检测完成后在右侧面板看就行。");
+      else pushMsg("agent", "没有可打开的报告：请先连接后端并完成一次检测。");
     });
   }
 
@@ -1836,8 +1392,7 @@
 
     currentSample = "";
     dataReady = false;
-    analyzed = false;
-    [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach(function (b) {
+    [el.biliBtn, el.douyinBtn].forEach(function (b) {
       if (b) b.classList.remove("active");
     });
     updateStartState();                       // 开始检测会重新变灰，等下一次采集
@@ -1987,7 +1542,7 @@
         const removed = r.removed || [];
         dataReady = false;
         if (currentSample === "bilibili" || currentSample === "imported") currentSample = "";
-        [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach(function (b) { if (b) b.classList.remove("active"); });
+        [el.biliBtn, el.douyinBtn].forEach(function (b) { if (b) b.classList.remove("active"); });
         updateStartState();
         el.statusText.textContent = "数据已清空";
         if (cats.indexOf("reports") >= 0) {
@@ -2052,7 +1607,7 @@
     startLock = now;
     const r = el.startBtn.getBoundingClientRect();
     circleReveal(r.left + r.width / 2, r.top + r.height / 2, () => {
-      if (ONLINE) runLive(); else runMock();
+      if (ONLINE) runLive(); else pushMsg("agent", "离线模式无法检测，请先启动后端（双击 启动.bat）。");
     });
   });
 
@@ -2197,7 +1752,7 @@
   /* 流式对话：逐帧读 SSE，边收边渲染。
      不用 EventSource：它只能 GET，发不了消息体；这里用 fetch + ReadableStream 手动解帧。 */
   async function chatStream(payload, onDelta, onTool) {
-    console.log("[MiniWorkBuddy] → POST /api/chat/stream（流式）");
+    console.log("[Viewsprouter] → POST /api/chat/stream（流式）");
     const r = await fetch(API + "/api/chat/stream", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -2387,11 +1942,9 @@
     pushMsg("user", text);
     const p = pushMsg("agent", "思考中", true);
     if (!ONLINE) {
-      setTimeout(() => {
-        p.classList.remove("typing");
-        p.textContent = agentReply(text);
-        el.chatLog.scrollTop = el.chatLog.scrollHeight;
-      }, 600 + Math.random() * 800);
+      p.classList.remove("typing");
+      p.textContent = "离线模式无法对话，请先启动后端（双击 启动.bat）。";
+      el.chatLog.scrollTop = el.chatLog.scrollHeight;
       return;
     }
     chatHistory.push({ role: "user", content: text });
@@ -2399,7 +1952,7 @@
     pendingFiles = []; renderFileList();
     const payload = {
       message: text, report_id: lastReportId || "", history: chatHistory,
-      page_state: { sample: currentSample || "cocoon", analyzed: analyzed },
+      page_state: { sample: currentSample || "", analyzed: analyzed },
       attachments,
     };
 
@@ -2482,28 +2035,6 @@
       });
   }
 
-  function pct(v) { return Math.round(v * 100) + "%"; }
-  function agentReply(raw) {
-    const s = SAMPLES[currentSample || "cocoon"], m = s.metrics, t = raw.trim();
-    const has = (...res) => res.some((r) => r.test(t));
-    let reply = "";
-    if (has(/指标|雷达|五维|得分/)) {
-      const dims = healthValues(s).sort((a, b) => a[1] - b[1]);
-      reply = `五维里「${dims[0][0]}」(${pct(dims[0][1])}) 是最短板，最强是「${dims[dims.length-1][0]}」(${pct(dims[dims.length-1][1])})。判定「${s.verdict.grade}」。`;
-    } else if (has(/方案|破壁|怎么改|行动/)) {
-      reply = `报告给了 ${s.plan.length} 条动作，性价比最高：「${s.plan[0]}」`;
-    } else if (has(/心理|画像|本质/)) {
-      reply = s.verdict.tone === "good" ? "你的观看是主动选择，收藏与学习互相印证，属健康循环。" : "你处在「收藏安慰」回路——收藏替代了真实学习，越收藏越焦虑。";
-    } else if (has(/数据|样本|分布/)) {
-      reply = `本次 ${s.label}，${s.records} 条。品类：${Object.entries(s.category_dist).map(d => d[0] + " " + pct(d[1])).join("、")}。`;
-    } else {
-      reply = `关于「${t.slice(0, 18)}」，建议从短板入手：${s.plan[0]}`;
-    }
-    const prev = (has(/刚刚|上面|之前/) && talkMemory.lastTopic) ? `\n（接上次「${talkMemory.lastTopic}」）` : "";
-    talkMemory.lastTopic = t.slice(0, 14); talkMemory.lastReply = reply.slice(0, 36);
-    return reply + prev;
-  }
-
   /* ================= 启动 ================= */
   const _q = new URLSearchParams(location.search);
   // 调试用：?phase=running / ?phase=done 可直接预览对应布局
@@ -2550,7 +2081,7 @@
       points: [
         "B站 / 抖音：点它 → 选范围 → 开始采集",
         "首次要在 <code>edge://inspect</code> 勾一次「允许远程调试」",
-        "有导出文件就点「导入」；没数据就点「样例」先看效果",
+        "点「哔哩哔哩」或「抖音」开始采集",
       ],
     },
     {
@@ -2631,7 +2162,7 @@
       // 首次进入自动展示（投屏/回看报告的链接不打扰）
       let guideSeen = null;
       try { guideSeen = localStorage.getItem(GUIDE_KEY); } catch (e) {}
-      if (!guideSeen && _q.get("last") !== "1" && !_q.get("demo") && !_q.get("sample")) {
+      if (!guideSeen && _q.get("last") !== "1") {
         setTimeout(openGuide, 500);
       }
     }
@@ -2647,7 +2178,6 @@
     // 也和「报告出来就清场、按钮复位」的策略冲突（进去应该是一个干净的初始态）。
     // 要投屏对比、或者想接着看上那份，用 ?last=1 显式取回；平时也能从右栏的报告下拉里选。
     if (_q.get("last") !== "1") return;
-    if (_q.get("demo") || _q.get("sample")) return;  // 这两条路径有自己的开场
     let rid = null;
     try { rid = localStorage.getItem("mw_last_report"); } catch (e) { return; }
     if (!rid) return;
@@ -2667,7 +2197,7 @@
 
   // 自动发现：本机已有导出文件就直接拿来用，用户不用选文件、不用点按钮。
   // 只读扫描指定目录，导入过的按指纹记住，不会重复导入。
-  if (!_q.get("sample") && !_q.get("demo")) {
+  {
     setTimeout(async () => {
       try {
         const d = await fetch(API + "/api/auto-discover", { method: "POST" })
@@ -2678,13 +2208,5 @@
       } catch (e) { /* 本机没数据或服务没起，静默跳过 */ }
     }, 1600);
   }
-  // 调试/彩排用：?demo=1 直接跑一遍 MOCK 全流程
-  if (_q.get("demo") === "1") {
-    setTimeout(() => {
-      currentSample = _q.get("sample") || "cocoon";
-      dataReady = true;
-      updateStartState();
-      runMock();
-    }, 400);
-  }
+
 })();

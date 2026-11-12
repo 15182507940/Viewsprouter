@@ -1,1 +1,1 @@
-"""MiniWorkBuddy Agent 内核包。"""
+"""Viewsprouter Agent 内核包。"""

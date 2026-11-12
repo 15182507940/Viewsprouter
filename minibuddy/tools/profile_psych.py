@@ -223,6 +223,11 @@ class ProfilePsych(Tool):
                     return self._tidy(txt)
                 if txt:
                     print(f"[画像] 第 {attempt + 1} 次输出未通过校验：{self._audit(txt, m, ev, cands)[:2]}")
+                else:
+                    # 空输出 = 模型调用异常（超时/限流/断网）。第二次大概率还是失败，
+                    # 别再让用户干等第二轮，直接降级到规则版（同样有信息量）。
+                    print("[画像] 模型调用异常（超时/限流/断网），降级到规则判定")
+                    break
         return self._tidy(self._rule_based(m, ev, cands, identity))
 
     @staticmethod

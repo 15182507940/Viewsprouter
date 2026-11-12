@@ -164,8 +164,18 @@ assert r["ok"] and "a,b" in r["data"]["content"]
 print("   读回:", r["summary"])
 r = rf.run(filename="测试文档.docx")
 assert r["ok"] is False and "不是文本类文件" in r["summary"], "二进制文档不该硬读成乱码"
-r = rf.run(filename=os.path.join(HERE, ".env"))
+# 现造一个假 .env 再试：不能依赖「本机恰好配了密钥」，分发包里是没有 .env 的
+_secret_dir = tempfile.mkdtemp(prefix="minibuddy-secret-")
+_secret = os.path.join(_secret_dir, ".env")
+with open(_secret, "w", encoding="utf-8") as _f:
+    _f.write("DEEPSEEK_API_KEY=sk-test-not-real\n")
+r = rf.run(filename=_secret)
 assert r["ok"] is False and "不能读" in r["summary"], ".env 必须拒读（里面有 API key）"
+_idrsa = os.path.join(_secret_dir, "id_rsa")
+with open(_idrsa, "w", encoding="utf-8") as _f:
+    _f.write("fake-private-key")
+r = rf.run(filename=_idrsa)
+assert r["ok"] is False and "不能读" in r["summary"], "密钥文件必须拒读"
 r = rf.run(filename="根本没有这个文件.md")
 assert r["ok"] is False and "可读的文件" in r["summary"], "找不到时要给出可读清单，方便模型改参数"
 r = rf.run(filename="../../../etc/passwd")

@@ -21,6 +21,8 @@ class LLM:
             self.client = OpenAI(
                 api_key=api_key or os.getenv("DEEPSEEK_API_KEY"),
                 base_url=base_url or os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+                timeout=40.0,   # 关键：SDK 默认 600 秒，模型慢/网络挂起时会无限卡住
+                max_retries=1,  # 关键：SDK 默认自动重试 2 次，429 限流时会反复退避等待
             )
         self._mock_steps = iter([])
 

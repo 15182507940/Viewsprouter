@@ -97,8 +97,30 @@ class SearchResources(Tool):
         # 三种来源：断网 / 全命中缓存 / 真联网。缓存也是真数据，但不能说成「现场搜的」。
         kind = "offline" if off else ("cache" if reqs == 0 else "live")
         head = {"offline": "本地种子缓存（本次没连上外网）",
-                "cache": "本地缓存（7 天内的真实检索）",
+                "cache": "本地缓存",
                 "live": "联网抓取"}[kind]
+        # 当下热点：两路。① 破茧方向的近期热点（pubdate 搜，最优先）；
+        # ② 全站热榜按画像分「破茧/常看/无关」（模型语义精判 + 写 why）。
+        hot = []
+        if not off:
+            try:
+                dirs = (diag or {}).get("directions", [])
+                break_topics = [str(d.get("label") or d.get("kw") or "") for d in dirs]
+                seen_topics = [str(c) for c, _ in (ev.get("top_categories") or [])]
+                # ① 破茧方向近期热点：全站榜里没有的知识垂类，单独用最新发布搜
+                hot = hunt_mod.direction_hotspots(dirs)
+                # ② 全站热榜：规则先粗分，模型再语义精判
+                ranking = hunt_mod.hot_ranking(break_topics=break_topics, seen_topics=seen_topics)
+                if ranking and self.llm and not getattr(self.llm, "mock", False):
+                    ranking = self._llm_rank_hot(ranking, ev, identity, break_topics, seen_topics)
+                hot.extend(ranking)
+                # 统一排序：破茧 > 常看 > 无关，重新编号
+                order = {"破茧": 0, "常看": 1, "无关": 2}
+                hot.sort(key=lambda h: order.get(h.get("kind"), 2))
+                for k, h in enumerate(hot):
+                    h["rank"] = k + 1
+            except Exception:
+                hot = []
         if real:
             # ② 模型只在真实候选里挑选并解释；挑不出来就用规则排序（仍然是真数据）
             if self.llm and not getattr(self.llm, "mock", False):
@@ -133,6 +155,7 @@ class SearchResources(Tool):
                        + f" + {len(plan)} 条动作",
             "data": {"resources": resources, "plan": plan, "check": check,
                      "method": method, "source": source, "pool": pool,
+                     "hot": hot,
                      "hunt": {"directions": (diag or {}).get("directions", []),
                               "offline": (diag or {}).get("offline", False),
                               "fetched": len(real)}},
@@ -391,6 +414,7 @@ class SearchResources(Tool):
                 "duration": s.get("duration", ""), "minutes": mins,
                 "play": play, "play_text": play_txt, "bvid": s.get("bvid", ""),
                 "fav": fav, "fav_text": fav_txt, "fav_rate": rate,
+                "fresh": bool(s.get("fresh")), "pubdate": s.get("pubdate") or 0,
                 "typename": s.get("typename", ""),
             },
         }
@@ -466,6 +490,75 @@ class SearchResources(Tool):
         except Exception as e:
             print(f"[方案] 生成异常：{type(e).__name__}: {e}")
             return None
+
+    def _llm_rank_hot(self, hot, ev, identity, break_topics, seen_topics):
+        """让模型判断每条热点和「这个用户」的关系，并写一句为什么（更聪明）。
+
+        关键词只能认出「游戏」「美食」这种字面词，判断不了「这条 LPL 决赛，
+        和爱看游戏的他相关」这种语义层。模型在这里做两件事：
+          ① 给每条热点分类：破茧（往新方向走）/ 常看（他正在看的）/ 无关；
+          ② 给「破茧」「常看」各写一句 ≤16 字的 why。
+        破茧优先：同一条热点，能算破茧就不算常看。模型失败时退回规则版。
+        """
+        if not hot:
+            return hot
+        cats = [c for c, _ in (ev.get("top_categories") or [])][:5]
+        dirs = list(dict.fromkeys([str(t) for t in (break_topics or []) if str(t).strip()]))[:6]
+        rows = []
+        for i, h in enumerate(hot):
+            rows.append(f'{i}. {h["title"]}｜{h.get("typename") or ""}'
+                        f'｜{h.get("author") or ""}｜{h.get("play_text") or ""}播放')
+        try:
+            resp = self.llm.chat([
+                {"role": "system", "content": (
+                    "你是信息营养师。用户正在刷手机，我们想帮他「破茧」——走出他常看的那一类，"
+                    "多看几个新方向。下面是今天 B站 的全站热门榜。\n"
+                    "对每一条热点，判断它和这个用户的关系，归到三类之一：\n"
+                    "·「破茧」= 正好落在用户想走的新方向上（帮他走出去的），优先级最高；\n"
+                    "·「常看」= 用户平时就在看的品类（加深他现有茧房的）；\n"
+                    "·「无关」= 两者都不沾。\n"
+                    "判断靠语义，不要只看字面：比如用户爱看游戏，一条讲 LPL 决赛的也算「常看」"
+                    "（哪怕标题没有「游戏」二字）；只有落在破茧方向（如社会学、地理）上才算「破茧」。\n"
+                    "给「破茧」和「常看」的每一条写一句 why（≤16 字，说明为什么算这一类）。\n"
+                    "只输出 JSON：{\"picks\":[{\"i\":0,\"kind\":\"破茧\",\"why\":\"\"}]}"
+                )},
+                {"role": "user", "content": (
+                    f"用户自述：{identity or '（未填写）'}\n"
+                    f"他常看的品类：{('、'.join(cats)) if cats else '未知'}\n"
+                    f"他想走的破茧方向：{('、'.join(dirs)) if dirs else '未知'}\n\n"
+                    f"今天的全站热榜：\n" + "\n".join(rows)
+                )},
+            ], temperature=0.2)
+            data = self._parse_json(resp.get("content") or "")
+            picks = (data or {}).get("picks") or []
+            if not picks:
+                return hot
+            kind_of, why_of = {}, {}
+            for p in picks:
+                try:
+                    i = int(p.get("i"))
+                except Exception:
+                    continue
+                k = str(p.get("kind") or "").strip()
+                if k not in ("破茧", "常看", "无关") or not (0 <= i < len(hot)):
+                    continue
+                kind_of[i] = k
+                w = str(p.get("why") or "").strip()
+                if w:
+                    why_of[i] = w[:20]
+            for i, h in enumerate(hot):
+                if i in kind_of:
+                    h["kind"] = kind_of[i]
+                if i in why_of:
+                    h["why"] = why_of[i]
+            order = {"破茧": 0, "常看": 1, "无关": 2}
+            hot.sort(key=lambda h: order.get(h.get("kind"), 2))
+            for k, h in enumerate(hot):
+                h["rank"] = k + 1
+            return hot
+        except Exception as e:
+            print(f"[热点] 模型判断失败，退回规则版：{type(e).__name__}")
+            return hot
 
     @staticmethod
     def _refs_ok(plan, real):

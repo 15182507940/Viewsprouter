@@ -15,6 +15,7 @@
     python minibuddy/doctor.py   →   python build_release.py
 """
 import io
+import codecs
 import json
 import os
 import re
@@ -38,7 +39,7 @@ def _arg(flag, default=""):
 
 BUILD_TS = time.strftime("%Y-%m-%d %H:%M:%S")
 VERSION = _arg("--version", "v1.0-" + time.strftime("%Y%m%d"))
-NAME = "MiniWorkBuddy-%s-win64" % VERSION
+NAME = "Viewsprouter-%s-win64" % VERSION
 DIST = os.path.join(ROOT, "dist")
 OUT = os.path.join(DIST, NAME)
 
@@ -47,14 +48,15 @@ INCLUDE = [
     ("minibuddy", "服务主体（Python 内核 + 前端 + 工具）"),
     ("samples", "两份对比样例数据（没有它演示不了）"),
     ("cpp-engine", "C++ 统计引擎（engine.exe 必须一起走）"),
+    ("assets", "图标（页面上的「桌面图标」按钮要用）"),
 ]
 # 额外要带的单文件
 INCLUDE_FILES = ["README-运行说明.md",
-                 os.path.join("assets", "icon", "icon-N17.ico"),
-                 # 种子缓存：断网/被墙时也能给出真实搜过的结果（workspace 整体被排除，这里单独收）
-                 os.path.join("minibuddy", "workspace", "hunt_cache.seed.json"),
-                 # 粉丝量种子：没有它，断网时每条资源都显示不出「粉丝 580 万」这个可信度标签
-                 os.path.join("minibuddy", "workspace", "up_fans.seed.json")]
+   os.path.join("assets", "icon", "icon-N17.ico"),
+   # 种子缓存：断网时也能给出真实搜过的博主与视频（workspace 整体被排除，这里单独收）
+   os.path.join("minibuddy", "workspace", "hunt_cache.seed.json"),
+   # 粉丝量种子：没有它，断网时资源显示不出「粉丝 580 万」这个可信度标签
+   os.path.join("minibuddy", "workspace", "up_fans.seed.json")]
 
 # 绝不能进包
 DENY_DIRS = {"__pycache__", "workspace", ".git", ".workbuddy", "dist",
@@ -95,7 +97,7 @@ def write_launcher():
     """顶层放一个「启动.bat」，对方不用知道 python 在哪个子目录里。"""
     bat = ("@echo off\r\n"
            "chcp 65001 >nul\r\n"
-           "title MiniWorkBuddy 一键启动\r\n"
+           "title Viewsprouter 一键启动\r\n"
            "cd /d \"%~dp0minibuddy\"\r\n"
            "call run.bat\r\n")
     p = os.path.join(OUT, "启动.bat")
@@ -104,34 +106,39 @@ def write_launcher():
     return p
 
 
-def write_silent_launcher():
-    """顶层放一个「启动.vbs」：对方双击后全程无黑框。
+def write_root_vbs():
+    """顶层再放一个静默启动器：双击后全程无黑框，对方首选这个。
 
-    注意必须存成 UTF-16 LE + BOM——存成 UTF-8 时脚本宿主按 GBK 解析中文，
-    会报「未结束的字符串常量」(800A0409)。
+    注意：.vbs 必须存成 UTF-16 LE + BOM。存成 UTF-8 时脚本宿主按 GBK 解析中文，
+    会报「未结束的字符串常量」(800A0409)——这个坑已经踩过一次，别改回去。
     """
-    vbs = ("' MiniWorkBuddy 静默启动：双击后全程无黑框，浏览器自动打开\r\n"
-           "Option Explicit\r\n"
-           "Dim sh, fso, here, rc, logPath, ask\r\n"
-           "Set sh = CreateObject(\"WScript.Shell\")\r\n"
-           "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
-           "here = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
-           "sh.CurrentDirectory = here & \"\\minibuddy\"\r\n"
-           "rc = sh.Run(\"cmd /c run.bat\", 0, True)\r\n"
-           "If rc <> 0 Then\r\n"
-           "    logPath = here & \"\\minibuddy\\logs\\backend.log\"\r\n"
-           "    ask = MsgBox(\"后端没能启动（退出码 \" & rc & \"）。\" & vbCrLf & vbCrLf & _\r\n"
-           "                 \"要现在打开日志看看吗？\" & vbCrLf & logPath, _\r\n"
-           "                 4 + 48, \"MiniWorkBuddy 启动失败\")\r\n"
-           "    If ask = 6 Then\r\n"
-           "        If fso.FileExists(logPath) Then\r\n"
-           "            sh.Run \"notepad.exe \"\"\" & logPath & \"\"\"\", 1, False\r\n"
-           "        End If\r\n"
-           "    End If\r\n"
-           "End If\r\n")
+    lines = [
+        "' Viewsprouter 静默启动：双击后全程无黑框，浏览器自动打开",
+        "' 由 build_release.py 生成，请勿手改（改完重新打包）",
+        "Option Explicit",
+        "Dim sh, fso, here, rc, logPath, ask",
+        'Set sh = CreateObject("WScript.Shell")',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        "here = fso.GetParentFolderName(WScript.ScriptFullName)",
+        'sh.CurrentDirectory = here & "\\minibuddy"',
+        'rc = sh.Run("cmd /c run.bat", 0, True)',
+        "If rc <> 0 Then",
+        '    logPath = here & "\\minibuddy\\logs\\backend.log"',
+        '    ask = MsgBox("后端没能启动（退出码 " & rc & "）。" & vbCrLf & vbCrLf & _',
+        '                 "要现在打开日志看看吗？" & vbCrLf & logPath & vbCrLf & vbCrLf & _',
+        '                 "也可以双击「启动.bat」看完整报错。", _',
+        '                 4 + 48, "Viewsprouter 启动失败")',
+        "    If ask = 6 Then",
+        "        If fso.FileExists(logPath) Then",
+        '            sh.Run "notepad.exe """ & logPath & """", 1, False',
+        "        End If",
+        "    End If",
+        "End If",
+    ]
+    body = "\r\n".join(lines) + "\r\n"
     p = os.path.join(OUT, "启动.vbs")
-    with io.open(p, "w", encoding="utf-16", newline="") as fh:
-        fh.write(vbs)
+    with open(p, "wb") as fh:
+        fh.write(codecs.BOM_UTF16_LE + body.encode("utf-16-le"))
     return p
 
 
@@ -175,7 +182,7 @@ def write_build_info(stamp):
     exe = os.path.join(OUT, "cpp-engine", "engine.exe")
     size = os.path.getsize(exe) if os.path.exists(exe) else 0
     txt = (
-        "MiniWorkBuddy 构建信息\r\n"
+        "Viewsprouter 构建信息\r\n"
         "========================================\r\n"
         "版本号    %s\r\n"
         "构建时间  %s\r\n"
@@ -246,9 +253,9 @@ def main():
 
 
     write_launcher()
-    write_silent_launcher()
+    write_root_vbs()
     fill_env_template()
-    print("[√] 已生成 启动.vbs（双击即可，全程无黑框）与 启动.bat（调试备用）")
+    print("[√] 已生成 启动.bat 与 启动.vbs（推荐双击后者，全程无黑框）")
 
     stamp = bump_cache_in_release()
     if stamp:

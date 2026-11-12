@@ -50,6 +50,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 SEARCH_API = "https://api.bilibili.com/x/web-interface/wbi/search/type"
 NAV_API = "https://api.bilibili.com/x/web-interface/nav"
 STAT_API = "https://api.bilibili.com/x/relation/stat?vmid="
+POPULAR_API = "https://api.bilibili.com/x/web-interface/popular"   # 全站热门，免登录、免签名
 
 # wbi 混淆表：B站前端固定数组，64 个位置的置换
 _MIXIN_TAB = [
@@ -61,7 +62,7 @@ _MIXIN_TAB = [
 
 TIMEOUT = 8                 # 单个请求上限，检测流程不能被网络拖死
 THROTTLE = 0.35             # 两次请求之间的最小间隔，太快必吃 -352
-CACHE_TTL = 7 * 86400       # 缓存 7 天：同一批关键词一周内不重复打接口
+CACHE_TTL = 0               # 每次联网：不读本地缓存，推荐随 B站 实时变化；断网时仍走种子兜底
 FANS_TTL = 30 * 86400       # 粉丝量变动慢，缓存久一点
 
 # 时长分档（秒）。入口片要「能一口气看完」，所以有上限；
@@ -343,17 +344,38 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None, use_c
 
 
 def search_wide(keyword, pages=(1, 2), tids=None):
-    """一个关键词翻几页、合并去重。翻页很关键：只搜第 1 页候选池太小，
-    模型没得挑，最后只能推那种「搜得到但没人看」的内容。"""
-    seen, out = set(), []
+    """一个关键词，收藏（质量）+ 最新发布（新鲜）各取一半。
+
+    以前只按收藏排，推出来的永远是「长期收藏高的经典老片」——质量稳但没有时效，
+    每次跑结果都差不多。改成两路各取一半、交错合并：收藏路保证「值得看」，
+    最新发布路保证「刚发的、还在涨的」也能进来。最新路的视频打 fresh 标记，
+    后面筛选时播放门槛会放宽，不然新片永远被百万播放的老片压死。
+    """
+    seen, stow, fresh = set(), [], []
     for p in pages:
+        if _OFFLINE["down"]:
+            break
         for v in search_videos(keyword, order="stow", page=p, tids=tids):
             if v["bvid"] in seen:
                 continue
             seen.add(v["bvid"])
-            out.append(v)
+            stow.append(v)
+    for p in pages:
         if _OFFLINE["down"]:
             break
+        for v in search_videos(keyword, order="pubdate", page=p, tids=tids):
+            if v["bvid"] in seen:
+                continue
+            seen.add(v["bvid"])
+            v["fresh"] = True
+            fresh.append(v)
+    # 交错合并：收藏一条、最新一条，两边数量均衡（差 1），自然「各占一半」
+    out, n = [], max(len(stow), len(fresh))
+    for i in range(n):
+        if i < len(stow):
+            out.append(stow[i])
+        if i < len(fresh):
+            out.append(fresh[i])
     return out
 
 
@@ -838,7 +860,10 @@ def hunt_one(direction, exclude=None, topn=2):
     cands = []
     for author, vs in by_author.items():
         best = max(vs, key=lambda v: _score(v, len(vs), fs.get(v["mid"], 0), pick))
-        floor = {"deep": MIN_PLAY_DEEP, "entry": MIN_PLAY_ENTRY}.get(pick, MIN_PLAY_ALT)
+        # 最新发布路（fresh）的片播放还没攒起来，用更低门槛（15 万），
+        # 否则「最近刚发的爆款」永远被百万播放的老片挤掉，时效性就没了。
+        floor = (MIN_PLAY_ALT if best.get("fresh")
+                 else {"deep": MIN_PLAY_DEEP, "entry": MIN_PLAY_ENTRY}.get(pick, MIN_PLAY_ALT))
         if _int(best.get("play")) < floor:
             continue
         mid = best["mid"]
@@ -856,7 +881,7 @@ def hunt_one(direction, exclude=None, topn=2):
                 "play": best["play"], "play_text": _wan(best["play"]),
                 "fav": best["fav"], "fav_text": _wan(best["fav"]),
                 "fav_rate": best["fav_rate"], "pubdate": best["pubdate"],
-                "typename": best["typename"],
+                "fresh": bool(best.get("fresh")), "typename": best["typename"],
             },
             "kw": chosen_kw,
             "direction": direction["label"],
@@ -891,6 +916,105 @@ def hunt(dirs, exclude=None, per_dir=3):
             seen.add(c["who"])
             picked.append(c)
     return picked
+
+
+# ---------------------------------------------------------------- 当下热点
+def hot_ranking(limit=10, break_topics=None, seen_topics=None):
+    """拉 B站 全站热门，按用户画像分三类（规则版，供模型判断兜底）。
+
+    break_topics = 破茧方向关键词（用户想走的新方向）→ 命中标 kind=「破茧」
+    seen_topics  = 用户常看品类             → 命中标 kind=「常看」
+    都未命中 → kind=「无关」。破茧优先于常看（同一条热点先看能不能算破茧）。
+
+    这是「优先破茧」的规则兜底：破茧方向排最前。但关键词只能认出字面词，
+    语义层（「这条讲 LPL 的，和爱看游戏的他相关」）交给上层模型判断，
+    模型不可用时才退回这里。
+    """
+    if _OFFLINE["down"]:
+        return []
+    try:
+        j = _http_json(f"{POPULAR_API}?ps=30&pn=1", referer="https://www.bilibili.com/")
+        if j.get("code") != 0:
+            return []
+        break_topics = [str(t).strip() for t in (break_topics or []) if str(t).strip()]
+        seen_topics = [str(t).strip() for t in (seen_topics or []) if str(t).strip()]
+        items = []
+        for i, v in enumerate((j.get("data") or {}).get("list") or []):
+            bvid = str(v.get("bvid") or "")
+            if not bvid:
+                continue
+            stat = v.get("stat") or {}
+            owner = v.get("owner") or {}
+            title = _clean(v.get("title"), 40)
+            author = _clean(owner.get("name"), 20)
+            typename = _clean(v.get("tname") or v.get("typename"), 12)
+            hay = title + " " + author + " " + typename
+            if any(t in hay for t in break_topics):
+                kind = "破茧"
+            elif any(t in hay for t in seen_topics):
+                kind = "常看"
+            else:
+                kind = "无关"
+            items.append((i, {
+                "title": title, "bvid": bvid,
+                "url": f"https://www.bilibili.com/video/{bvid}",
+                "author": author, "play": _int(stat.get("view")),
+                "play_text": _wan(_int(stat.get("view"))),
+                "typename": typename, "kind": kind,
+            }))
+        # 破茧 > 常看 > 无关，各自保持热榜原始顺序；截取 limit 后重新编号
+        order = {"破茧": 0, "常看": 1, "无关": 2}
+        items.sort(key=lambda x: (order.get(x[1]["kind"], 2), x[0]))
+        out = []
+        for k, (_, d) in enumerate(items[:limit]):
+            d["rank"] = k + 1
+            out.append(d)
+        return out
+    except Exception:
+        return []
+
+
+def direction_hotspots(dirs, limit=6, min_play=300000):
+    """破茧方向上的「当下热榜」：按收藏搜，标注发布时间。
+
+    知识垂类（地理、芯片、社会学）的爆款多是几年前就发出来的常青内容，
+    「最新发布」的第一页播放量只有几百——那不是热点，是没人看的新投稿。
+    所以这里按收藏取 top，并带上发布时间（X 天/年前），让用户看到：
+    这个方向当下最值得看的，以及它是什么时候发的。时效性用「发布时间」标，
+    不硬造一个「今天刚火」的假象。
+    """
+    if _OFFLINE["down"]:
+        return []
+    now = int(time.time())
+    out, seen = [], set()
+    for d in (dirs or []):
+        kw = (d.get("kw") or "").strip()
+        if not kw or kw in seen:
+            continue
+        seen.add(kw)
+        try:
+            videos = search_videos(kw, order="stow", page=1)
+            for v in videos[:2]:
+                if not _alive(v) or _int(v.get("play")) < min_play:
+                    continue
+                age = (now - _int(v.get("pubdate"))) // 86400
+                if age < 0:
+                    age = 0
+                out.append({
+                    "title": v["title"],
+                    "url": f"https://www.bilibili.com/video/{v['bvid']}",
+                    "author": v["author"],
+                    "play_text": _wan(_int(v.get("play"))),
+                    "typename": v.get("typename") or "",
+                    "direction": d.get("label") or kw,
+                    "age_text": f"{age} 天前" if age < 365 else f"{age // 365} 年前",
+                    "kind": "破茧",
+                })
+        except Exception:
+            continue
+        if len(out) >= limit:
+            break
+    return out[:limit]
 
 
 def status():

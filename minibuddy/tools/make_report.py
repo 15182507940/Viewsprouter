@@ -61,7 +61,7 @@ class MakeReport(Tool):
         self.default_path = default_path
 
     def run(self, metrics=None, psych="", resources=None, plan=None, method=None,
-            check="", identity="", path="", task_id="", pool=None, **_):
+            check="", identity="", path="", task_id="", pool=None, hot=None, **_):
         metrics = metrics or {}
         resources = resources or []
         plan = plan or []
@@ -71,7 +71,7 @@ class MakeReport(Tool):
             path = self.default_path if (self.default_path and os.path.exists(self.default_path)) else ""
         ev = ev_mod.build(path, metrics) if path else {}
         html, meta = self._build_html(metrics, psych, resources, plan, method, check, identity, ev,
-                                      pool=pool or [])
+                                      pool=pool or [], hot=hot or [])
         os.makedirs(self.workspace, exist_ok=True)
         rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         path_out = os.path.join(self.workspace, f"{rid}.html")
@@ -280,6 +280,58 @@ class MakeReport(Tool):
                 '看得进去，再去他主页翻同系列；看不进去，换下一位——'
                 '别因为「已经点开了」就硬看完。</p>')
 
+    def _hot_html(self, hot, sec_no="八"):
+        """当下热点：破茧优先，常看作对照。
+
+        热点不是无脑全站榜，也不只是「和你相关」——它分三档：
+        ① 帮你破茧（落在你想走的新方向上）排最前，绿色突出；
+        ② 你常看的（加深现有茧房）作对照；
+        ③ 其余全站热点作时间锚点。每条相关热点带一句「为什么算这一类」。
+        """
+        if not hot:
+            return ""
+        break_l = [h for h in hot if h.get("kind") == "破茧"]
+        seen_l = [h for h in hot if h.get("kind") == "常看"]
+        other_l = [h for h in hot if h.get("kind") not in ("破茧", "常看")]
+
+        def _meta(h):
+            bits = []
+            if h.get("direction"):
+                bits.append(h.get("direction"))
+            if h.get("typename"):
+                bits.append(h.get("typename"))
+            if h.get("age_text"):
+                bits.append(h.get("age_text"))
+            if h.get("play_text"):
+                bits.append(f'{h["play_text"]}播放')
+            return " · ".join(x for x in bits if x)
+
+        def _items(lst, cls=""):
+            return "".join(
+                f'<a class="hot-li {cls}" href="{_esc(h.get("url") or "#")}" target="_blank">'
+                f'<span class="hot-rank">{h.get("rank", "")}</span>'
+                f'<span class="hot-t">{_esc(_quote(h.get("title", "")))}</span>'
+                + (f'<span class="hot-why">{_esc(h.get("why", ""))}</span>' if h.get("why") else "")
+                + f'<span class="hot-m">{_meta(h)}</span></a>'
+                for h in lst if h.get("title"))
+
+        blocks = ""
+        if break_l:
+            blocks += ('<p class="res-lead" style="margin-bottom:6px">'
+                       '<b>帮你破茧</b>——落在你想走的新方向上，先看这些：</p>'
+                       f'<div class="hot">{_items(break_l, "hot-break")}</div>')
+        if seen_l:
+            blocks += ('<p class="res-lead" style="margin:10px 0 6px">你常看的（作对照）：</p>'
+                       f'<div class="hot">{_items(seen_l, "hot-seen")}</div>')
+        if other_l:
+            blocks += ('<p class="res-lead" style="margin:10px 0 6px">全站今天在看（作对照）：</p>'
+                       f'<div class="hot">{_items(other_l)}</div>')
+        lead = ('热点不是无脑全站榜，分三档：先看「帮你破茧」的（往新方向走），'
+                '再对照「你常看的」和全站。它同时是个时间戳——上面这条路'
+                '是今天联网现搜的，不是旧列表。')
+        return (f'<h4>{sec_no}、当下热点（破茧优先）</h4>'
+                f'<p class="res-lead">{lead}</p>{blocks}')
+
     def _resources_html(self, resources, sec_no="六", plats="", dist=""):
         """破茧路线：五站，从用户现在的位置往外走。
 
@@ -328,6 +380,8 @@ class MakeReport(Tool):
             title = v.get("title") or r.get("what") or ""
             title_html = title if ("《" in title) else f"《{title}》"
             meta_bits = []
+            if v.get("fresh"):
+                meta_bits.append('近日发布')
             if v.get("duration"):
                 meta_bits.append(f'时长 {v["duration"]}')
             if v.get("play_text"):
@@ -403,9 +457,10 @@ class MakeReport(Tool):
                 + '<p class="res-note">看之前先想一句：这条能让你说出什么原来不知道的事。'
                   '说不出来，就关掉，别为了「完成任务」把它看完。</p>')
 
-    def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None, pool=None):
+    def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None, pool=None, hot=None):
         ev = ev or {}
         pool = pool or []
+        hot = hot or []
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
 
@@ -457,23 +512,14 @@ class MakeReport(Tool):
         if comp_items:
             cal_items.append("这次一共拿到这些记录——" + "；".join(comp_items) + "。")
         if "抖音" in _plats:
-            cal_items.append("抖音的观看历史只给最近 500 条左右，你刷得勤的话，500 条也就一天多。"
-                             "所以选 30 天，观看记录也不会变多，真正把时间拉长的是点赞。")
-            cal_items.append("抖音没给每一条点赞的具体时间，只有翻页的先后顺序，"
-                             "时间是按这个顺序推算的，差个几分钟到几十分钟，看整体趋势够用。"
-                             "同一个视频你既刷到又点过赞，会算成两行。")
-            cal_items.append("收藏的时间抖音也没给，所以收藏不算进时段统计。")
+            cal_items.append("抖音只给最近 500 条观看历史，刷得勤一天就刷满，"
+                             "所以记录看着「少」不代表你刷得少。")
+            cal_items.append("抖音没给每条记录的具体时间，时间是按翻页顺序推算的，会有几分钟误差。")
         else:
             cal_items.append("时间用的是平台自己记的，没有推算。")
 
-        cal_html = ('<div class="self-note"><b>数据构成与采集口径</b><ul>'
+        cal_html = ('<div class="tech-note"><b>这份报告的数据</b><ul>'
                     + "".join(f"<li>{x}</li>" for x in cal_items) + "</ul></div>")
-
-        device_dist = m.get("device_dist") or {}
-        device_line = ""
-        if device_dist:
-            device_line = ("<p style=\"font-size:12.5px;color:#4b5563;margin-top:4px\">观看设备："
-                           + " · ".join(f"{k} {v*100:.0f}%" for k, v in device_dist.items()) + "</p>")
 
         rows = ""
         for i, label in enumerate(DIMS):
@@ -481,7 +527,8 @@ class MakeReport(Tool):
             good = v > 0.5
             tag = ('<span class="worst">最短板</span>' if i == worst_i and worst < 0.35 else "")
             rows += (
-                f'<tr><td>{label}{tag}</td>'
+                f'<tr><td class="dim-name">{label}{tag}'
+                f'<div class="dim-talk">{_dim_talk(i, v)}</div></td>'
                 f'<td class="bar-cell"><div class="bar{" warn" if not good else ""}">'
                 f'<i style="width:{round(v*100)}%"></i></div></td>'
                 f'<td class="num">{round(v*100)}%</td></tr>'
@@ -496,6 +543,7 @@ class MakeReport(Tool):
         )
         res_block = self._resources_html(resources, '六' if ev_html else '五', _plats, dist_str)
         pool_block = self._pool_html(pool, '七' if ev_html else '六')
+        hot_block = self._hot_html(hot, '八' if ev_html else '七')
         check_html = (f'<div class="check"><b>怎么知道这四条有没有用</b><p>{_esc(check)}</p></div>'
                       if check else "")
         method_html = ""
@@ -525,12 +573,18 @@ class MakeReport(Tool):
         .bar>i{display:block;height:100%;border-radius:99px;background:#059669}
         .bar.warn>i{background:#d97706}
         .num{width:54px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+        .dim-name{vertical-align:middle;line-height:1.4}
+        .dim-talk{font-size:11px;color:#6b7280;font-weight:400;margin-top:2px;white-space:normal}
         .worst{display:inline-block;margin-left:6px;font-size:10px;color:#b45309;background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
         .src{font-size:12px;color:#5f6773;margin-top:10px}
         .self-note{margin:10px 0 4px;padding:10px 12px;background:#f6f8fb;border:1px solid #e4e8ef;border-left:3px solid #0f8f7e;border-radius:8px}
         .self-note b{font-size:12px;color:#1f2937}
         .self-note ul{margin:6px 0 0;padding-left:16px}
         .self-note li{font-size:12.5px;color:#4b5563;line-height:1.7}
+        .tech-note{margin:14px 0 4px;padding:8px 12px;background:#f8fafc;border:1px solid #eef2f7;border-radius:8px}
+        .tech-note b{font-size:11px;color:#94a3b8;font-weight:600}
+        .tech-note ul{margin:5px 0 0;padding-left:16px}
+        .tech-note li{font-size:11px;color:#9aa4b2;line-height:1.6}
         .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
         .tag{display:inline-block;background:#10b98133;color:#6ee7b7;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
@@ -634,6 +688,22 @@ class MakeReport(Tool):
         .pool-t{color:#4b5563;text-decoration:none;font-size:12px;overflow:hidden;
           text-overflow:ellipsis;white-space:nowrap}
         .pool-t:hover{color:#0f8f7e}
+        /* 当下热点：全站热门榜，横排标签，一眼扫完 */
+        .hot{display:flex;flex-direction:column;gap:6px}
+        .hot-li{display:flex;align-items:baseline;gap:9px;padding:7px 10px;text-decoration:none;
+          border:1px solid #f1f5f9;border-radius:8px;background:#f8fafc;transition:background .15s}
+        .hot-li:hover{background:#ecfdf5}
+        .hot-rank{flex:none;min-width:20px;text-align:center;font-weight:800;font-size:13px;
+          color:#0f8f7e;font-variant-numeric:tabular-nums}
+        .hot-t{color:#0f172a;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .hot-m{flex:none;color:#94a3b8;font-size:10.5px;font-variant-numeric:tabular-nums}
+        .hot-rel{border-color:#0f8f7e55;background:#ecfdf5}
+        .hot-rel .hot-t{color:#065f46;font-weight:600}
+        .hot-break{border-color:#0f8f7e55;background:#ecfdf5}
+        .hot-break .hot-t{color:#065f46;font-weight:600}
+        .hot-seen{background:#f8fafc}
+        .hot-why{flex:none;color:#0f8f7e;font-size:10.5px;max-width:150px;
+          overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         """
 
         ident_parts = [x.strip() for x in (identity or "").split("；") if x.strip()]
@@ -654,17 +724,15 @@ class MakeReport(Tool):
 {_cocoon_line(ev)}
 {self_html}
 
-<h4>一、信息营养雷达图</h4>
+<h4>一、一眼看懂你的信息健康</h4>
 <div class="radar">{radar_svg(m)}</div>
 
-<h4>二、五维分数（客观事实）</h4>
+<h4>二、你的五个健康分</h4>
 <table>{rows}</table>
 <p style="font-size:12.5px;color:#4b5563;margin-top:8px">品类分布：{_esc(dist_str)}</p>
-{device_line}
-<p style="font-size:12.5px;color:#4b5563;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
-<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
+<p style="font-size:12.5px;color:#4b5563;margin-top:4px">结论：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（{score} 分 / 100）</p>
+<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最拖后腿的一项：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　先补这一项' if worst < 0.35 else ''}</p>
 <p class="src">{_esc(src_line)}</p>
-{cal_html}
 
 {'<h4>三、你的茧长什么样</h4>' + ev_html if ev_html else ''}
 
@@ -678,8 +746,11 @@ class MakeReport(Tool):
 
 {res_block}
 {pool_block}
+{hot_block}
 
-<div class="foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>
+{cal_html}
+
+<div class="foot">Viewsprouter · 信息破茧检测报告 · 由 Agent 结合你的观看记录与当下热点自动生成</div>
 </div></body></html>""", meta
 
 
@@ -739,6 +810,35 @@ def _cocoon_line(ev):
         sub += f'　｜　{ev["distinct_titles"]} 个不同标题，重复 {ev["repeat_ratio"] * 100:.0f}%'
     return ('<div class="cocoon-line"><div class="cl-cap">一句话说清你现在的茧</div>'
             f'<div class="cl-big">{big}</div><div class="cl-sub">{sub}</div></div>')
+
+
+def _dim_talk(i, v):
+    """把第 i 个维度的 0-1 分数，翻成一句普通人听得懂、能行动的话。
+
+    报告里的五维分数只有名字 + 百分比，普通用户不知道「视野广度 73%」
+    在说什么。这里给每个维度一句人话：既说清它衡量什么，又带这个数字的
+    好坏判断。三个档位：≥0.7 好 / 0.4-0.7 一般 / <0.4 差。
+    """
+    if i == 0:   # 视野广度 = 品类分布均匀度
+        return ("品类分得开，不偏科" if v >= 0.7 else
+                "还有几个品类占了大头" if v >= 0.4 else
+                "八成时间泡在同一个品类里")
+    if i == 1:   # 内容多样
+        return ("很少反复刷同一批" if v >= 0.7 else
+                "有些内容在反复刷" if v >= 0.4 else
+                "翻来覆去就那几样")
+    if i == 2:   # 作者多元
+        return ("不依赖少数几个人" if v >= 0.7 else
+                "有点集中在少数人身上" if v >= 0.4 else
+                "几乎只盯着个别人")
+    if i == 3:   # 时段健康
+        return ("基本不在深夜刷" if v >= 0.7 else
+                "深夜刷得有点多" if v >= 0.4 else
+                "大半夜刷得停不下来")
+    # 收藏克制
+    return ("收藏基本不落灰" if v >= 0.7 else
+            "收藏了一些没再看" if v >= 0.4 else
+            "收藏一大堆却从没再看")
 
 
 def _esc(s):

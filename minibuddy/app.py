@@ -1,4 +1,4 @@
-"""MiniWorkBuddy 后端：Flask 路由层 + SSE 推送。
+"""Viewsprouter 后端：Flask 路由层 + SSE 推送。
 
 端点：
   POST /api/task          提交身份+数据源，返回 task_id
@@ -47,10 +47,7 @@ from tools.make_report import MakeReport
 from tools.office import WriteDocument, CreateSummary
 from tools.answer import AnswerUser, AskUser
 
-SAMPLES = {
-    "cocoon": os.path.abspath(os.path.join(HERE, "..", "samples", "demo_cocoon.csv")),
-    "balanced": os.path.abspath(os.path.join(HERE, "..", "samples", "demo_balanced.csv")),
-}
+SAMPLES = {}
 WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
 MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
@@ -157,6 +154,13 @@ def _filter_csv_by_days(src, days):
 # 产品页看不到那个请求，只能靠这个计数器变化判断「采完了」，好立刻把视线切回来。
 _ACTIVITY = {"seq": 0, "source": "", "count": 0, "ts": 0.0}
 _ACTIVITY_LOCK = threading.Lock()
+
+# 「关闭浏览器 → 后端退出」机制：
+#   页面 pagehide 时用 sendBeacon 打 /api/shutdown，设一个 3 秒后的退出时刻；
+#   若是刷新，新页面加载会立刻打 /api/alive 取消。看门狗到点就结束进程，
+#   避免静默后台启动的后端在浏览器关掉后一直残留、锁住项目目录删不掉。
+_EXIT_DEADLINE = {"t": 0.0}
+_EXIT_LOCK = threading.Lock()
 
 
 def _mark_activity(source, count):
@@ -416,7 +420,7 @@ def _restore_last_samples():
 _restore_last_samples()
 
 PRIVACY_TEXT = (
-    "MiniWorkBuddy 隐私声明：\n"
+    "Viewsprouter 隐私声明：\n"
     "1. 仅分析你本人的信息摄入习惯，不收集/存储/传播他人数据。\n"
     "2. 数据仅在本地分析，检测完成后自动删除，不上传第三方。\n"
     "3. 推荐浏览器插件方式（数据本地处理），Cookie 方式风险自担。\n"
@@ -493,7 +497,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
     days：用户在界面上选的采集范围（近 N 天，0=全部历史）。有观看时间的来源
           会真的裁剪出子集 CSV，保证「选 7 天就只分析 7 天」。
     """
-    path = SAMPLES.get(sample, SAMPLES["cocoon"])
+    path = SAMPLES[sample]
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
     range_note = ""
     if days and days > 0:
@@ -520,6 +524,12 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
     # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
     user_part = (user_task or "").strip() or "分析我的观看记录"
     base_task = f"数据文件：{path}（已就绪，直接分析，不要再问用户要文件）\n用户任务：{user_part}"
+    # 个性化：把「身份自述」和「用户原话」合成一份用户上下文，传给诊断/方案/报告整条链路，
+    # 让所有产出（茧型诊断、破壁方案、推荐资源、热点）都以这两样为依据，而不是通用模板。
+    identity_full = identity
+    if user_task and user_task.strip():
+        _u = f"用户原话：{user_task.strip()}"
+        identity_full = f"{identity}；{_u}" if identity.strip() else _u
     if range_note:
         base_task = f"数据范围：{range_note}\n{base_task}"
     if LAST_RUN["summary"]:
@@ -530,7 +540,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
 
     # 【规划】先调 planner 生成步骤概览，作为第一条步骤推给前端（仅展示，不锁定执行顺序）
     try:
-        overview = plan(llm, task_text, identity)
+        overview = plan(llm, task_text, identity_full)
         q.put(("step_end", {
             "index": -1, "tool": "planner",
             "args": _brief_args({"task": base_task}),
@@ -542,13 +552,13 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
 
     if getattr(llm, "mock", False):
         try:
-            _run_mock_sequential(path, identity, tools, q, task_id)
+            _run_mock_sequential(path, identity_full, tools, q, task_id)
         except Exception as e:
             q.put(("failed", {"message": f"MOCK 路径异常: {e}"}))
         return
 
     report_id = None
-    ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity}
+    ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity_full}
 
     def on_step(step, tool_name, args, result, duration_ms):
         nonlocal report_id
@@ -585,7 +595,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
 
     try:
         result = loop_run(
-            task=task_text, identity=identity,
+            task=task_text, identity=identity_full,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
             on_confirm=lambda msg: _ask_confirm(
                 msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
@@ -640,11 +650,12 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
 
     psych_text, resources, plan, check, method = "", [], [], "", []
     pool = []
+    hot = []
     report_id = task_id
     def _report(): return tools["make_report"].run(
         metrics=metrics, psych=psych_text, resources=resources, plan=plan,
         check=check, method=method, identity=identity, path=path, task_id=task_id,
-        pool=pool)
+        pool=pool, hot=hot)
     steps.append(("make_report", _report))
 
     for i, (name, fn) in enumerate(steps):
@@ -661,6 +672,7 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
             check = result["data"].get("check", "")
             method = result["data"].get("method", [])
             pool = result["data"].get("pool") or []
+            hot = result["data"].get("hot") or []
         if name == "make_report" and result.get("ok"):
             report_id = result["data"].get("report_id", "mock")
         q.put(("step_end", {
@@ -691,7 +703,7 @@ def create_task():
     data = request.get_json(force=True)
     identity = data.get("identity", "")
     task = data.get("task", "")          # 用户原话，允许为空
-    sample = data.get("sample", "cocoon")
+    sample = data.get("sample", "")
     if sample not in SAMPLES:
         # 前端记着的数据源后端没有（多半是刚重启）：有文件就直接用，别 400 把人卡住
         for key in ("imported", "bilibili"):
@@ -752,7 +764,7 @@ def _chat_data_path(page_state):
     key = (page_state or {}).get("sample") or ""
     if key in SAMPLES and os.path.exists(SAMPLES[key]):
         return SAMPLES[key]
-    for k in ("imported", "bilibili", "cocoon", "balanced"):
+    for k in ("imported", "bilibili"):
         p = SAMPLES.get(k)
         if p and os.path.exists(p):
             return p
@@ -1103,7 +1115,7 @@ def _make_report_docx(meta, rid):
                 if v.get("url"):
                     parts.append(_dx_p([_dx_run(v["url"], size=15, color="2563EB")], after=40))
 
-    parts.append(_dx_p([_dx_run("MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
+    parts.append(_dx_p([_dx_run("Viewsprouter · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
                                 size=16, color="999999")], before=240))
     parts.append("</w:body>")
     doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -1201,12 +1213,6 @@ def bilibili_live_collect():
 
 IMPORT_REQUIRED = ["title", "platform", "category", "duration_sec", "watched_sec",
                    "watched_at", "liked", "saved", "finished"]
-
-IMPORT_TEMPLATE = """title,platform,category,duration_sec,watched_sec,watched_at,liked,saved,finished
-示例：三分钟看懂信息茧房,抖音,知识,180,150,2026-10-20 21:05:00,1,0,1
-示例：深夜食堂第3集,抖音,娱乐,600,120,2026-10-20 23:40:00,0,1,0
-"""
-
 
 def _norm_dt(s):
     """把各种常见写法统一成 'YYYY-MM-DD HH:MM:SS'（C++ 引擎按位置取小时）。"""
@@ -1309,16 +1315,6 @@ def _num(v):
         return 0
 
 
-@app.route("/api/import-template")
-def import_template():
-    """下载导入模板（含 9 列表头 + 两行示例）。"""
-    return Response(
-        "\ufeff" + IMPORT_TEMPLATE,
-        content_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=minibuddy-import-template.csv"},
-    )
-
-
 def _ingest(text, label):
     """把一份记录文本（CSV/JSON）落盘并注册为当前数据源。
 
@@ -1366,18 +1362,6 @@ def _ingest(text, label):
         payload["warnings"] = meta.get("warnings") or []
     _mark_activity(label, len(rows))
     return payload, None, payload
-
-
-@app.route("/api/import-records", methods=["POST"])
-def import_records():
-    """导入任意平台的观看记录（抖音/小红书/手动整理），校验后注册为数据源。"""
-    data = request.get_json(force=True) or {}
-    csv_text = data.get("csv_text") or ""
-    label = _clean_text(data.get("filename") or "导入记录", 30)
-    payload, err, _ = _ingest(csv_text, label)
-    if err:
-        return jsonify({"ok": False, "error": err})
-    return jsonify(payload)
 
 
 # ---------------------------------------------------------------- 抖音扫码采集（插件协作）
@@ -1533,6 +1517,33 @@ def activity():
     """
     with _ACTIVITY_LOCK:
         return jsonify(dict(_ACTIVITY))
+
+
+@app.route("/api/alive", methods=["POST"])
+def alive():
+    """页面（重新）加载时的报到：取消「即将退出」。刷新场景靠它保住后端。"""
+    with _EXIT_LOCK:
+        _EXIT_DEADLINE["t"] = 0.0
+    return jsonify({"ok": True})
+
+
+@app.route("/api/shutdown", methods=["POST"])
+def shutdown():
+    """浏览器关闭时由 pagehide + sendBeacon 触发：延迟 3 秒退出，给刷新留取消窗口。"""
+    with _EXIT_LOCK:
+        _EXIT_DEADLINE["t"] = time.time() + 3.0
+    return jsonify({"ok": True})
+
+
+def _exit_watchdog():
+    """后台线程：浏览器关闭后 3 秒内没有新的 alive 报到，就结束进程。"""
+    while True:
+        time.sleep(0.5)
+        with _EXIT_LOCK:
+            d = _EXIT_DEADLINE["t"]
+        if d and time.time() >= d:
+            print("[自动退出] 浏览器已关闭，后端进程退出")
+            os._exit(0)
 
 
 @app.route("/api/auto-discover", methods=["POST"])
@@ -1802,7 +1813,7 @@ def _port_in_use(port):
     """探测本机端口是否已有服务在听（防止双开）。
 
     Windows 允许两个进程先后绑定同一端口而不报错（Werkzeug 未设独占标志），
-    两个 MiniWorkBuddy 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
+    两个 Viewsprouter 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
     「时好时坏、改了没生效」。启动前先探一下，直接拒绝双开。
     """
     import socket
@@ -1830,7 +1841,11 @@ def _startup_tool_check():
 
 
 # ---------------------------------------------------------------- 桌面快捷方式
-_SHORTCUT_NAME = "信息破茧.lnk"
+# 设计取舍：不做「启动时弹系统对话框问要不要建」。
+#   · 弹窗会和「零窗口静默启动 + 自动开浏览器」抢焦点，用户点一下先被问一句，体验是倒退的；
+#   · 拒绝标记要写进程序目录，解压到 Program Files 下写不进去，就会每次开机都问一遍。
+# 改成页面右上角一个按钮：想建就点，不想建就永远不打扰。代价是用户得自己看到它。
+_SHORTCUT_NAME = "View sprouter.lnk"   # 故意留一个空格：Windows 只在空格处换行，不加就是单行截断成 "Viewsprouter…"
 
 
 def _desktop_dir():
@@ -1849,61 +1864,136 @@ def _shortcut_path():
     return os.path.join(_desktop_dir(), _SHORTCUT_NAME)
 
 
+def _shortcut_target():
+    """快捷方式该指向什么：优先静默启动器（全程无黑框），没有才退回 run.bat。"""
+    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    silent = os.path.join(base, "启动.vbs")
+    return silent if os.path.exists(silent) else os.path.join(base, "run.bat")
+
+
+def _icon_path():
+    """嫩芽图标。源码目录和分发包里位置不一样，两处都找。"""
+    here = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    root = os.path.dirname(here)                            # 包根
+    for p in (os.path.join(root, "assets", "icon", "icon-N17.ico"),
+              os.path.join(here, "assets", "icon", "icon-N17.ico")):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def _record_file():
+    """记录「上次把快捷方式指向了哪里」。
+
+    为什么不直接解析 .lnk：.lnk 是二进制 Shell Link 结构，解析它要写一堆偏移量；
+    用 PowerShell 读 COM 在这台机器上又拿不到返回（超时/编码问题）。
+    自己记一份 JSON 最省事：文件夹改名后当前位置和记录对不上，就能识别成「失效」。
+    """
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "Viewsprouter")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(d, "shortcut.json")
+
+
+def _load_record():
+    try:
+        with open(_record_file(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_record(lnk, target):
+    try:
+        with open(_record_file(), "w", encoding="utf-8") as f:
+            json.dump({"lnk": lnk, "target": target,
+                       "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+                      f, ensure_ascii=False, indent=1)
+    except OSError as e:
+        print(f"[快捷方式] 记录写入失败（不影响使用）：{e}")
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(str(p or "")))
+
+
+# 改名前留下的桌面图标名。改名之后它们指向已不存在的路径，留着就是死链。
+_LEGACY_SHORTCUTS = ("信息破茧.lnk", "Viewsprouter.lnk", "Viewsprout.lnk", "Viewsprouter.lnk")
+
+
+def _cleanup_legacy_shortcuts():
+    """只在用户主动创建/修复快捷方式时顺带清掉旧图标——不擅自动他的桌面。"""
+    desk = _desktop_dir()
+    for name in _LEGACY_SHORTCUTS:
+        p = os.path.join(desk, name)
+        if not os.path.exists(p):
+            continue
+        try:
+            os.remove(p)
+            print(f"[快捷方式] 已清理旧命名图标：{name}")
+        except OSError as e:
+            print(f"[快捷方式] 旧图标删不掉（不影响使用）：{name} {e}")
+
+
 def _make_shortcut():
     import subprocess
     base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    root = os.path.dirname(base)                            # 信息破茧/
-    # 优先指向静默启动器：全程无黑框；没有它才退回 run.bat
-    silent = os.path.join(base, "启动.vbs")
-    target = silent if os.path.exists(silent) else os.path.join(base, "run.bat")
-    icon = os.path.join(root, "assets", "icon", "icon-N17.ico")
-    if not os.path.exists(icon):
-        icon = target                                       # 图标缺失时兜底，不让创建失败
+    target = _shortcut_target()
+    icon = _icon_path() or target                          # 图标缺失就拿目标文件当图标，别让创建失败
+    lnk = _shortcut_path()
+    _cleanup_legacy_shortcuts()
     ps = ("$ws = New-Object -ComObject WScript.Shell; "
           "$s = $ws.CreateShortcut('{lnk}'); "
           "$s.TargetPath = '{tp}'; "
           "$s.WorkingDirectory = '{wd}'; "
           "$s.IconLocation = '{ic},0'; "
-          "$s.Description = '信息破茧 - 信息摄入分析'; "
-          "$s.Save()").format(lnk=_shortcut_path(), tp=target, wd=base, ic=icon)
+          "$s.Description = 'Viewsprouter - 信息摄入分析'; "
+          "$s.Save()").format(lnk=lnk.replace("'", "''"), tp=target.replace("'", "''"),
+                              wd=base.replace("'", "''"), ic=icon.replace("'", "''"))
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-Command", ps], check=True, timeout=30)
+                    "-Command", ps], check=True, timeout=30, capture_output=True)
+    _save_record(lnk, target)
+    print(f"[快捷方式] 已创建/更新 → {lnk}")
+    return lnk
 
 
-def _ask_desktop_shortcut():
-    """启动时问一次要不要建桌面快捷方式（图标为嫩芽版）。
+def _shortcut_state():
+    """桌面快捷方式的状态。
 
-    - 桌面上已有快捷方式：不再问
-    - 用户拒绝过（记录在 minibuddy/.shortcut_declined）：不再问
-    - 设了 MW_SKIP_SHORTCUT_ASK 环境变量：跳过（测试用）
+    missing 桌面上没有；stale 有但指向别处（工程文件夹被改名/移动过就是这种，
+    这个项目一天改一次名，所以必须能识别出来）；ok 指向当前这份。
     """
-    if os.getenv("MW_SKIP_SHORTCUT_ASK"):
-        return
-    if os.path.exists(_shortcut_path()):
-        return
-    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   ".shortcut_declined")):
-        return
+    lnk = _shortcut_path()
+    want = _shortcut_target()
+    if not (os.path.exists(lnk) and os.path.getsize(lnk) > 0):
+        return {"state": "missing", "lnk": lnk, "want": want}
+    rec = _load_record()
+    same = (_norm(rec.get("lnk")) == _norm(lnk) and _norm(rec.get("target")) == _norm(want))
+    return {"state": "ok" if same else "stale", "lnk": lnk, "want": want,
+            "recorded": rec.get("target", "")}
+
+
+@app.route("/api/shortcut")
+def shortcut_status():
+    return jsonify(_shortcut_state())
+
+
+@app.route("/api/shortcut", methods=["POST"])
+def shortcut_create():
     try:
-        import ctypes
-        MB_YESNO, MB_ICONQ, MB_TOPMOST, IDYES = 0x04, 0x40, 0x40000, 6
-        r = ctypes.windll.user32.MessageBoxW(
-            0, "要在桌面创建「信息破茧」的快捷方式吗？\n"
-               "（嫩芽图标，双击即可打开，不用再找文件夹）",
-            "信息破茧", MB_YESNO | MB_ICONQ | MB_TOPMOST)
-        if r == IDYES:
-            _make_shortcut()
-            print(f"[快捷方式] 已创建 → {_shortcut_path()}")
-        else:
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   ".shortcut_declined"), "w", encoding="utf-8") as f:
-                f.write("user declined\n")
+        _make_shortcut()
     except Exception as e:
-        print(f"[快捷方式] 处理失败（不影响启动）：{type(e).__name__}: {e}")
+        return jsonify({"ok": False, "error": "创建失败：%s" % e})
+    st = _shortcut_state()
+    return jsonify(dict(ok=(st["state"] == "ok"), **st))
 
 
 if __name__ == "__main__":
     _startup_tool_check()
+    threading.Thread(target=_exit_watchdog, daemon=True).start()
     port = int(os.getenv("PORT", 8000))
     if _port_in_use(port):
         old = _kill_old_instance(port)
@@ -1914,11 +2004,10 @@ if __name__ == "__main__":
         print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
         print("    换端口启动：set PORT=8011")
         raise SystemExit(1)
-    print(f"MiniWorkBuddy 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
+    print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
     try:
         import webbrowser
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     except Exception:
         pass
-    threading.Timer(1.2, _ask_desktop_shortcut).start()   # 弹窗不阻塞服务启动
     app.run(host="127.0.0.1", port=port, threaded=True)
