@@ -24,6 +24,8 @@ REPORT_NUDGE = (
     "你刚才的答复可以保留，但任务不能就这么结束：请继续调用下一个工具，"
     "按「读记录 → 算指标 → 心理画像 → 联网找破壁资源 → 雷达图 → make_report」把流水线走完，"
     "最后用 finish 收尾。只有数据真的不可用（读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
+    "注意：报告里必须有「回应你的问题」内容——调 make_report 时把任务文本里"
+    "「检测前用户明确提出的问题/要求」原样作为 asks 参数传入（列表），别丢。"
 )
 
 SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能体。用户会给你身份描述和一句任务。
@@ -49,13 +51,24 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 4. 工具参数优先从对话里的 [工具 xxx 返回] 提取；metrics 参数要传完整的 dict；
    search_resources 会同时返回 resources（5 站路线）和 pool（按领域分组的资源池），
    调 make_report 时**两个都要传**——只传 resources 报告会少掉「还有这些领域」那一节；
+   pool / hot / fresh（资源池、当下热点、近期上新）由后端自动补齐，不用手抄；
    read_records 的 path **直接用任务里「数据文件：」后面那个绝对路径**，不要自己编路径
    （编成 workspace/xxx.csv 之类会直接「文件不存在」失败）。
 5. 工具失败时错误信息会回灌给你，修正参数重试。
-6. 最多 10 步。检测类任务全部完成后调用 finish；answer_user 调用后任务即结束。"""
+6. 最多 10 步。检测类任务全部完成后调用 finish；answer_user 调用后任务即结束。
+
+对话关联（★ 用户最在意的一点）：
+任务里可能带一段「检测前用户明确提出的问题/要求」。这不是背景装饰——
+报告必须把这些问题当成一等公民：
+- profile_psych / search_resources / make_report 都支持 identity 里携带
+  「用户诉求：…」，把这些问题写进去，让茧型诊断、破壁方案、资源路线贴着用户的问题写；
+- 调 make_report 时把这些问题列表原样作为 asks 参数传入（string 数组）；
+  模型也可以在 resources 的 why / plan 里显式回应某个问题。
+哪怕用户没提任何问题（asks 为空），也正常走流水线，报告不要出现空板块。"""
 
 
-def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None):
+def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None,
+        dialog=None, asks=None):
     """主循环。
 
     参数：
@@ -66,13 +79,34 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         on_step(step_idx, tool_name, args, result, duration_ms): 每步回调（SSE 推送）
         on_done(summary, steps): 完成回调
         on_confirm(msg) -> bool: 危险操作确认回调
+        dialog: 检测前完整对话往返 [{role, content}]（可空）
+        asks: 从对话里抽出的用户问题/要求清单（list[str]，可空）
 
     返回：{ok, summary, steps, context}
     """
     from .memory import Memory
 
+    dialog = [d for d in (dialog or [])
+              if isinstance(d, dict) and str(d.get("content") or "").strip()]
+    asks = [str(a).strip() for a in (asks or []) if str(a).strip()]
+
+    # 【对话关联兜底】把本次对话上下文交给执行器：模型调 make_report 时几乎
+    # 不会主动传 dialog/asks，executor 会用这里的值补齐参数。
+    try:
+        executor.set_live_context(dialog=dialog, asks=asks)
+    except Exception:
+        pass
+
     mem = Memory()
     mem.add_system(SYSTEM_PROMPT)
+    # 【对话关联】任务文本之外，把检测前对话原文作为独立背景注入：
+    # 模型能看到 AI 当时怎么回应、用户怎么追问，报告的回答才接得上语境。
+    if dialog:
+        dlg_lines = "\n".join(
+            f"{'用户' if (d.get('role') == 'user') else '助手'}：{str(d.get('content'))[:300]}"
+            for d in dialog[-16:]
+        )
+        mem.add_user(f"【检测前对话记录】（报告要回应这里的诉求）\n{dlg_lines}")
     mem.add_user(f"身份描述：{identity}\n任务：{task}")
     nudges = 0
     report_nudges = 0

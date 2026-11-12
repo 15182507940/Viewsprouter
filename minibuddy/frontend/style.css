@@ -133,7 +133,7 @@ body {
 
 /* 拖动条 */
 .gutter, .hsplit {
-  flex: 0 0 14px;
+  flex: 0 0 24px;
   position: relative;
   cursor: col-resize;
   background: transparent;
@@ -149,8 +149,8 @@ body {
   border-radius: 99em;
   transition: background 0.15s;
 }
-.gutter::after { left: 6px; top: 18%; bottom: 18%; width: 2px; }
-.hsplit::after { top: 6px; left: 22%; right: 22%; height: 2px; }
+.gutter::after { left: 11px; top: 18%; bottom: 18%; width: 2px; }
+.hsplit::after { top: 11px; left: 22%; right: 22%; height: 2px; }
 .gutter:hover::after, .hsplit:hover::after,
 .gutter.dragging::after, .hsplit.dragging::after { background: var(--accent); }
 
@@ -1121,16 +1121,21 @@ body {
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1180px) {
-  .app[data-phase="done"] .report-col { flex: 0 0 42%; }
-  .side-col { flex: 0 0 224px; }
+  /* 以前这里写死 42% / 224px，把 JS 拖出来的 --report-w / --side-w 整个盖掉：
+     200% 缩放时 CSS 宽度常只有 960px，用户拖分割条会「拖了没反应」。
+     改成读变量，未拖动时的回退值仍等于原来的默认比例。 */
+  .app[data-phase="done"] .report-col { flex: 0 0 var(--report-w, 42%); }
+  .side-col { flex: 0 0 var(--side-w, 224px); }
 }
 
 @media (max-width: 820px) {
   .app { height: auto; padding: 10px; }
   .columns { flex-direction: column; }
-  .gutter, .hsplit { display: none; }
+  .gutter { display: none; }              /* 竖排没有左右边界 */
+  .hsplit { display: block; }             /* 上下那条仍可拖，窄屏也能自由支配 */
   .col { min-height: 300px; flex: 0 0 auto !important; }
-  .timeline-pane, .report-col { display: flex !important; flex: 0 0 auto !important; }
+  .timeline-pane { display: flex !important; flex: 0 0 var(--timeline-h, 300px) !important; }
+  .report-col { display: flex !important; flex: 0 0 auto !important; }
   .chat-pane { min-height: 320px; }
 }
 
@@ -2287,3 +2292,52 @@ ul.plan li:has(.step) { padding-left: 22px; }
   .empty-ring,
   .empty-ring::after { animation: none !important; }
 }
+
+/* ============================================================
+   版面自由支配：折叠 / 预设 / 键盘可达 / 拖拽尺寸提示
+   ============================================================ */
+
+/* gutter 改成可聚焦的 button 后，键盘用户要能看到焦点在哪 */
+.gutter:focus-visible, .hsplit:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 5px;
+}
+
+/* 左栏收起：中栏和报告由 flex 自动补满空出来的宽度 */
+.app.side-collapsed .side-col,
+.app.side-collapsed .gutter[data-edge="side"] { display: none; }
+
+/* 顶栏「布局」浮层 */
+.layout-wrap { position: relative; }
+.layout-menu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60;
+  width: 236px; padding: 11px;
+  background: var(--card); border: 1px solid var(--line-strong);
+  border-radius: 12px; box-shadow: var(--shadow);
+}
+.layout-menu[hidden] { display: none; }
+.layout-menu h3 { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--text); }
+.layout-tip { margin: 0 0 9px; font-size: 11px; line-height: 1.55; color: var(--faint); }
+.layout-group-label { font-size: 11px; color: var(--faint); margin: 8px 0 5px; }
+.layout-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.layout-preset, .layout-action {
+  font: inherit; font-size: 11.5px; color: var(--text-2);
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg-2); cursor: pointer; text-align: center;
+}
+.layout-preset:hover, .layout-action:hover { border-color: var(--accent); color: var(--accent); }
+.layout-preset.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.layout-preset:focus-visible, .layout-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.layout-actions {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line);
+}
+
+/* 拖动时的实时尺寸气泡 */
+.split-tip {
+  position: absolute; z-index: 90; pointer-events: none;
+  padding: 3px 8px; border-radius: 6px;
+  background: #1a2230; color: #fff; font-size: 11px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  box-shadow: var(--shadow);
+}
+.split-tip[hidden] { display: none; }

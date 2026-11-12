@@ -17,6 +17,7 @@ import random
 import json
 import os
 import re
+import time
 
 from .base import Tool
 from . import evidence as ev_mod
@@ -62,6 +63,28 @@ MIN_FAV_RATE_DEEP = 0.015
 POOL_MIN_PLAY = 300000
 POOL_MIN_FANS = 30000
 POOL_HEAD_FANS = 500000      # 这一档以上算「标杆」，每领域只放 1 位
+
+
+def _age_text(pub):
+    """把接口给的 Unix 发布时间翻成人话：「3 天前发布 / 5 个月前发布 / 3 年前发布」。
+
+    pubdate 从 B站 接口一路传到了 video 里，以前报告只显示笼统的「近日发布」，
+    用户根本看不出这条到底是新片还是六年前的老片——时效性等于没做。
+    """
+    try:
+        pub = int(pub or 0)
+    except (TypeError, ValueError):
+        return ""
+    if pub <= 0:
+        return ""
+    days = max(0, (int(time.time()) - pub) // 86400)
+    if days == 0:
+        return "今天发布"
+    if days < 30:
+        return f"{days} 天前发布"
+    if days < 365:
+        return f"{max(1, days // 30)} 个月前发布"
+    return f"{days // 365} 年前发布"
 
 
 def _themes(plan):
@@ -112,16 +135,25 @@ class SearchResources(Tool):
         head = {"offline": "本地种子缓存（本次没连上外网）",
                 "cache": "本地缓存",
                 "live": "联网抓取"}[kind]
-        # 当下热点：两路。① 破茧方向的近期热点（pubdate 搜，最优先）；
-        # ② 全站热榜按画像分「破茧/常看/无关」（模型语义精判 + 写 why）。
+        # 时效性分三路落地，缺一路都不算「这次真的联网看过今天」：
+        #   ① fresh = 本轮搜到的「近半年发布、质量已验证」的新片（报告里单列一块）
+        #   ② 破茧方向热点：新片优先，常青兜底且明确标出年龄
+        #   ③ 全站热榜：按画像分「破茧/常看/无关」，模型语义精判 + 写 why
+        # fresh_picks 只读本轮搜索的内存快照，断网时也能从种子缓存里挑，
+        # 所以故意放在 if not off 外面。
+        dirs = (diag or {}).get("directions", []) or []
+        try:
+            fresh = hunt_mod.fresh_picks(dirs)
+        except Exception as e:
+            print(f"[资源] 近期上新筛选失败：{type(e).__name__}: {e}")
+            fresh = []
         hot = []
         if not off:
             try:
-                dirs = (diag or {}).get("directions", [])
                 break_topics = [str(d.get("label") or d.get("kw") or "") for d in dirs]
                 seen_topics = [str(c) for c, _ in (ev.get("top_categories") or [])]
-                # ① 破茧方向近期热点：全站榜里没有的知识垂类，单独用最新发布搜
-                hot = hunt_mod.direction_hotspots(dirs)
+                # ① 破茧方向：真新片排前，老片标「常青」，不再冒充近期热点
+                hot = hunt_mod.direction_hotspots(dirs, fresh=fresh)
                 # ② 全站热榜：规则先粗分，模型再语义精判
                 ranking = hunt_mod.hot_ranking(break_topics=break_topics, seen_topics=seen_topics)
                 if ranking and self.llm and not getattr(self.llm, "mock", False):
@@ -168,7 +200,7 @@ class SearchResources(Tool):
                        + f" + {len(plan)} 条动作",
             "data": {"resources": resources, "plan": plan, "check": check,
                      "method": method, "source": source, "pool": pool,
-                     "hot": hot,
+                     "hot": hot, "fresh": fresh,
                      "hunt": {"directions": (diag or {}).get("directions", []),
                               "offline": (diag or {}).get("offline", False),
                               "fetched": len(real)}},
@@ -333,6 +365,7 @@ class SearchResources(Tool):
                 rows.append(f'{i}. {c["who"]}（粉丝 {c.get("fans_text") or "未知"}）'
                             f'｜《{s["title"]}》｜{s["duration"]}｜{s.get("play_text", "")}播放'
                             f'｜收藏 {s.get("fav_text", "0")}｜{s.get("typename", "")}'
+                            f'｜{_age_text(s.get("pubdate")) or "发布时间未知"}'
                             f'｜站：{c.get("step_label") or c.get("direction") or ""}')
             try:
                 resp = self.llm.chat([
@@ -352,6 +385,8 @@ class SearchResources(Tool):
                         "2. 有真东西：原理、工程、考据、一手记录；看完能复述出来；\n"
                         "3. 这个人值得订阅：粉丝量、收藏率说明他稳定产出，不是靠一条爆款；\n"
                         "4. 站在不同台阶上：不要一整排都是同一种深度。\n"
+                        "5. 同等质量下优先近期发布的：每条都标了发布时间，"
+                        "别让整条路全是三五年前的老片；但也不许为了新而选播放收藏明显不够的。\n"
                         "每条写一句 why：为什么这条给他——必须挂他自己的数据"
                         "（他的条数、几点刷、多长、几个作者、收藏几次），20 字以内，不要形容词。\n"
                         '只输出 JSON：{"picks":[{"i":0,"why":""},{"i":3,"why":""}]}'
@@ -487,6 +522,11 @@ class SearchResources(Tool):
           offline = 网络不通，用的是随包种子缓存
         """
         s = c.get("sample") or {}
+        try:
+            pub = int(s.get("pubdate") or 0)
+        except (TypeError, ValueError):
+            pub = 0
+        age_days = max(0, (int(time.time()) - pub) // 86400) if pub > 0 else -1
         mins = round((s.get("sec") or 0) / 60)
         play = s.get("play") or 0
         play_txt = s.get("play_text") or (f"{play / 10000:.0f} 万" if play >= 10000 else str(play))
@@ -528,6 +568,7 @@ class SearchResources(Tool):
                 "play": play, "play_text": play_txt, "bvid": s.get("bvid", ""),
                 "fav": fav, "fav_text": fav_txt, "fav_rate": rate,
                 "fresh": bool(s.get("fresh")), "pubdate": s.get("pubdate") or 0,
+                "age_text": _age_text(s.get("pubdate")), "age_days": age_days,
                 "typename": s.get("typename", ""),
             },
         }

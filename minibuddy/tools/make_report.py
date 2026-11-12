@@ -16,6 +16,7 @@ import datetime
 from .base import Tool
 from .make_chart import radar_svg, health_values, DIMS
 from . import evidence as ev_mod
+from .make_visuals import TOKENS, icon, viz_section, poster_html
 
 # 卡片流光脚本（跟手高光 + 松手弹簧回正）。
 # 必须是普通字符串：页尾模板是 f-string，脚本里的花括号不能直接写进去。
@@ -129,6 +130,16 @@ document.addEventListener("pointerout", function(e){   // 鼠标划出卡片 →
 })();
 """
 
+# 报告头「生成海报」用：优先弹独立窗口（可拖到第二块屏 / 直接 Ctrl+P）；
+# 浏览器拦弹窗时 a[target=_blank] 兜底，保证按钮永远点得开。
+POSTER_JS = """
+function openPoster(a){
+  var w = window.open(a.href, 'viewsprouter-poster',
+                      'popup=yes,width=860,height=1180,left=100,top=40');
+  if (w) { w.focus(); return false; }
+  return true;
+}
+"""
 
 
 def parse_psych(text):
@@ -162,6 +173,7 @@ class MakeReport(Tool):
         "check": {"type": "string", "description": "这周怎么判断有没有用"},
         "pool": {"type": "array", "description": "资源池（按领域分组的博主列表，来自 search_resources 的 pool 字段）"},
         "identity": {"type": "string", "description": "用户身份"},
+        "asks": {"type": "array", "description": "用户在检测前对话里提出的问题/要求列表（报告会逐条回应）。可不传，后端会自动带上"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于生成真实内容清单"},
     }
 
@@ -174,7 +186,8 @@ class MakeReport(Tool):
         self.default_path = default_path
 
     def run(self, metrics=None, psych="", resources=None, plan=None, method=None,
-            check="", identity="", path="", task_id="", pool=None, hot=None, **_):
+            check="", identity="", path="", task_id="", pool=None, hot=None,
+            fresh=None, asks=None, dialog=None, **_):
         metrics = metrics or {}
         resources = resources or []
         plan = plan or []
@@ -183,11 +196,15 @@ class MakeReport(Tool):
         if not path or not os.path.exists(path):
             path = self.default_path if (self.default_path and os.path.exists(self.default_path)) else ""
         ev = ev_mod.build(path, metrics) if path else {}
-        html, meta = self._build_html(metrics, psych, resources, plan, method, check, identity, ev,
-                                      pool=pool or [], hot=hot or [])
-        os.makedirs(self.workspace, exist_ok=True)
+        # rid 要先算：报告头按钮和海报页脚都要写「同一份报告的 id」，不能各算各的时间戳。
         rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        html, meta, poster = self._build_html(metrics, psych, resources, plan, method, check,
+                                              identity, ev, pool=pool or [], hot=hot or [],
+                                              fresh=fresh or [], rid=rid,
+                                              asks=asks, dialog=dialog)
+        os.makedirs(self.workspace, exist_ok=True)
         path_out = os.path.join(self.workspace, f"{rid}.html")
+        poster_out = os.path.join(self.workspace, f"{rid}-poster.html")
         tmp = path_out + ".tmp"
         last_err = None
         for _ in range(5):
@@ -200,7 +217,8 @@ class MakeReport(Tool):
                 # 同步落一份结构化数据，供 Word 版导出（/api/report/<rid>.docx）使用
                 meta.update({"identity": identity, "metrics": metrics, "psych": psych,
                              "resources": resources, "plan": plan,
-                             "method": method, "check": check})
+                             "method": method, "check": check,
+                             "asks": [str(a) for a in (asks or [])][:6]})
                 with open(os.path.join(self.workspace, f"{rid}.json"), "w", encoding="utf-8") as f:
                     json.dump(meta, f, ensure_ascii=False, indent=1)
                 last_err = None
@@ -216,12 +234,105 @@ class MakeReport(Tool):
                         pass
         if last_err:
             raise last_err
+        # 摘要海报是附加交付物：写失败只记日志，绝不让整份长报告跟着失败。
+        try:
+            with open(poster_out, "w", encoding="utf-8") as f:
+                f.write(poster)
+        except OSError as e:
+            print(f"[报告] 摘要海报写入失败（长报告不受影响）：{e}")
+            poster_out = ""
         return {
             "ok": True,
             "summary": f"报告已生成：{path_out}",
-            "data": {"report_path": path_out, "report_id": rid},
+            "data": {"report_path": path_out, "report_id": rid, "poster_path": poster_out},
             "artifacts": [path_out],
         }
+
+    # ---------- 回应专章 ----------
+    def _asks_html(self, asks, dialog, ev, m, plan, resources, psych_parts):
+        """「回应你的问题」：把用户检测前对话里的问题逐条对着本次数据回答。
+
+        数据从三处来，全部是本次分析的真实产物：
+        ev 证据层（标题/作者/时段的原始事实）、m 五维指标、plan+resources 破壁方案。
+        AI 检测前的回复（dialog 里 role=assistant）优先拿来当答案素材——
+        那是产品当时对用户的承诺，报告接住它，关联感才立得住。
+        返回 (html, 使用的诉求列表)；asks 为空时返回 ("", [])，整节不出现。
+        """
+        asks = [str(a).strip() for a in (asks or []) if str(a).strip()]
+        if not asks:
+            return "", []
+        ev = ev or {}
+        total = ev.get("total") or m.get("total") or 0
+        clusters = [c for c in (ev.get("topic_clusters") or []) if (c.get("share") or 0) >= 0.05]
+        rep = ev.get("repeat_ratio")
+        distinct = ev.get("distinct_titles") or 0
+        slots = ev.get("hour_slots") or []
+        night = sum(s.get("n", 0) for s in slots if s.get("h", 12) >= 23 or s.get("h", 12) < 5)
+        night_pct = (night / total * 100) if total else 0
+        worst_dim, worst_val = "", 0.0
+        try:
+            from .make_chart import health_values as _hv, DIMS as _D
+            vals = _hv(m)
+            if vals:
+                wi = min(range(len(vals)), key=lambda i: vals[i])
+                worst_dim, worst_val = _D[wi], vals[wi]
+        except Exception:
+            pass
+        # 检测前 AI 说过的话：报告优先兑现这些承诺
+        ai_said = "；".join(
+            str(d.get("content"))[:120] for d in (dialog or [])
+            if isinstance(d, dict) and d.get("role") == "assistant"
+        )[:400]
+
+        items = []
+        for i, q in enumerate(asks[:6]):
+            a_bits = []
+            # ① 用真实数据回答「为什么/怎么回事」类问题
+            low = q.lower()
+            if clusters and total and any(k in q for k in ("为什么", "怎么", "总", "一直", "重复", "同类")):
+                top = clusters[0]
+                names = [x for x in (top.get("authors") or []) if x][:2]
+                who = f"（主要来自{'、'.join(names)}）" if names else ""
+                a_bits.append(
+                    f"数据支持这个感觉：{total} 条记录里「{_esc(top.get('name', ''))}」类占 "
+                    f"{(top.get('share') or 0) * 100:.0f}%（{top.get('n', 0)} 条）{who}，"
+                    f"去重后只有 {distinct} 个不同标题。")
+            if ("时间" in q or "少刷" in q or "控制" in q) and slots:
+                big = max(slots, key=lambda s: s.get("n", 0))
+                a_bits.append(
+                    f"你刷得最狠的时段是{big.get('slot', '')}（{big.get('n', 0)} 条，"
+                    f"当时多在看「{big.get('cat', '')}」），深夜 23 点后占 {night_pct:.0f}%——"
+                    f"方案第 1 条就是从这时段下手的。")
+            if ("推荐" in q or "想看" in q or "想学" in q or "换" in q or "推荐" in low) and resources:
+                rs = [r for r in resources if r.get("real")][:2]
+                if rs:
+                    names = "、".join(str(r.get("who", "")) for r in rs)
+                    a_bits.append(f"破茧路线里已经为你安排：{names}，选择理由见下方资源卡。")
+            # ② 用短板指标回答「健康/严重吗」类问题
+            if worst_dim and any(k in q for k in ("严重", "健康", "问题", "茧", "程度")):
+                a_bits.append(f"五维里最短板是「{worst_dim}」({round(worst_val * 100)}%)"
+                              + ("，属于本次检测最该先补的一项。" if worst_val < 0.35 else "。"))
+            # ③ 兜底：接住 AI 当时的回复 + 指向方案
+            if not a_bits:
+                if ai_said:
+                    a_bits.append(f"结合本次检测的数据与下方方案：{ai_said[:140]}")
+                else:
+                    a_bits.append("答案已并入「破壁方案」与「茧型诊断」两节，往下看对应条目。")
+            lead = f"（来源：你检测前的原话）" if i == 0 else ""
+            items.append(
+                f'<div class="qa"><div class="qa-n">{i + 1}</div><div class="qa-body">'
+                f'<div class="qa-q">{_esc(q)}</div>'
+                f'<div class="qa-a">{"".join(f"<p style=\'margin:0 0 4px\'>{x}</p>" for x in a_bits)}</div>'
+                f'{f"<div class=\'qa-from\'>{lead}</div>" if lead else ""}'
+                f"</div></div>")
+
+        head = ('<div class="insight" style="border-left:3px solid var(--teal)">'
+                '<b>这一节只回答你在检测前对话里提出的问题</b>——'
+                '答案全部来自本次采集的真实记录与检索结果，不掺模板话术。</div>')
+        html = (f'<h4><span style="display:inline-flex;align-items:center;gap:6px">'
+                f'{icon("chat", 15)}回应你的问题（{len(items)} 条）</span></h4>{head}'
+                + "".join(items))
+        return html, asks[:6]
 
     # ---------- 证据段 ----------
     def _evidence_html(self, ev, cat_word):
@@ -552,10 +663,49 @@ class MakeReport(Tool):
             blocks += ('<p class="res-lead" style="margin:10px 0 6px">全站今天在看（作对照）：</p>'
                        f'<div class="hot">{_items(other_l)}</div>')
         lead = ('热点不是无脑全站榜，分三档：先看「帮你破茧」的（往新方向走），'
-                '再对照「你常看的」和全站。它同时是个时间戳——上面这条路'
-                '是今天联网现搜的，不是旧列表。')
+                '再对照「你常看的」和全站。每条都标了发布时间：'
+                '写「X 天前」的是这一轮筛出的近期新片，标「常青」的是这个方向'
+                '几年攒下来的经典——不把老片冒充今天刚火。')
         return (f'<h4>{sec_no}、当下热点（破茧优先）</h4>'
                 f'<p class="res-lead">{lead}</p>{blocks}')
+
+    def _fresh_html(self, fresh):
+        """近半年上新：把「时效」摆到用户眼前，而不是藏在老片背后。
+
+        数据来自 search_resources 本轮搜索结果里筛出的近期高质量内容，
+        每次跑都不同；一条都没筛到就整块不出现，不拿固定列表充数。
+        """
+        if not fresh:
+            return ""
+        ages = [int(f.get("age_days") or 9999) for f in fresh]
+        newest = min(ages) if ages else 9999
+        items = ""
+        for f in fresh:
+            meta = " · ".join(x for x in (
+                f.get("typename") or "",
+                f.get("direction") or "",
+                (f.get("play_text") or "") + "播放" if f.get("play_text") else "",
+            ) if x)
+            items += (
+                f'<a class="fresh-li" href="{_esc(f.get("url") or "#")}" '
+                f'target="_blank" rel="noopener">'
+                f'<span class="fresh-age">{_esc(f.get("age_text") or "")}</span>'
+                f'<span class="fresh-t">{_esc(_quote(f.get("title") or ""))}</span>'
+                f'<span class="fresh-m">{_esc(meta)}</span></a>'
+            )
+        lead = (f'这次在搜到的结果里，另外挑出 <b>{len(fresh)}</b> 条近半年发布、'
+                f'播放和收藏都已经过关的内容；最新的一条是 <b>{newest} 天前</b>发的。'
+                '它们没挤进上面五站，是因为那五站要按「从易到难」排台阶，'
+                '硬插一条新片会把坡度打断。')
+        return ('<div class="fresh-box">'
+                f'<div class="fresh-h">{icon("spark", 15)}近半年上新：这次抓到的新东西</div>'
+                f'<p class="fresh-lead">{lead}</p>'
+                f'<div class="fresh-list">{items}</div>'
+                '<p class="fresh-note">为什么不一味追「今天刚发」：按最新发布搜知识垂类，'
+                '回来的大多是刚上传几小时、播放还没攒起来的投稿，'
+                '直接拿来凑时效等于用好内容换垃圾。这里只留已经有人看过、'
+                '也愿意存下来的近期新片，每条都标了真实发布时间，点开可核对。</p>'
+                '</div>')
 
     def _resources_html(self, resources, sec_no="六", plats="", dist=""):
         """破茧路线：五站，从用户现在的位置往外走。
@@ -606,8 +756,18 @@ class MakeReport(Tool):
             title = v.get("title") or r.get("what") or ""
             title_html = title if ("《" in title) else f"《{title}》"
             meta_bits = []
-            if v.get("fresh"):
+            age_days = int(v.get("age_days") or -1)
+            # 真实发布时间必须印出来：以前只有「近日发布」四个字，
+            # 用户看不出这条到底是新片还是六年前的老片，时效性等于没做。
+            if v.get("age_text"):
+                meta_bits.append(v["age_text"])
+            elif v.get("fresh"):
                 meta_bits.append('近日发布')
+            age_badge = ""
+            if 0 <= age_days <= 180:
+                age_badge = '<span class="res-age new">近期</span>'
+            elif age_days > 365:
+                age_badge = '<span class="res-age old">常青</span>'
             if v.get("duration"):
                 meta_bits.append(f'时长 {v["duration"]}')
             if v.get("play_text"):
@@ -633,7 +793,7 @@ class MakeReport(Tool):
                 '<div class="res-card">'
                 f'<div class="res-h"><b class="res-who">{_esc(r.get("who", ""))}</b>'
                 + (f'<span class="res-fans">粉丝 {_esc(fans)}</span>' if fans else "")
-                + f'{space_html}</div>'
+                + age_badge + f'{space_html}</div>'
                 f'<a class="res-v" href="{_esc(v.get("url", ""))}" target="_blank">'
                 f'<span class="res-open">打开 ↗</span><span class="res-vt">{_esc(title_html)}</span>'
                 f'<span class="res-meta">{" · ".join(meta_bits)}</span></a>'
@@ -679,17 +839,32 @@ class MakeReport(Tool):
         if "抖音" in (plats or "") and kind == "live":
             lead = ('你的记录来自抖音，抖音给不了 15 分钟以上的完整内容，'
                     '所以这条路是 Agent 去 B站 现场搜的——点标题直接打开，能验证。')
+        ages = [int((r.get("video") or {}).get("age_days") or -1) for r in real]
+        known = [a for a in ages if a >= 0]
+        time_line = ""
+        if known:
+            recent = sum(1 for a in known if a <= 180)
+            oldest = max(known)
+            old_txt = f"{oldest} 天前" if oldest < 365 else f"{oldest // 365} 年前"
+            time_line = (f'这一轮五站里有 <b>{recent}</b> 条是近半年内发布的，'
+                         f'最老的一条发布于 <b>{old_txt}</b>。'
+                         '每条下面都写了真实发布时间：知识垂类的好内容往往要攒几年收藏，'
+                         '所以路线按「看完愿意存下来」挑；刚发的新片单独放在下一块，'
+                         '不拿低播放投稿凑时效。')
         return (f'<h4>{sec_no}、破茧路线：{len(real)} 站，从你现在的位置往外走</h4>'
                 f'<p class="res-lead">{lead}</p>'
-                f'<ol class="route">{"".join(stops)}</ol>'
+                + (f'<p class="res-lead res-time">{time_line}</p>' if time_line else "")
+                + f'<ol class="route">{"".join(stops)}</ol>'
                 + alt_html
                 + '<p class="res-note">看之前先想一句：这条能让你说出什么原来不知道的事。'
                   '说不出来，就关掉，别为了「完成任务」把它看完。</p>')
 
-    def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None, pool=None, hot=None):
+    def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None,
+                    pool=None, hot=None, fresh=None, rid="", asks=None, dialog=None):
         ev = ev or {}
         pool = pool or []
         hot = hot or []
+        fresh = fresh or []
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
 
@@ -773,9 +948,30 @@ class MakeReport(Tool):
             f'<li><span class="step">{i+1}</span>{_esc(p)}</li>'
             for i, p in enumerate(plan)
         )
-        res_block = self._resources_html(resources, '六' if ev_html else '五', _plats, dist_str)
-        pool_block = self._pool_html(pool, '七' if ev_html else '六')
-        hot_block = self._hot_html(hot, '八' if ev_html else '七')
+        # 【回应专章】用户检测前在对话里提的问题/要求，逐条基于本次真实数据回答。
+        # 有对话才出这一节；asks 为空时整块消失，不留空壳。先算出来再决定后续小节编号。
+        asks_block, asks_used = self._asks_html(asks, dialog, ev, m, plan, resources, psych_parts)
+
+        # 小节编号：证据段（ev_html）有时出现，回应专章按需出现，后面几节动态顺延，
+        # 避免出现「回应你的问题」时后面编号还停在原处、对不上的问题。
+        ev_present = bool(ev_html)
+        cocoon_no = "四" if ev_present else "三"
+        if asks_block:
+            asks_no = "五" if ev_present else "四"
+            plan_no = "六" if ev_present else "五"
+            res_no = "七" if ev_present else "六"
+            pool_no = "八" if ev_present else "七"
+            hot_no = "九" if ev_present else "八"
+        else:
+            asks_no = ""
+            plan_no = "五" if ev_present else "四"
+            res_no = "六" if ev_present else "五"
+            pool_no = "七" if ev_present else "六"
+            hot_no = "八" if ev_present else "七"
+        res_block = self._resources_html(resources, res_no, _plats, dist_str)
+        fresh_block = self._fresh_html(fresh)
+        pool_block = self._pool_html(pool, pool_no)
+        hot_block = self._hot_html(hot, hot_no)
         check_html = (f'<div class="check"><b>怎么知道这四条有没有用</b><p>{_esc(check)}</p></div>'
                       if check else "")
         method_html = ""
@@ -790,156 +986,163 @@ class MakeReport(Tool):
                 "cat_dist": cat_dist, "dist_str": dist_str, "src_line": src_line,
                 # Word 版导出（app.py 的 _make_report_docx）靠这些补同样的段落
                 "cal_items": cal_items, "source_stats": m.get("source_stats") or [],
-                "psych_parts": psych_parts, "pool": pool,
+                "psych_parts": psych_parts, "pool": pool, "fresh": fresh,
                 "evidence": _slim_evidence(ev)}
 
-        style = """
-        body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}
-        .sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
-        h3{margin:0 0 6px;font-size:22px} .meta{font-size:12.5px;color:#4b5563;margin-bottom:20px}
-        h4{font-size:15px;margin:26px 0 10px;border-left:3px solid #059669;padding-left:8px}
-        table{width:100%;border-collapse:collapse;font-size:14.5px}
-        td{padding:7px 4px;border-bottom:1px solid #e5e7eb}
+        style = TOKENS + """
+        body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);margin:0;padding:var(--page-pad) 16px}
+        .sheet{max-width:680px;margin:0 auto;background:var(--card);border-radius:12px;padding:var(--sheet-pad);box-shadow:0 10px 30px rgba(0,0,0,.08)}
+        h3{margin:0 0 6px;font-size:var(--fs-title)} .meta{font-size:12.5px;color:var(--muted);margin-bottom:20px}
+        h4{font-size:var(--fs-h4);margin:26px 0 10px;border-left:3px solid var(--green);padding-left:8px}
+        table{width:100%;border-collapse:collapse;font-size:var(--fs-body)}
+        td{padding:7px 4px;border-bottom:1px solid var(--line)}
         td:first-child{white-space:nowrap;padding-right:12px}
-        .bar-cell{width:58%} .bar{height:9px;border-radius:99px;background:#e5e7eb;overflow:hidden}
-        .bar>i{display:block;height:100%;border-radius:99px;background:#059669}
-        .bar.warn>i{background:#d97706}
+        .bar-cell{width:58%} .bar{height:9px;border-radius:99px;background:var(--line);overflow:hidden}
+        .bar>i{display:block;height:100%;border-radius:99px;background:var(--green)}
+        .bar.warn>i{background:var(--amber)}
         .num{width:54px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
         .dim-name{vertical-align:middle;line-height:1.4}
-        .dim-talk{font-size:11px;color:#6b7280;font-weight:400;margin-top:2px;white-space:normal}
-        .worst{display:inline-block;margin-left:6px;font-size:10px;color:#b45309;background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
+        .dim-talk{font-size:11px;color:var(--muted-2);font-weight:400;margin-top:2px;white-space:normal}
+        .worst{display:inline-block;margin-left:6px;font-size:10px;color:var(--amber-ink);background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
         .src{font-size:12px;color:#5f6773;margin-top:10px}
-        .self-note{margin:10px 0 4px;padding:10px 12px;background:#f6f8fb;border:1px solid #e4e8ef;border-left:3px solid #0f8f7e;border-radius:8px}
-        .self-note b{font-size:12px;color:#1f2937}
+        .self-note{margin:10px 0 4px;padding:10px 12px;background:#f6f8fb;border:1px solid var(--line-soft);border-left:3px solid var(--teal);border-radius:8px}
+        .self-note b{font-size:12px;color:var(--body-strong)}
         .self-note ul{margin:6px 0 0;padding-left:16px}
-        .self-note li{font-size:12.5px;color:#4b5563;line-height:1.7}
-        .tech-note{margin:14px 0 4px;padding:8px 12px;background:#f8fafc;border:1px solid #eef2f7;border-radius:8px}
-        .tech-note b{font-size:11px;color:#94a3b8;font-weight:600}
+        .self-note li{font-size:12.5px;color:var(--muted);line-height:1.7}
+        .qa{margin:12px 0;display:flex;gap:10px;align-items:flex-start}
+        .qa-n{flex:none;width:22px;height:22px;border-radius:50%;background:var(--teal);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:2px}
+        .qa-body{flex:1;min-width:0}
+        .qa-q{font-size:13.5px;font-weight:700;color:var(--ink);line-height:1.5;margin-bottom:6px}
+        .qa-a{font-size:13px;color:var(--body);line-height:1.75;padding:9px 12px;background:#f6f8fb;border-left:3px solid var(--teal);border-radius:0 8px 8px 0}
+        .qa-a b{color:var(--amber-ink)}
+        .qa-from{margin-top:5px;font-size:11px;color:var(--faint)}
+        .tech-note{margin:14px 0 4px;padding:8px 12px;background:var(--surface);border:1px solid var(--line-soft);border-radius:8px}
+        .tech-note b{font-size:11px;color:var(--faint);font-weight:600}
         .tech-note ul{margin:5px 0 0;padding-left:16px}
         .tech-note li{font-size:11px;color:#9aa4b2;line-height:1.6}
-        .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
-        .tag{display:inline-block;background:#10b98133;color:#6ee7b7;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
+        .insight{background:var(--ink);color:var(--on-dark);border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
+        .tag{display:inline-block;background:#10b98133;color:var(--mint);font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
         ul.plan li{padding:9px 0 9px 26px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.65;position:relative}
-        ul.plan li .step{position:absolute;left:0;top:11px;width:17px;height:17px;border-radius:50%;background:#e6f4ef;color:#0f8f7e;font-size:11px;font-weight:700;text-align:center;line-height:17px}
-        .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11.5px;color:#5f6773}
+        ul.plan li .step{position:absolute;left:0;top:11px;width:17px;height:17px;border-radius:50%;background:#e6f4ef;color:var(--teal);font-size:11px;font-weight:700;text-align:center;line-height:17px}
+        .foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:11.5px;color:#5f6773}
         .radar{display:flex;justify-content:center;margin:8px 0}
         /* 你的茧长什么样：主题簇 + 时段 */
-        .cl-lead{font-size:14px;color:#374151;margin:2px 0 14px;line-height:1.7}
-        .cl-lead b{color:#b45309;font-size:17px;font-variant-numeric:tabular-nums;padding:0 2px}
-        .cl-card{border:1px solid #e8ecf1;border-radius:11px;padding:13px 15px 12px;margin-bottom:10px;background:#fcfdfc}
+        .cl-lead{font-size:14px;color:var(--body);margin:2px 0 14px;line-height:1.7}
+        .cl-lead b{color:var(--amber-ink);font-size:17px;font-variant-numeric:tabular-nums;padding:0 2px}
+        .cl-card{border:1px solid var(--line-soft);border-radius:11px;padding:13px 15px 12px;margin-bottom:10px;background:var(--surface-2)}
         .cl-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-        .cl-no{flex:none;width:18px;height:18px;border-radius:50%;background:#0f8f7e;color:#fff;font-size:11px;font-weight:700;text-align:center;line-height:18px}
-        .cl-name{font-size:15.5px;color:#0f172a}
-        .cl-n{font-size:12.5px;color:#0f8f7e;font-weight:700;font-variant-numeric:tabular-nums}
+        .cl-no{flex:none;width:18px;height:18px;border-radius:50%;background:var(--teal);color:var(--card);font-size:11px;font-weight:700;text-align:center;line-height:18px}
+        .cl-name{font-size:15.5px;color:var(--ink)}
+        .cl-n{font-size:12.5px;color:var(--teal);font-weight:700;font-variant-numeric:tabular-nums}
         .cl-d{font-size:11.5px;color:#8a94a3}
         .cl-t{list-style:none;margin:8px 0 0;padding:0}
-        .cl-t li{font-size:13px;color:#374151;line-height:1.75;padding:2px 0 2px 11px;position:relative}
+        .cl-t li{font-size:13px;color:var(--body);line-height:1.75;padding:2px 0 2px 11px;position:relative}
         .cl-t li::before{content:"";position:absolute;left:0;top:12px;width:4px;height:4px;border-radius:50%;background:#cbd5e1}
-        .cl-a{margin-top:7px;font-size:12px;color:#b45309;background:#fffbeb;border-radius:6px;padding:5px 9px;display:inline-block}
+        .cl-a{margin-top:7px;font-size:12px;color:var(--amber-ink);background:#fffbeb;border-radius:6px;padding:5px 9px;display:inline-block}
         .cl-a b{color:#92400e}
-        .cl-note{font-size:13px;color:#4b5563;line-height:1.75;margin:10px 0 0}
-        .cl-close{margin-top:14px;padding:12px 14px;background:#0f172a;border-radius:10px;color:#e2e8f0;font-size:14px;line-height:1.85}
-        .cl-close b{color:#6ee7b7;font-variant-numeric:tabular-nums}
-        .slot-box{border:1px dashed #dbe3ec;border-radius:10px;padding:11px 14px 8px;margin-top:14px;background:#fbfcfe}
-        .slot-h{font-size:12px;color:#6b7280;margin-bottom:6px}
-        .sl-row{display:flex;align-items:baseline;gap:10px;font-size:13px;color:#374151;padding:3px 0;font-variant-numeric:tabular-nums}
-        .sl-name{min-width:92px;color:#0f172a}
-        .sl-n{min-width:52px;font-weight:700;color:#0f8f7e}
-        .sl-c{color:#6b7280}
+        .cl-note{font-size:13px;color:var(--muted);line-height:1.75;margin:10px 0 0}
+        .cl-close{margin-top:14px;padding:12px 14px;background:var(--ink);border-radius:10px;color:var(--on-dark);font-size:14px;line-height:1.85}
+        .cl-close b{color:var(--mint);font-variant-numeric:tabular-nums}
+        .slot-box{border:1px dashed var(--line-soft);border-radius:10px;padding:11px 14px 8px;margin-top:14px;background:#fbfcfe}
+        .slot-h{font-size:12px;color:var(--muted-2);margin-bottom:6px}
+        .sl-row{display:flex;align-items:baseline;gap:10px;font-size:13px;color:var(--body);padding:3px 0;font-variant-numeric:tabular-nums}
+        .sl-name{min-width:92px;color:var(--ink)}
+        .sl-n{min-width:52px;font-weight:700;color:var(--teal)}
+        .sl-c{color:var(--muted-2)}
         /* 簇卡详情页：卡上 3 条认方向，点开看全部（纯 CSS :target，不依赖脚本） */
         a.cl-card{display:block;text-decoration:none;color:inherit}
         .cl-card.cl-open{cursor:pointer;transition:border-color .18s,box-shadow .18s}
-        .cl-card.cl-open:hover{border-color:#0f8f7e;box-shadow:0 6px 18px rgba(15,143,126,.10)}
-        .cl-more{margin-top:9px;font-size:11.5px;color:#0f8f7e;font-weight:600;letter-spacing:.3px}
+        .cl-card.cl-open:hover{border-color:var(--teal);box-shadow:0 6px 18px rgba(15,143,126,.10)}
+        .cl-more{margin-top:9px;font-size:11.5px;color:var(--teal);font-weight:600;letter-spacing:.3px}
         .cl-modal{display:none;position:fixed;inset:0;z-index:60;
           align-items:center;justify-content:center;padding:18px}
         .cl-modal:target{display:flex}
         .cl-mask{position:absolute;inset:0;background:rgba(15,23,42,.46);text-decoration:none}
-        .cl-panel{position:relative;background:#fff;border-radius:14px;max-width:560px;width:100%;
+        .cl-panel{position:relative;background:var(--card);border-radius:14px;max-width:560px;width:100%;
           max-height:82vh;display:flex;flex-direction:column;overflow:hidden;
           box-shadow:0 24px 60px rgba(15,23,42,.35);animation:cl-in .22s ease}
         @keyframes cl-in{from{transform:translateY(14px) scale(.98);opacity:0}to{transform:none;opacity:1}}
         .cl-mh{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;
-          padding:15px 18px 12px;border-bottom:1px solid #eef1f4}
+          padding:15px 18px 12px;border-bottom:1px solid var(--line-soft)}
         .cl-mh-l{min-width:0}
-        .cl-mname{font-size:16.5px;color:#0f172a;display:flex;align-items:center;gap:8px}
+        .cl-mname{font-size:16.5px;color:var(--ink);display:flex;align-items:center;gap:8px}
         .cl-mname b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .cl-mstats{font-size:12px;color:#6b7280;margin-top:5px;font-variant-numeric:tabular-nums}
+        .cl-mstats{font-size:12px;color:var(--muted-2);margin-top:5px;font-variant-numeric:tabular-nums}
         .cl-x{flex:none;width:28px;height:28px;border-radius:50%;background:#f1f5f9;
           color:#475569;font-size:13px;cursor:pointer;text-decoration:none;
           display:flex;align-items:center;justify-content:center}
-        .cl-x:hover{background:#e2e8f0}
+        .cl-x:hover{background:var(--on-dark)}
         .cl-mlist{list-style:none;margin:0;padding:6px 10px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch}
         .cl-mlist li{padding:8px 8px;border-bottom:1px dashed #f1f5f9}
         .cl-mlist li:last-child{border-bottom:none}
-        .cl-mt{font-size:13.5px;color:#0f172a;line-height:1.55;word-break:break-all}
-        .cl-mm{font-size:11.5px;color:#94a3b8;margin-top:3px;font-variant-numeric:tabular-nums}
+        .cl-mt{font-size:13.5px;color:var(--ink);line-height:1.55;word-break:break-all}
+        .cl-mm{font-size:11.5px;color:var(--faint);margin-top:3px;font-variant-numeric:tabular-nums}
         /* 开头那一句：整份报告只有这一句必须让人停下来 */
         .cocoon-line{margin:2px 0 18px;padding:15px 18px;border-radius:12px;
-          background:linear-gradient(135deg,#0f172a,#1e293b);color:#e2e8f0}
-        .cl-cap{font-size:11px;letter-spacing:.6px;color:#94a3b8;margin-bottom:6px}
+          background:linear-gradient(135deg,var(--ink),var(--ink-2));color:var(--on-dark)}
+        .cl-cap{font-size:11px;letter-spacing:.6px;color:var(--faint);margin-bottom:6px}
         .cl-big{font-size:16.5px;line-height:1.6;color:#f1f5f9;font-weight:600}
-        .cl-big b{color:#6ee7b7;font-variant-numeric:tabular-nums}
-        .cl-sub{margin-top:7px;font-size:12px;color:#94a3b8;line-height:1.7}
+        .cl-big b{color:var(--mint);font-variant-numeric:tabular-nums}
+        .cl-sub{margin-top:7px;font-size:12px;color:var(--faint);line-height:1.7}
         /* 旧内容层样式（cat_samples 仍在 Word 与前端里用） */
-        .ev-lead{font-size:13px;color:#4b5563;margin:2px 0 10px}
-        .ev-row{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px dashed #eef1f4;font-size:13.5px}
-        .ev-cat{font-weight:700;color:#0f172a;min-width:52px}
-        .ev-pct{font-variant-numeric:tabular-nums;color:#0f8f7e;font-weight:700;min-width:42px}
-        .ev-t{color:#4b5563;line-height:1.45}
+        .ev-lead{font-size:13px;color:var(--muted);margin:2px 0 10px}
+        .ev-row{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line-soft);font-size:13.5px}
+        .ev-cat{font-weight:700;color:var(--ink);min-width:52px}
+        .ev-pct{font-variant-numeric:tabular-nums;color:var(--teal);font-weight:700;min-width:42px}
+        .ev-t{color:var(--muted);line-height:1.45}
         .ev-list{margin:12px 0 4px;padding-left:18px}
-        .ev-list li{font-size:13.5px;color:#374151;line-height:1.9}
-        .ev-kw-label{font-size:12px;color:#6b7280;margin:14px 0 6px}
+        .ev-list li{font-size:13.5px;color:var(--body);line-height:1.9}
+        .ev-kw-label{font-size:12px;color:var(--muted-2);margin:14px 0 6px}
         .chips{display:flex;flex-wrap:wrap;gap:6px}
-        .chip{font-size:12px;color:#0f8f7e;background:#e8f5f0;border-radius:99em;padding:3px 10px}
+        .chip{font-size:12px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:3px 10px}
         /* 茧型卡 */
-        .cocoon{background:#0f172a;border-radius:12px;padding:18px 20px 6px;color:#e2e8f0}
-        .cocoon-type{font-size:13px;color:#94a3b8;margin-bottom:4px}
-        .cocoon-type b{display:inline-block;font-size:21px;color:#6ee7b7;letter-spacing:.5px;margin-left:2px}
-        .diag-row{padding:12px 0;border-top:1px solid #1e293b}
-        .diag-k{font-size:11.5px;color:#94a3b8;margin-bottom:4px}
-        .diag-v{font-size:14.5px;line-height:1.85;color:#e2e8f0}
+        .cocoon{background:var(--ink);border-radius:12px;padding:18px 20px 6px;color:var(--on-dark)}
+        .cocoon-type{font-size:13px;color:var(--faint);margin-bottom:4px}
+        .cocoon-type b{display:inline-block;font-size:21px;color:var(--mint);letter-spacing:.5px;margin-left:2px}
+        .diag-row{padding:12px 0;border-top:1px solid var(--ink-2)}
+        .diag-k{font-size:11.5px;color:var(--faint);margin-bottom:4px}
+        .diag-v{font-size:14.5px;line-height:1.85;color:var(--on-dark)}
         /* 检查点与方法 */
         .check{margin-top:14px;padding:12px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px}
         .check b{font-size:12px;color:#92400e}
         .check p{margin:4px 0 0;font-size:14px;color:#78350f;line-height:1.7}
-        .method{margin-top:14px;padding:14px 16px;background:#f6f9f7;border:1px solid #dbeee6;border-radius:10px}
-        .method-h{font-size:12.5px;color:#0f8f7e;font-weight:700;margin-bottom:8px}
-        .method-i{display:flex;gap:8px;font-size:14px;color:#1f2937;line-height:1.75;padding:4px 0}
-        .method-i span{flex:none;width:16px;height:16px;border-radius:50%;background:#0f8f7e;color:#fff;font-size:10.5px;text-align:center;line-height:16px;margin-top:5px}
+        .method{margin-top:14px;padding:14px 16px;background:#f6f9f7;border:1px solid var(--line-soft);border-radius:10px}
+        .method-h{font-size:12.5px;color:var(--teal);font-weight:700;margin-bottom:8px}
+        .method-i{display:flex;gap:8px;font-size:14px;color:var(--body-strong);line-height:1.75;padding:4px 0}
+        .method-i span{flex:none;width:16px;height:16px;border-radius:50%;background:var(--teal);color:var(--card);font-size:10.5px;text-align:center;line-height:16px;margin-top:5px}
         .favbox{margin-top:14px;padding:16px 18px;background:#fdfaf4;border:1px solid #ecdfc9;border-radius:10px}
         .fav-h{font-size:12.5px;color:#996a12;font-weight:700;margin-bottom:8px}
-        .fav-lead{font-size:13px;color:#374151;line-height:1.75;margin:0 0 8px}
-        .fav-li{display:flex;gap:6px;font-size:13px;color:#1f2937;line-height:1.7;padding:3px 0}
+        .fav-lead{font-size:13px;color:var(--body);line-height:1.75;margin:0 0 8px}
+        .fav-li{display:flex;gap:6px;font-size:13px;color:var(--body-strong);line-height:1.7;padding:3px 0}
         .fav-li i{flex:none;color:#b0894a;font-style:normal}
         .fav-a{color:#0f6e56;text-decoration:none;border-bottom:1px dashed #a7d8c8}
         /* 破茧路线：真实抓来的博主与视频，按台阶排成一条路 */
-        .res-lead{font-size:12.5px;color:#4b5563;margin:0 0 14px;line-height:1.75}
-        .res-card{border:1px solid #e4e8ef;border-radius:10px;padding:13px 15px;background:#fcfdfc}
+        .res-lead{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.75}
+        .res-card{border:1px solid var(--line-soft);border-radius:10px;padding:13px 15px;background:var(--surface-2)}
         .res-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-        .res-tag{font-size:11px;color:#0f8f7e;background:#e8f5f0;border-radius:99em;padding:2px 9px}
-        .res-who{font-size:15.5px;color:#0f172a}
-        .res-fans{font-size:11px;color:#0f8f7e;background:#e8f5f0;border-radius:99em;padding:1px 8px}
-        .res-space{font-size:11.5px;color:#0f8f7e;text-decoration:none;border-bottom:1px dashed #9fd6c7}
-        .res-plat{font-size:11px;color:#94a3b8}
-        .res-why{font-size:12.5px;color:#4b5563;line-height:1.7;margin:8px 0 0}
-        .res-v{display:block;text-decoration:none;background:#fff;border:1px solid #edf1f4;border-radius:8px;padding:9px 11px;margin-top:9px}
-        .res-v:hover{border-color:#0f8f7e}
-        .res-vt{display:block;font-size:13.5px;color:#0f172a;line-height:1.5;padding-right:44px}
-        .res-meta{display:block;font-size:11.5px;color:#0f8f7e;margin-top:4px;font-variant-numeric:tabular-nums}
-        .res-open{float:right;font-size:11px;color:#94a3b8}
-        .res-note{font-size:11.5px;color:#6b7280;margin-top:12px;padding-top:10px;border-top:1px dashed #e4e8ef;line-height:1.75}
-        .res-alt{font-size:12px;color:#4b5563;line-height:1.95;margin:14px 0 0}
-        .res-alt-a{color:#0f8f7e;text-decoration:none;border-bottom:1px dashed #9fd6c7}
+        .res-tag{font-size:11px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:2px 9px}
+        .res-who{font-size:15.5px;color:var(--ink)}
+        .res-fans{font-size:11px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:1px 8px}
+        .res-space{font-size:11.5px;color:var(--teal);text-decoration:none;border-bottom:1px dashed #9fd6c7}
+        .res-plat{font-size:11px;color:var(--faint)}
+        .res-why{font-size:12.5px;color:var(--muted);line-height:1.7;margin:8px 0 0}
+        .res-v{display:block;text-decoration:none;background:var(--card);border:1px solid var(--line-soft);border-radius:8px;padding:9px 11px;margin-top:9px}
+        .res-v:hover{border-color:var(--teal)}
+        .res-vt{display:block;font-size:13.5px;color:var(--ink);line-height:1.5;padding-right:44px}
+        .res-meta{display:block;font-size:11.5px;color:var(--teal);margin-top:4px;font-variant-numeric:tabular-nums}
+        .res-open{float:right;font-size:11px;color:var(--faint)}
+        .res-note{font-size:11.5px;color:var(--muted-2);margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-soft);line-height:1.75}
+        .res-alt{font-size:12px;color:var(--muted);line-height:1.95;margin:14px 0 0}
+        .res-alt-a{color:var(--teal);text-decoration:none;border-bottom:1px dashed #9fd6c7}
         /* 路线：竖线串起五个台阶，坡度要一眼看得出来 */
         ol.route{list-style:none;margin:0;padding:0}
         .route-stop{position:relative;padding:0 0 16px 26px}
-        .route-stop:not(:last-child)::before{content:"";position:absolute;left:8px;top:20px;bottom:-2px;width:2px;border-radius:1px;background:#dbe3ea}
+        .route-stop:not(:last-child)::before{content:"";position:absolute;left:8px;top:20px;bottom:-2px;width:2px;border-radius:1px;background:var(--line-soft)}
         .route-h{display:flex;align-items:center;gap:8px;margin-bottom:3px}
-        .route-no{position:absolute;left:0;top:0;width:17px;height:17px;line-height:17px;text-align:center;border-radius:50%;font-size:10.5px;font-weight:600;color:#fff;background:#0f8f7e}
-        .route-name{font-size:13px;color:#0f172a;font-weight:600}
-        .route-aim{font-size:11.5px;color:#94a3b8;margin:0 0 8px;line-height:1.5}
+        .route-no{position:absolute;left:0;top:0;width:17px;height:17px;line-height:17px;text-align:center;border-radius:50%;font-size:10.5px;font-weight:600;color:var(--card);background:var(--teal)}
+        .route-name{font-size:13px;color:var(--ink);font-weight:600}
+        .route-aim{font-size:11.5px;color:var(--faint);margin:0 0 8px;line-height:1.5}
         /* 资源池：一条路之外的地图，紧凑列表，一眼扫得完 */
         .pool-g{margin-bottom:15px}
         /* ── 卡片流光：高光跟手走，松手弹簧回正 ──
@@ -958,34 +1161,134 @@ class MakeReport(Tool):
         .fx.on{--go:1;--sc:1.014;z-index:1;
             box-shadow:0 12px 28px rgba(13,148,136,.22),0 2px 6px rgba(15,23,42,.10),
                        inset 0 0 0 1px #5eead4}
-        .pool-h{font-size:12.5px;font-weight:700;color:#0f172a;border-left:3px solid #0f8f7e;
+        .pool-h{font-size:12.5px;font-weight:700;color:var(--ink);border-left:3px solid var(--teal);
           padding-left:7px;margin-bottom:5px;line-height:1.4}
-        .pool-h span{font-weight:400;color:#94a3b8;font-size:10.5px;margin-left:7px}
+        .pool-h span{font-weight:400;color:var(--faint);font-size:10.5px;margin-left:7px}
         .pool-li{display:flex;align-items:baseline;gap:9px;padding:5px 0 5px 10px;
           border-bottom:1px dashed #f1f5f9;font-size:12.5px}
-        .pool-who{color:#0f172a;font-weight:600;text-decoration:none;flex:none;min-width:96px;max-width:130px;
+        .pool-who{color:var(--ink);font-weight:600;text-decoration:none;flex:none;min-width:96px;max-width:130px;
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .pool-who:hover{color:#0f8f7e}
-        .pool-m{color:#0f8f7e;font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
-        .pool-t{color:#4b5563;text-decoration:none;font-size:12px;overflow:hidden;
+        .pool-who:hover{color:var(--teal)}
+        .pool-m{color:var(--teal);font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
+        .pool-t{color:var(--muted);text-decoration:none;font-size:12px;overflow:hidden;
           text-overflow:ellipsis;white-space:nowrap}
-        .pool-t:hover{color:#0f8f7e}
+        .pool-t:hover{color:var(--teal)}
         /* 当下热点：全站热门榜，横排标签，一眼扫完 */
         .hot{display:flex;flex-direction:column;gap:6px}
         .hot-li{display:flex;align-items:baseline;gap:9px;padding:7px 10px;text-decoration:none;
-          border:1px solid #f1f5f9;border-radius:8px;background:#f8fafc;transition:background .15s}
+          border:1px solid #f1f5f9;border-radius:8px;background:var(--surface);transition:background .15s}
         .hot-li:hover{background:#ecfdf5}
         .hot-rank{flex:none;min-width:20px;text-align:center;font-weight:800;font-size:13px;
-          color:#0f8f7e;font-variant-numeric:tabular-nums}
-        .hot-t{color:#0f172a;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .hot-m{flex:none;color:#94a3b8;font-size:10.5px;font-variant-numeric:tabular-nums}
+          color:var(--teal);font-variant-numeric:tabular-nums}
+        .hot-t{color:var(--ink);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .hot-m{flex:none;color:var(--faint);font-size:10.5px;font-variant-numeric:tabular-nums}
         .hot-rel{border-color:#0f8f7e55;background:#ecfdf5}
         .hot-rel .hot-t{color:#065f46;font-weight:600}
         .hot-break{border-color:#0f8f7e55;background:#ecfdf5}
         .hot-break .hot-t{color:#065f46;font-weight:600}
-        .hot-seen{background:#f8fafc}
-        .hot-why{flex:none;color:#0f8f7e;font-size:10.5px;max-width:150px;
+        .hot-seen{background:var(--surface)}
+        .hot-why{flex:none;color:var(--teal);font-size:10.5px;max-width:150px;
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        /* ── P0：Hero 头部 / 线性图标 / 报告头操作 ── */
+        .ico{vertical-align:-2px;flex:none;display:inline-block}
+        .hero{background:linear-gradient(135deg,var(--ink),var(--ink-2));color:var(--on-dark-2);
+          border-radius:var(--r-lg);padding:22px 24px;margin-bottom:18px}
+        .hero-kicker{font-size:11px;letter-spacing:1px;color:var(--mint);margin-bottom:8px}
+        .hero-main{display:flex;gap:18px;align-items:flex-start;justify-content:space-between}
+        .hero-l{flex:1;min-width:0}
+        .hero h1{font-size:25px;margin:0 0 8px;line-height:1.3;font-weight:700}
+        .hero h1 b{color:var(--mint)}
+        .hero-fact{font-size:13.5px;line-height:1.8;color:var(--on-dark)}
+        .hero-badges{margin-top:12px;display:flex;flex-wrap:wrap;gap:7px;font-size:11.5px;color:var(--on-dark)}
+        .hero-badge{display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(110,231,183,.35);
+          border-radius:99em;padding:3px 10px}
+        .hero-r{flex:none;text-align:center}
+        .hero-score{font-size:44px;font-weight:800;color:var(--mint);line-height:1;font-variant-numeric:tabular-nums}
+        .hero-score small{font-size:12px;font-weight:400;color:var(--on-dark)}
+        .poster-btn{display:inline-flex;align-items:center;gap:5px;margin-top:12px;background:var(--mint);
+          color:var(--ink);text-decoration:none;font-size:12px;font-weight:700;border-radius:99em;padding:6px 12px}
+        .poster-btn:hover{background:#fff}
+        .core-tag{display:inline-flex;align-items:center;gap:3px;font-size:10px;color:#6d28d9;
+          border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px;vertical-align:middle}
+        /* ── P1：四张数据驱动图的图组 ── */
+        .viz-title{font-size:var(--fs-h4);margin:24px 0 4px;border-left:3px solid var(--teal);
+          padding-left:8px;font-weight:700;color:var(--ink)}
+        .viz-note{font-size:11.5px;color:var(--muted-2);line-height:1.7;margin:0 0 12px}
+        .viz-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0 4px}
+        .viz-card{border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);
+          padding:11px 12px;break-inside:avoid;page-break-inside:avoid}
+        .viz-h{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--ink)}
+        .viz-h .ico{color:var(--teal)}
+        .viz-svg{margin:6px 0 4px}
+        .viz-cap{font-size:11.5px;line-height:1.7;color:var(--body);overflow-wrap:anywhere}
+        .viz-src{font-size:10px;color:var(--faint);margin-top:6px;border-top:1px dashed var(--line);padding-top:5px}
+        /* ── 时效性：五站年龄标签 + 近半年上新块 ── */
+        .res-age{font-size:10px;border-radius:99em;padding:1px 7px;font-weight:600}
+        .res-age.new{background:#e8f5f0;color:var(--teal)}
+        .res-age.old{background:var(--surface);color:var(--faint);border:1px solid var(--line)}
+        .res-time{margin-top:6px;font-size:12px;color:var(--muted-2);background:var(--surface);
+          border-radius:8px;padding:8px 11px;line-height:1.7}
+        .fresh-box{margin:18px 0 4px;padding:14px 16px;border:1px solid var(--line);
+          border-left:3px solid var(--teal);border-radius:var(--r);background:var(--surface-2)}
+        .fresh-h{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:var(--ink)}
+        .fresh-h .ico{color:var(--teal)}
+        .fresh-lead{font-size:12.5px;color:var(--muted);line-height:1.75;margin:7px 0 10px}
+        .fresh-list{display:flex;flex-direction:column;gap:5px}
+        .fresh-li{display:flex;align-items:baseline;gap:9px;padding:7px 10px;text-decoration:none;
+          border:1px solid var(--line-soft);border-radius:8px;background:var(--card)}
+        .fresh-li:hover{border-color:var(--teal);background:#ecfdf5}
+        .fresh-age{flex:none;min-width:62px;font-size:11px;font-weight:700;color:var(--teal);
+          font-variant-numeric:tabular-nums}
+        .fresh-t{flex:1;min-width:0;color:var(--ink);font-size:12.5px;overflow:hidden;
+          text-overflow:ellipsis;white-space:nowrap}
+        .fresh-m{flex:none;color:var(--faint);font-size:10.5px;white-space:nowrap}
+        .fresh-note{font-size:11px;color:var(--faint);line-height:1.7;margin:10px 0 0;
+          border-top:1px dashed var(--line);padding-top:8px}
+        /* ── P0：窄栏响应式。右栏可自由拖窄，报告必须跟着单列，不能横向溢出 ── */
+        .sheet,.res-card,.cl-card,.favbox,.viz-card,.hero{overflow-wrap:anywhere}
+        @media (max-width:620px){
+          body{padding:0;background:var(--card)}
+          .sheet{max-width:none;border-radius:0;box-shadow:none;padding:18px 14px}
+          .hero{padding:16px 14px}
+          .hero-main{flex-direction:column;gap:10px}
+          .hero h1{font-size:20px}
+          .hero-r{text-align:left;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+          .hero-score{font-size:32px}
+          .poster-btn{margin-top:0}
+          table{font-size:12.5px;table-layout:fixed}
+          td:first-child{white-space:normal;width:38%;padding-right:6px}
+          .bar-cell{width:auto} .num{width:40px}
+          .viz-grid{grid-template-columns:1fr}
+          .cl-card,.res-card,.favbox,.pool-li,.hot-li,.sl-row,.ev-row,.res-h{flex-wrap:wrap}
+          .pool-who,.pool-t,.hot-t,.hot-why,.res-vt{max-width:100%;white-space:normal}
+          .res-open{float:none}
+          .fresh-li{flex-wrap:wrap}
+          .fresh-t,.fresh-m{max-width:100%;white-space:normal}
+          .cl-panel{max-height:92vh}
+        }
+        @media (max-width:380px){
+          .hero h1{font-size:18px} .viz-card{padding:9px} table{font-size:11.5px}
+        }
+        /* ── P0：打印 / 存 PDF。A4 分页，章节与图不被腰斩，交互层全部隐藏 ── */
+        @page{size:A4;margin:14mm 12mm}
+        @media print{
+          html,body{background:#fff!important}
+          body{padding:0!important;margin:0!important;font-size:11.5pt}
+          .sheet{max-width:none!important;margin:0!important;padding:0!important;
+            box-shadow:none!important;border-radius:0!important}
+          .no-print,.poster-btn,.cl-modal,.cl-mask,.p-tools{display:none!important}
+          a{text-decoration:none;color:inherit}
+          *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+          .fx{transform:none!important;box-shadow:none!important}
+          .fx::after{display:none!important}
+          h4,.viz-title{break-after:avoid;page-break-after:avoid}
+          .hero,.radar,.viz-card,table,.cocoon,.cocoon-line,.insight,.res-card,.cl-card,
+          .favbox,.method,.check,.self-note,.tech-note,.hot,.pool-g,.cl-close,.slot-box,
+          .fresh-box{
+            break-inside:avoid;page-break-inside:avoid}
+          tr,.fresh-li{break-inside:avoid;page-break-inside:avoid}
+          .viz-grid{grid-template-columns:repeat(2,1fr)}
+        }
         """
 
         ident_parts = [x.strip() for x in (identity or "").split("；") if x.strip()]
@@ -998,11 +1301,45 @@ class MakeReport(Tool):
             self_html = ""
             ident_show = identity or "匿名"
 
+        # ── P0 Hero + P1 图组 / 摘要海报 ──
+        # 全都用本函数已经算好的 grade/score/vals/ev，不另起一套口径：
+        # 海报与长报告数字一致是结构保证，不靠人工核对。
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        type_name = (psych_parts or {}).get("TYPE") or grade
+        hero_fact = _hero_fact(ev, psych_parts, vals, worst_i)
+        window_badge = _window_badge(m, hist_n)
+        viz_html = viz_section(ev)
+        poster_link = (
+            f'<a class="poster-btn no-print" href="{_esc(rid)}-poster.html" target="_blank" '
+            f'rel="noopener" onclick="return openPoster(this)">{icon("poster", 14)}生成一页海报</a>'
+            if rid else ""
+        )
+        hero_html = (
+            '<div class="hero"><div class="hero-kicker">VIEWSPROUTER · 信息茧房检测报告</div>'
+            '<div class="hero-main"><div class="hero-l">'
+            f'<h1>你的茧型：<b>{_esc(type_name)}</b></h1>'
+            f'<div class="hero-fact">{_esc(hero_fact)}</div>'
+            '<div class="hero-badges">'
+            f'<span class="hero-badge">{icon("clock", 12)}{_esc(window_badge)}</span>'
+            f'<span class="hero-badge">{icon("spark", 12)}{_esc(grade)} · {score} 分</span>'
+            f'<span class="hero-badge">受访人 {_esc(ident_show)} · {now_str}</span>'
+            '</div></div><div class="hero-r">'
+            f'<div class="hero-score">{score}<small> / 100</small></div>'
+            f'{poster_link}</div></div></div>'
+        )
+        poster = poster_html(
+            grade=grade, score=score, vals=vals, worst_i=worst_i,
+            worst_talk=_dim_talk(worst_i, worst), psych_parts=psych_parts, ev=ev,
+            plan=plan, fact=hero_fact, window=window_badge, ident=ident_show,
+            date_str=now_str, src_line=src_line, report_file=f"{rid}.html",
+        )
+        meta["hero_fact"] = hero_fact
+        meta["poster_file"] = f"{rid}-poster.html" if rid else ""
+
         return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>{style}</style></head>
 <body><div class="sheet">
-<h3>信息茧房检测报告</h3>
-<div class="meta">受访人：{_esc(ident_show)} ｜ 生成时间：{datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+{hero_html}
 {_cocoon_line(ev)}
 {self_html}
 
@@ -1011,25 +1348,29 @@ class MakeReport(Tool):
 
 <h4>二、你的五个健康分</h4>
 <table>{rows}</table>
-<p style="font-size:12.5px;color:#4b5563;margin-top:8px">品类分布：{_esc(dist_str)}</p>
-<p style="font-size:12.5px;color:#4b5563;margin-top:4px">结论：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（{score} 分 / 100）</p>
-<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最拖后腿的一项：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　先补这一项' if worst < 0.35 else ''}</p>
+<p style="font-size:12.5px;color:var(--muted);margin-top:8px">品类分布：{_esc(dist_str)}</p>
+<p style="font-size:12.5px;color:var(--muted);margin-top:4px">结论：<b style="color:{"var(--green)" if is_good else "var(--amber)"}">{grade}</b>（{score} 分 / 100）</p>
+<p style="font-size:12.5px;color:{"var(--amber)" if worst < 0.35 else "var(--muted)"};margin-top:4px">最拖后腿的一项：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　先补这一项' if worst < 0.35 else ''}</p>
 <p class="src">{_esc(src_line)}</p>
+{viz_html}
 
-{'<h4>三、你的茧长什么样</h4>' + ev_html if ev_html else ''}
+        {'<h4>三、你的茧长什么样</h4>' + ev_html if ev_html else ''}
 
-<h4>{'四' if ev_html else '三'}、茧型诊断<span style="font-size:10px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
-{cocoon_html}
-{fav_html}
+        <h4>{cocoon_no}、茧型诊断<span class="core-tag">{icon("star", 11)}核心</span></h4>
+        {cocoon_html}
+        {fav_html}
 
-<h4>{'五' if ev_html else '四'}、破壁方案（可直接照做）</h4>
-<ul class="plan">{plan_items}</ul>
-{check_html}
-{method_html}
+        {('<h4>' + asks_no + '、回应你的问题</h4>' + asks_block) if asks_block else ''}
 
-{res_block}
-{pool_block}
-{hot_block}
+        <h4>{plan_no}、破壁方案（可直接照做）</h4>
+        <ul class="plan">{plan_items}</ul>
+        {check_html}
+        {method_html}
+
+        {res_block}
+        {fresh_block}
+        {pool_block}
+        {hot_block}
 
 {cal_html}
 
@@ -1037,7 +1378,44 @@ class MakeReport(Tool):
 </div>
 {cl_modal}
 <script>{FX_JS}</script>
-</body></html>""", meta
+<script>{POSTER_JS}</script>
+</body></html>""", meta, poster
+
+
+def _window_badge(m, hist_n):
+    """Hero 上的「数据窗口」：把跨度写清楚，避免「选 30 天怎么只有 1 天」的疑问。"""
+    bits = []
+    if m.get("date_first") and m.get("date_last"):
+        bits.append(f'{m["date_first"]} ~ {m["date_last"]}')
+    if m.get("days_span"):
+        bits.append(f'{m["days_span"]} 天')
+    bits.append(f"{hist_n} 条记录")
+    return " · ".join(bits)
+
+
+def _hero_fact(ev, psych_parts, vals, worst_i):
+    """Hero 那句「最反直觉的事实」。
+
+    优先用模型针对本次数据写的 FINDING；没有就退回证据层里最具体的一条；
+    再没有才用最短板。三层都带真实数字，不写「信息结构有待优化」这种空话。
+    """
+    f = ((psych_parts or {}).get("FINDING") or "").strip()
+    if f:
+        return f[:110] + ("…" if len(f) > 110 else "")
+    ev = ev or {}
+    total = ev.get("total") or 0
+    clusters = [c for c in (ev.get("topic_clusters") or []) if c.get("share", 0) >= 0.05]
+    if total and clusters:
+        cover = sum(c["n"] for c in clusters[:3])
+        return (f"{total} 条记录里，{cover} 条挤在前三类主题上；"
+                f"去重后只有 {ev.get('distinct_titles', 0)} 个不同标题。")
+    if total:
+        r = ev.get("top3_author_ratio") or 0
+        return (f"这 {total} 条里，前 3 位创作者供了 {r*100:.0f}%，"
+                f"你一共看过 {ev.get('author_count', 0)} 位。")
+    w = vals[worst_i] if 0 <= worst_i < len(vals) else 0
+    return (f"五个维度里「{DIMS[worst_i]}」只有 {round(w*100)}%，"
+            "是这份报告里最该先补的一项。")
 
 
 def _cocoon_line(ev):

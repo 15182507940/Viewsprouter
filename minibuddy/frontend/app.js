@@ -25,6 +25,8 @@
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
     deskBtn: $("deskBtn"),
+    layoutBtn: $("layoutBtn"), layoutMenu: $("layoutMenu"),
+    sideToggleBtn: $("sideToggleBtn"), layoutResetBtn: $("layoutResetBtn"),
   };
   let pendingFiles = [];
 
@@ -196,23 +198,95 @@
   }
 
 
-  /* ================= 拖动调整各框边界 =================
-     side / report：左右拖（改 flex-basis）
-     timeline：上下拖（改执行过程高度）
-     双击任一拖动条复位
-  */
-  (function initSplitters() {
+  /* ================= 版面自由支配 =================
+     三条边界（左栏宽 / 报告宽 / 执行过程高）都能拖、能键盘调、能双击复位；
+     结果存 localStorage，刷新后保持。另有 4 套预设、左栏收起、恢复默认。
+     窄屏竖排时左右边界没有意义，只保留上下那条。 */
+  (function initLayout() {
+    const KEY = "mw_layout_v1";
     const colEl = document.querySelector(".columns");
+    const app = appEl;
+    if (!app || !colEl) return;
     const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+    const PRESETS = {
+      default: {},
+      chat:   { "--side-w": "232px", "--report-w": "34%", "--timeline-h": "130px" },
+      report: { "--side-w": "220px", "--report-w": "62%", "--timeline-h": "170px" },
+      equal:  { "--side-w": "258px", "--report-w": "42%", "--timeline-h": "220px" },
+    };
+    const VARS = ["--side-w", "--report-w", "--timeline-h"];
+
+    function readSaved() {
+      try { return JSON.parse(localStorage.getItem(KEY) || "{}") || {}; }
+      catch (e) { return {}; }
+    }
+    function save(s) {
+      try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* 无痕模式忽略 */ }
+    }
+    function applyVars(vars) {
+      VARS.forEach((k) => {
+        if (vars && vars[k]) app.style.setProperty(k, vars[k]);
+        else app.style.removeProperty(k);
+      });
+    }
+    function applyState(s) {
+      applyVars(s.vars || {});
+      app.classList.toggle("side-collapsed", !!s.sideCollapsed);
+      if (el.sideToggleBtn) el.sideToggleBtn.textContent = s.sideCollapsed ? "展开左栏" : "收起左栏";
+      document.querySelectorAll(".layout-preset").forEach((b) => {
+        b.classList.toggle("active", (s.preset || "default") === b.dataset.preset);
+      });
+    }
+    // 启动时先把上次调好的版面恢复回来
+    applyState(readSaved());
+
+    function setVar(k, v) {
+      v = (v || "").trim();
+      if (!v) return;
+      const s = readSaved();
+      s.vars = s.vars || {};
+      s.vars[k] = v;
+      s.preset = "custom";           // 手动调过就不再高亮任何预设
+      save(s);
+      document.querySelectorAll(".layout-preset").forEach((b) => b.classList.remove("active"));
+    }
+    function resetKey(k) {
+      app.style.removeProperty(k);
+      const s = readSaved();
+      if (s.vars) delete s.vars[k];
+      s.preset = "custom";
+      save(s);
+      document.querySelectorAll(".layout-preset").forEach((b) => b.classList.remove("active"));
+    }
+
+    /* ---- 拖动时的实时尺寸气泡 ---- */
+    const tip = document.createElement("div");
+    tip.className = "split-tip";
+    tip.hidden = true;
+    document.body.appendChild(tip);
+    function showTip(e, text) {
+      tip.textContent = text;
+      tip.hidden = false;
+      tip.style.left = (e.clientX + 14) + "px";
+      tip.style.top = (e.clientY - 30) + "px";
+    }
+    function hideTip() { tip.hidden = true; }
+
     document.querySelectorAll(".gutter, .hsplit").forEach((g) => {
+      const edge = g.dataset.edge;
+      const key = edge === "side" ? "--side-w" : edge === "report" ? "--report-w" : "--timeline-h";
+      const isNarrow = () => colEl.clientWidth <= 820;
       let drag = null;
+
       g.addEventListener("pointerdown", (e) => {
-        if (!colEl || colEl.clientWidth < 821) return;
+        if (isNarrow() && edge !== "timeline") return;
         const sideEl = document.querySelector(".side-col");
         const repEl = document.querySelector(".report-col");
         const tlEl = document.querySelector(".timeline-pane");
+        if (!sideEl || !repEl || !tlEl) return;
         drag = {
-          edge: g.dataset.edge, x: e.clientX, y: e.clientY,
+          x: e.clientX, y: e.clientY,
           side: sideEl.getBoundingClientRect().width,
           report: repEl.getBoundingClientRect().width,
           timeline: tlEl.getBoundingClientRect().height,
@@ -220,40 +294,120 @@
         };
         g.classList.add("dragging");
         document.body.classList.add("no-select");
+        try { g.focus(); } catch (err) {}
         try { g.setPointerCapture(e.pointerId); } catch (err) {}
         e.preventDefault();
       });
+
       g.addEventListener("pointermove", (e) => {
         if (!drag) return;
-        if (drag.edge === "side") {
+        if (edge === "side") {
           const hi = Math.max(240, Math.min(480, drag.total - 480));
-          const w = clamp(drag.side + (e.clientX - drag.x), 210, hi);
-          appEl.style.setProperty("--side-w", Math.round(w) + "px");
-        } else if (drag.edge === "report") {
+          const w = Math.round(clamp(drag.side + (e.clientX - drag.x), 210, hi));
+          app.style.setProperty("--side-w", w + "px");
+          showTip(e, "左栏 " + w + "px");
+        } else if (edge === "report") {
           const hi = Math.max(320, drag.total - 560);
-          const w = clamp(drag.report - (e.clientX - drag.x), 300, hi);
-          appEl.style.setProperty("--report-w", Math.round(w) + "px");
+          const w = Math.round(clamp(drag.report - (e.clientX - drag.x), 300, hi));
+          app.style.setProperty("--report-w", w + "px");
+          showTip(e, "报告 " + w + "px · " + Math.round(w / drag.total * 100) + "%");
         } else {
-          const centerH = document.querySelector(".center-col").getBoundingClientRect().height;
-          const h = clamp(drag.timeline + (e.clientY - drag.y), 90, Math.max(120, centerH - 170));
-          appEl.style.setProperty("--timeline-h", Math.round(h) + "px");
+          const centerEl = document.querySelector(".center-col");
+          const centerH = centerEl ? centerEl.getBoundingClientRect().height : 600;
+          const h = Math.round(clamp(drag.timeline + (e.clientY - drag.y), 90,
+                                    Math.max(120, centerH - 170)));
+          app.style.setProperty("--timeline-h", h + "px");
+          showTip(e, "执行过程 " + h + "px");
         }
       });
+
       const end = () => {
         if (!drag) return;
+        // 落定才写盘，拖动过程中不碰 localStorage
+        setVar(key, app.style.getPropertyValue(key));
         drag = null;
         g.classList.remove("dragging");
         document.body.classList.remove("no-select");
+        hideTip();
       };
       g.addEventListener("pointerup", end);
       g.addEventListener("pointercancel", end);
-      // 双击复位到该阶段的默认比例
-      g.addEventListener("dblclick", () => {
-        if (g.dataset.edge === "side") appEl.style.removeProperty("--side-w");
-        else if (g.dataset.edge === "report") appEl.style.removeProperty("--report-w");
-        else appEl.style.removeProperty("--timeline-h");
+
+      g.addEventListener("dblclick", () => resetKey(key));
+
+      // 键盘：方向键 = 移动这条分割条；Shift 加速 50px；Home 复位
+      g.addEventListener("keydown", (e) => {
+        if (e.key === "Home") { resetKey(key); e.preventDefault(); return; }
+        const horizontal = edge !== "timeline";
+        const isInc = horizontal ? e.key === "ArrowRight" : e.key === "ArrowDown";
+        const isDec = horizontal ? e.key === "ArrowLeft" : e.key === "ArrowUp";
+        if (!isInc && !isDec) return;
+        const sel = edge === "side" ? ".side-col"
+                  : edge === "report" ? ".report-col" : ".timeline-pane";
+        const node = document.querySelector(sel);
+        if (!node) return;
+        const cur = horizontal ? node.getBoundingClientRect().width
+                               : node.getBoundingClientRect().height;
+        const step = e.shiftKey ? 50 : 20;
+        // 报告栏的分割条在它左边：往右移 = 报告变窄，所以方向要反过来
+        const d = (isInc ? step : -step) * (edge === "report" ? -1 : 1);
+        const v = Math.round(clamp(cur + d, horizontal ? 210 : 90, horizontal ? 900 : 700));
+        const val = v + "px";
+        app.style.setProperty(key, val);
+        setVar(key, val);
+        e.preventDefault();
       });
     });
+
+    /* ---- 布局菜单：预设 / 收起左栏 / 恢复默认 ---- */
+    function closeMenu() {
+      if (!el.layoutMenu || !el.layoutBtn) return;
+      el.layoutMenu.hidden = true;
+      el.layoutBtn.setAttribute("aria-expanded", "false");
+    }
+    if (el.layoutBtn && el.layoutMenu) {
+      el.layoutBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const open = el.layoutMenu.hidden;
+        el.layoutMenu.hidden = !open;
+        el.layoutBtn.setAttribute("aria-expanded", String(open));
+      });
+      document.addEventListener("click", (e) => {
+        if (!el.layoutMenu.contains(e.target) && e.target !== el.layoutBtn) closeMenu();
+      });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+    }
+    document.querySelectorAll(".layout-preset").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
+        const name = b.dataset.preset;
+        const vars = PRESETS[name] || {};
+        const s = readSaved();
+        s.vars = Object.assign({}, vars);
+        s.preset = name;
+        save(s);
+        applyState(s);
+        closeMenu();
+      });
+    });
+    if (el.sideToggleBtn) {
+      el.sideToggleBtn.addEventListener("click", () => {
+        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
+        const s = readSaved();
+        s.sideCollapsed = !s.sideCollapsed;
+        save(s);
+        applyState(s);
+        closeMenu();
+      });
+    }
+    if (el.layoutResetBtn) {
+      el.layoutResetBtn.addEventListener("click", () => {
+        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
+        try { localStorage.removeItem(KEY); } catch (e) {}
+        applyState({});
+        closeMenu();
+      });
+    }
   })();
 
   let currentSample = "";
@@ -263,21 +417,22 @@
   let skippedIntake = false;   // 用户点了「跳过对话」
   const intakeHistory = [];    // 检测前对话（作为上下文给模型）
 
-  /* 开始检测的门槛：数据源就绪 + 至少说了一轮（或主动跳过对话） */
+  /* 开始检测的唯一门槛：有新数据、且当前没在跑。
+     自述（检测前对话）是加分项，不是通行证——用户已经采到 1785 条记录，
+     却因为「还没说一句」把按钮灰着、还提示「说一句就好」，只会让人以为坏了。
+     报告本来就基于真实记录生成，说了自述只是让 identity 更贴合一点。 */
   function updateStartState() {
     const spoke = intakeAnswers.length >= 1 || skippedIntake;
-    const ready = dataReady && spoke && !running;
+    const ready = dataReady && !running;
     el.startBtn.disabled = !ready;
-    // 「跳过对话」只在「已经有数据」的时候才给：
-    // 没有数据时跳过没有任何意义 —— 跳过去也没有东西可分析，只会让人以为按钮坏了。
-    if (el.skipIntake) el.skipIntake.hidden = spoke || running || !dataReady;
+    // 「跳过对话」本来就是为绕过旧门槛存在的，门槛去掉后不再需要；
+    // 留着反而让人以为「不点它就不能开始」。
+    if (el.skipIntake) el.skipIntake.hidden = true;
     if (!el.startHint) return;
     if (running) el.startHint.textContent = "检测进行中…";
-    else if (!dataReady) el.startHint.textContent = spoke
-      ? "选一个数据来源就能开始"
-      : "先选一个数据来源（采集），再开始检测";
-    else if (!spoke) el.startHint.textContent = "说一句就好，或者直接跳过";
-    else el.startHint.textContent = intakeAnswers.length >= 2 ? "可以开始了" : "可以开始了，也可以再补一句目标";
+    else if (!dataReady) el.startHint.textContent = "先选一个数据来源（采集），再开始检测";
+    else if (!spoke) el.startHint.textContent = "可以开始了；想让结论更贴合，也可以先说一句你的情况";
+    else el.startHint.textContent = "可以开始了";
   }
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
@@ -449,12 +604,15 @@
 
       if (d.ok) {
         dataReady = true;
+        analyzed = false;          // 新的一轮采集，别把上一份报告的「已分析」留着
         updateStartState();
         el.statusText.textContent = "数据就绪";
         p.textContent = `采集完成：${d.count} 条` + (d.span ? `（${d.span}）` : "") +
           `。\n\n点「开始检测」出报告。`;
         cprogDone("B站采集完成", `${d.count} 条` + (d.span ? ` · ${d.span}` : ""));
-        pushMsg("agent", "「开始检测」已点亮，点它出报告 🎉");
+        pushMsg("agent", el.startBtn.disabled
+          ? "采集完成，数据已存在本机；准备好后点「开始检测」。"
+          : "「开始检测」已点亮，点它出报告 🎉");
         return;
       }
       if (d.need_login) {
@@ -1043,9 +1201,7 @@
       `${sourceLabel || "导入"}成功：${importStats(d)}。` +
       (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
       warn +
-      "\n\n" + (intakeAnswers.length >= 1 || skippedIntake
-        ? "「开始检测」已经点亮，点它出报告。"
-        : "还差一步：在对话里说一句你的情况（或者点「跳过对话，直接检测」），「开始检测」就亮了。"));
+      "\n\n点「开始检测」出报告；想让结论更贴合你，也可以先在对话里说一句现在的状态。");
     updateStartState();
   }
 
@@ -1111,9 +1267,13 @@
   }
 
   function setRunning(state) {
-    running = state; el.startBtn.disabled = state;
+    running = state;
     el.statusDot.classList.toggle("running", state);
     el.statusText.textContent = state ? "运行中" : "空闲";
+    // 按钮只交给 updateStartState 这一个真源决定。以前直接写
+    // disabled = state，检测失败或连接中断时会无条件点亮按钮，
+    // 可那一刻可能压根没有新数据，点了就白跑一趟。
+    updateStartState();
   }
 
   const TOOL_NAMES = {
@@ -1177,6 +1337,10 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           identity, task: buildTaskText(), sample: currentSample,
+          // 检测前对话的完整往返（含 AI 回复）：报告要逐条回应这里提出的问题和要求。
+          // 以前只发 buildTaskText() 拼的最后 3 句用户原话，多轮上下文和 AI 的
+          // 追问澄清全丢——这就是「报告跟我的对话基本没关联」的根因之一。
+          dialog: intakeHistory.slice(-16),
           // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
           days: biliDays,
         }),
@@ -1330,7 +1494,9 @@
   }
   if (el.openReportBtn) {
     el.openReportBtn.addEventListener("click", () => {
-      if (ONLINE && lastReportId) window.open(`${API}/api/artifact/${lastReportId}.html`, "_blank");
+      if (ONLINE && lastReportId)
+        window.open(`${API}/api/artifact/${lastReportId}.html`, "viewsprouter-report",
+                    "popup=yes,width=1100,height=820,left=120,top=60");
       else pushMsg("agent", "没有可打开的报告：请先连接后端并完成一次检测。");
     });
   }
@@ -1713,40 +1879,49 @@
     intakeHistory.push({ role: "user", content: text });
     const n = intakeAnswers.length;
     if (el.intakeHint) el.intakeHint.textContent = n >= 2 ? "了解完成" : `已了解 ${n}/2`;
+    // 说完这一句就该点亮「开始检测」：以前只在函数末尾刷新状态，
+    // 要等模型流式回复跑完（几十秒甚至超时）才亮，用户看到的就是
+    // 「我明明说话了，按钮还是灰的」。按钮状态不该被网络快慢绑架。
+    updateStartState();
     const p = pushMsg("agent", "思考中", true);
 
-    const tw = makeTypewriter(p, el.chatLog, (t, streaming) => renderRich(p, t, streaming));
-    let reply = "";
-    if (ONLINE) {
-      try {
-        // 了解阶段也走流式：用户打开页面第一眼看到的就是这里，
-        // 这段不流式的话，他眼里的「优化」等于没发生过。
-        const d = await chatStream({
-          message: text, report_id: "", history: intakeHistory,
-          page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
-        }, (t) => {
-          if (p.classList.contains("typing")) {
-            p.classList.remove("typing");
-            p.classList.add("streaming");
-            p.textContent = "";
-          }
-          tw.push(t);
-        }, null);
-        await tw.flush();
-        reply = (d && d.reply) || "";
-      } catch (e) { reply = ""; }
+    try {
+      const tw = makeTypewriter(p, el.chatLog, (t, streaming) => renderRich(p, t, streaming));
+      let reply = "";
+      if (ONLINE) {
+        try {
+          // 了解阶段也走流式：用户打开页面第一眼看到的就是这里，
+          // 这段不流式的话，他眼里的「优化」等于没发生过。
+          const d = await chatStream({
+            message: text, report_id: "", history: intakeHistory,
+            page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
+          }, (t) => {
+            if (p.classList.contains("typing")) {
+              p.classList.remove("typing");
+              p.classList.add("streaming");
+              p.textContent = "";
+            }
+            tw.push(t);
+          }, null);
+          await tw.flush();
+          reply = (d && d.reply) || "";
+        } catch (e) { reply = ""; }
+      }
+      if (!reply) {
+        tw.finishNow();
+        reply = n === 1 ? INTAKE.second(quoteOf(text)) : INTAKE.done();
+      }
+      p.classList.remove("typing", "streaming");
+      renderRich(p, reply, false);
+      intakeHistory.push({ role: "assistant", content: reply });
+      el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    } finally {
+      // 打字机 / 渲染 / 网络任何一处抛错都要放锁并刷新状态，
+      // 否则 intakeBusy 永远为 true，后面每一句都被 if (intakeBusy) return 静默吞掉。
+      intakeBusy = false;
+      renderQuick();
+      updateStartState();
     }
-    if (!reply) {
-      tw.finishNow();
-      reply = n === 1 ? INTAKE.second(quoteOf(text)) : INTAKE.done();
-    }
-    p.classList.remove("typing", "streaming");
-    renderRich(p, reply, false);
-    intakeHistory.push({ role: "assistant", content: reply });
-    el.chatLog.scrollTop = el.chatLog.scrollHeight;
-    intakeBusy = false;
-    renderQuick();
-    updateStartState();
   }
 
   /* 流式对话：逐帧读 SSE，边收边渲染。
@@ -1933,8 +2108,13 @@
     const text = el.identityInput.value.trim();
     if (!text) return;
     el.identityInput.value = "";
-    // 检测前：这段对话只用于了解用户，不进入报告问答
-    if (appEl && appEl.getAttribute("data-phase") === "intake") {
+    // 检测前的「了解你」对话不能靠 data-phase 判断：
+    // 报告生成后、或者刷新页面恢复上次报告时，phase 会被置成 "done"，
+    // 而重新采集并不会把它改回 "intake"。于是第二轮采集之后，用户说的
+    // 每句话都被当成「报告追问」，不进 intakeAnswers，spoke 永远 false，
+    // 「开始检测」就一直灰着——这正是「采集好了、对话了、按钮还是不亮」的根因。
+    // 真正可靠的信号只有两个：这次有新数据、且当前没在跑检测。
+    if (dataReady && !running) {
       pushMsg("user", text);
       sendIntake(text);
       return;
@@ -2041,6 +2221,11 @@
   const _ph = _q.get("phase");
   setPhase(["intake", "running", "done"].includes(_ph) ? _ph : "intake");
   updateStartState();
+  // 刻意不在启动时读 /api/data-status，也不自动导入本机残留文件：
+  // 上一版这么做过，结果后端留着上次采集的 1785 条旧记录，
+  // 用户刚打开页面、什么都没采，按钮就亮了，还可能拿旧数据出报告。
+  // 规则改成硬性的：dataReady 只能由用户**这一次**主动采集/导入置 true。
+  // 采集前的 discardPreviousData() 会先把旧记录清掉，所以本次检测不会混进旧数据。
   // 首屏就把用户拉进对话：先聊现状，再聊目标
   pushMsg("agent", INTAKE.greeting);
   renderQuick();
@@ -2070,7 +2255,7 @@
       key: "<b>选数据源 → 点开始检测 → 看右栏报告</b>",
       points: [
         "左栏选一个数据源",
-        "点「开始检测」（赶时间可点「跳过对话」）",
+        "点「开始检测」（先说一句自己的情况，报告会更贴合）",
         "十几秒后，右栏出报告",
       ],
     },
@@ -2195,18 +2380,9 @@
     } catch (e) { /* 拉不到就安静跳过，不影响正常检测 */ }
   })();
 
-  // 自动发现：本机已有导出文件就直接拿来用，用户不用选文件、不用点按钮。
-  // 只读扫描指定目录，导入过的按指纹记住，不会重复导入。
-  {
-    setTimeout(async () => {
-      try {
-        const d = await fetch(API + "/api/auto-discover", { method: "POST" })
-          .then((r) => r.json());
-        if (d && d.ok && d.auto) {
-          applyImported(d, "自动发现「" + d.file + "」");
-        }
-      } catch (e) { /* 本机没数据或服务没起，静默跳过 */ }
-    }, 1600);
-  }
+  // 启动时不再自动跑 /api/auto-discover。它会扫描项目目录和「下载」文件夹，
+  // 把以前导出的 CSV 自动导入并点亮「开始检测」——等于用旧数据代替了本次采集。
+  // 后端接口保留（手动导入仍可用），但绝不在用户没操作时替他做决定。
+  // 要导入文件：把文件拖到对话区，或走左栏的数据源入口。
 
 })();

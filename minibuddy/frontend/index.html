@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Viewsprouter · 信息茧房检测</title>
-  <link rel="stylesheet" href="style.css?v=202610290111">
+  <link rel="stylesheet" href="style.css?v=202611081300">
 </head>
 <body>
   <div class="app" data-phase="intake">
@@ -28,6 +28,25 @@
         <button type="button" class="guide-open desk-btn" id="deskBtn" hidden
                 title="在桌面创建一个打开本产品的快捷方式">桌面图标</button>
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
+        <div class="layout-wrap">
+          <button type="button" class="guide-open" id="layoutBtn" title="自由调整各个板块的大小"
+                  aria-expanded="false" aria-controls="layoutMenu">▦ 布局</button>
+          <div class="layout-menu" id="layoutMenu" hidden>
+            <h3>自由调整版面</h3>
+            <p class="layout-tip">拖动栏间细线可任意调整宽度，双击复位；聚焦细线后也能用方向键微调（Shift 加速）。</p>
+            <div class="layout-group-label">一键预设</div>
+            <div class="layout-presets">
+              <button type="button" class="layout-preset" data-preset="default">默认</button>
+              <button type="button" class="layout-preset" data-preset="chat">对话优先</button>
+              <button type="button" class="layout-preset" data-preset="report">报告优先</button>
+              <button type="button" class="layout-preset" data-preset="equal">均分</button>
+            </div>
+            <div class="layout-actions">
+              <button type="button" class="layout-action" id="sideToggleBtn">收起左栏</button>
+              <button type="button" class="layout-action" id="layoutResetBtn">恢复默认</button>
+            </div>
+          </div>
+        </div>
         <span class="status-dot" id="statusDot"></span>
         <span class="status-text" id="statusText">先聊聊你的情况</span>
         <span class="badge" id="modeBadge">连接中…</span>
@@ -71,7 +90,9 @@
         </div>
       </aside>
 
-      <div class="gutter" data-edge="side" title="拖动调整宽度 · 双击复位" aria-hidden="true"></div>
+      <button type="button" class="gutter" data-edge="side"
+              title="拖动调整左栏宽度 · 双击复位 · 方向键微调"
+              aria-label="调整左栏宽度：左右方向键微调，Home 键复位"></button>
 
       <!-- 中：执行过程在上、对话在下，两者之间可拖 -->
       <section class="col center-col">
@@ -104,7 +125,9 @@
           </div>
         </div>
 
-        <div class="hsplit" data-edge="timeline" title="拖动调整高度 · 双击复位" aria-hidden="true"></div>
+        <button type="button" class="hsplit" data-edge="timeline"
+                title="拖动调整执行过程高度 · 双击复位 · 方向键微调"
+                aria-label="调整执行过程高度：上下方向键微调，Home 键复位"></button>
 
         <div class="pane chat-pane">
           <div class="col-head">
@@ -126,7 +149,9 @@
         </div>
       </section>
 
-      <div class="gutter" data-edge="report" title="拖动调整宽度 · 双击复位" aria-hidden="true"></div>
+      <button type="button" class="gutter" data-edge="report"
+              title="拖动调整报告宽度 · 双击复位 · 方向键微调"
+              aria-label="调整报告宽度：左右方向键微调，Home 键复位"></button>
 
       <!-- 右：报告（检测完成后才出现） -->
       <section class="col report-col" id="reportCol">
@@ -136,7 +161,7 @@
           <button type="button" id="expandReportBtn" class="ghost-btn" disabled
                   title="收起左右两栏，把报告放大到整屏">放大</button>
           <button type="button" id="openReportBtn" class="ghost-btn" disabled
-                  title="在新标签页打开完整报告">新窗口</button>
+                  title="弹出独立窗口，可拖到第二块屏幕">独立窗口</button>
           <button type="button" id="downloadWordBtn" class="ghost-btn" disabled>Word 版</button>
           <button type="button" id="downloadBtn" class="ghost-btn" disabled>下载</button>
         </div>
@@ -288,7 +313,7 @@
     </div>
   </div>
 
-  <script src="motion.js?v=202610290111"></script>
-  <script src="app.js?v=202610290111"></script>
+  <script src="motion.js?v=202611081300"></script>
+  <script src="app.js?v=202611081300"></script>
 </body>
 </html>

@@ -492,12 +492,40 @@ def _brief_args(args, limit=200):
     return txt[:limit]
 
 
-def run_agent(task_id, user_task, identity, sample, q, days=0):
+_ASK_PATTERNS = ("?", "？", "为什么", "怎么", "如何", "能不能", "可以不可以", "帮我", "推荐",
+                 "想要", "希望", "想看", "想学", "想改", "想控制", "少刷", "多看", "解决",
+                 "建议", "该看", "别再", "不要再", "如何才能", "求", "给我")
+
+
+def _extract_asks(dialog):
+    """从检测前对话里抽取用户明确提出的问题/要求（规则版，快且可解释）。
+
+    规则：只看用户消息；带疑问词/诉求动词的句子优先，纯陈述兜底取前 2 句。
+    每句截断 80 字，最多 6 条——报告的「回应专章」要逐条对着这些写。
+    """
+    out = []
+    for d in dialog or []:
+        if (d.get("role") or "") != "user":
+            continue
+        t = re.sub(r"\s+", " ", str(d.get("content") or "")).strip()
+        if not t or len(t) < 4:
+            continue
+        score = sum(1 for k in _ASK_PATTERNS if k in t)
+        out.append((score, t[:80]))
+    out.sort(key=lambda x: -x[0])
+    picked = [t for _, t in out[:6]]
+    return picked
+
+
+def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
     days：用户在界面上选的采集范围（近 N 天，0=全部历史）。有观看时间的来源
           会真的裁剪出子集 CSV，保证「选 7 天就只分析 7 天」。
+    dialog：检测前的完整对话往返 [{role, content}]（含 AI 回复）。
+          报告必须逐条回应用户在这里提出的问题和要求——
+          以前这条链路只传一句拼接的「用户任务」，对话上下文到前端就断了。
     """
     path = SAMPLES[sample]
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
@@ -532,8 +560,21 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
     if user_task and user_task.strip():
         _u = f"用户原话：{user_task.strip()}"
         identity_full = f"{identity}；{_u}" if identity.strip() else _u
+    # 【对话关联】把检测前对话整理成「对话上下文 + 诉求清单」两份材料：
+    # 对话原文给主循环当背景，诉求清单要求报告逐条回应。传空 = 用户一句没说，走原路。
+    dialog = [d for d in (dialog or [])
+              if isinstance(d, dict) and str(d.get("content") or "").strip()]
+    dialog = dialog[-16:]
+    asks = _extract_asks(dialog)
     if range_note:
         base_task = f"数据范围：{range_note}\n{base_task}"
+    # 【对话关联】检测前有对话时，把诉求清单写进任务文本——主循环和所有工具
+    # 都能从这里看到「用户到底想解决什么」，报告不再是无对话语境的通用模板。
+    dialog_block = ""
+    if asks:
+        ask_lines = "\n".join(f"  {i+1}. {a}" for i, a in enumerate(asks))
+        dialog_block = (f"检测前用户在对话里明确提出的问题/要求（报告必须逐条回应）：\n{ask_lines}")
+        base_task = f"{base_task}\n{dialog_block}"
     if LAST_RUN["summary"]:
         task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
                      f"本轮用户任务：{base_task}")
@@ -554,13 +595,14 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
 
     if getattr(llm, "mock", False):
         try:
-            _run_mock_sequential(path, identity_full, tools, q, task_id)
+            _run_mock_sequential(path, identity_full, tools, q, task_id, asks=asks)
         except Exception as e:
             q.put(("failed", {"message": f"MOCK 路径异常: {e}"}))
         return
 
     report_id = None
-    ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity_full}
+    ctx = {"metrics": {}, "psych": "", "resources": [], "plan": [], "identity": identity_full,
+           "asks": asks, "dialog": dialog}
 
     def on_step(step, tool_name, args, result, duration_ms):
         nonlocal report_id
@@ -599,6 +641,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
         result = loop_run(
             task=task_text, identity=identity_full,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
+            dialog=dialog, asks=asks,
             on_confirm=lambda msg: _ask_confirm(
                 msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
             ),
@@ -635,7 +678,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
         q.put(("failed", {"message": msg}))
 
 
-def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
+def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None):
     """MOCK 降级路径：顺序调用工具验证管道（真实模式走 loop.py 主循环）。"""
     import time
     steps = [
@@ -653,11 +696,12 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
     psych_text, resources, plan, check, method = "", [], [], "", []
     pool = []
     hot = []
+    fresh = []
     report_id = task_id
     def _report(): return tools["make_report"].run(
         metrics=metrics, psych=psych_text, resources=resources, plan=plan,
         check=check, method=method, identity=identity, path=path, task_id=task_id,
-        pool=pool, hot=hot)
+        pool=pool, hot=hot, fresh=fresh)
     steps.append(("make_report", _report))
 
     for i, (name, fn) in enumerate(steps):
@@ -675,6 +719,7 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
             method = result["data"].get("method", [])
             pool = result["data"].get("pool") or []
             hot = result["data"].get("hot") or []
+            fresh = result["data"].get("fresh") or []
         if name == "make_report" and result.get("ok"):
             report_id = result["data"].get("report_id", "mock")
         q.put(("step_end", {
@@ -695,7 +740,7 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
     chat_contexts[report_id] = {
         "metrics": metrics, "psych": psych_text,
         "resources": resources, "plan": plan, "check": check, "method": method,
-        "identity": identity,
+        "identity": identity, "asks": asks or [],
     }
     q.put(("done", {"summary": "MOCK 模式完成", "steps": len(steps), "report_id": report_id}))
 
@@ -722,7 +767,7 @@ def create_task():
         days = int(data.get("days") or 0)
     except (TypeError, ValueError):
         days = 0
-    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q, days), daemon=True).start()
+    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q, days, data.get("dialog") or []), daemon=True).start()
     return jsonify({"task_id": task_id})
 
 
@@ -1616,7 +1661,9 @@ def list_reports():
         names = []
     items = []
     for fn in names:
-        if not fn.endswith(".html"):
+        # 每份报告会同时落一个 -poster.html（A4 摘要海报）。它是同一份检测的
+        # 附属物，不该在历史列表里占一格，否则列表会平白多出一倍条目。
+        if not fn.endswith(".html") or fn.endswith("-poster.html"):
             continue
         rid = fn[:-5]
         if not _REPORT_ID_RE.match(rid):
@@ -1674,7 +1721,8 @@ def data_status():
         for fn in os.listdir(WORKSPACE):
             if _LASTD_RE.match(fn) or fn.endswith(".csv.bak"):
                 out["derived"] += 1
-            elif fn.endswith(".html") and _REPORT_ID_RE.match(fn[:-5]):
+            elif (fn.endswith(".html") and not fn.endswith("-poster.html")
+                  and _REPORT_ID_RE.match(fn[:-5])):
                 out["reports"] += 1
     except OSError:
         pass
@@ -1724,6 +1772,9 @@ def cleanup():
     if "reports" in cats:
         for fn in os.listdir(WORKSPACE) if os.path.isdir(WORKSPACE) else []:
             rid = fn.rsplit(".", 1)[0]
+            # 摘要海报跟着主报告一起清掉，否则勾了「删除历史报告」还会留一堆孤儿文件
+            if rid.endswith("-poster"):
+                rid = rid[:-len("-poster")]
             if not _REPORT_ID_RE.match(rid):
                 continue
             if not fn.endswith((".html", ".json")):
