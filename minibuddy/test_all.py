@@ -10,6 +10,7 @@ tests = [
     ("test_backend.py", "后端路由 + SSE 双样例验证"),
     ("test_chat.py", "对话端点 /api/chat 验证"),
     ("test_range_filter.py", "时间范围筛选（浏览/点赞/收藏）"),
+    ("test_span.py", "时间跨度口径（1 天不能显示成 2 天）"),
 ]
 
 all_ok = True

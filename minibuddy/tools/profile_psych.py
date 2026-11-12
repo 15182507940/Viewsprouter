@@ -34,7 +34,25 @@ class ProfilePsych(Tool):
             "artifacts": [],
         }
 
+    @staticmethod
+    def _window_text(m):
+        """把「这次分析的是哪一段数据」说成一句人话。
+
+        为什么必须有：同一批指标喂给同一个模型，出来的文字会高度相似，
+        用户看到「7 天」和「30 天」两份报告措辞几乎一样，第一反应就是「它根本没重新跑」。
+        把窗口写进提示词、并要求模型点明，两份报告的措辞就必然不同，而且这个不同是诚实的。
+        """
+        bits = []
+        if m.get("total"):
+            bits.append(f"{m['total']} 条")
+        if m.get("date_first") and m.get("date_last"):
+            bits.append(f"{m['date_first']} ~ {m['date_last']}")
+        if m.get("days_span"):
+            bits.append(f"{m['days_span']} 天")
+        return "，".join(bits)
+
     def _infer(self, m, identity, ev):
+        win = self._window_text(m)
         if self.llm and not getattr(self.llm, "mock", False):
             try:
                 msg = [
@@ -43,6 +61,8 @@ class ProfilePsych(Tool):
                         "请据此解读他行为背后的心理模式。\n"
                         "硬性要求：\n"
                         "1. 只能引用给定事实里的数字、分区名、UP 主名、视频标题，严禁编造数据里没有的信息；\n"
+                        "1b. 开头先用一句自然的话交代这次看的是哪一段数据（例如「这 1200 多条、横跨八天的记录」），"
+                        "把条数和时间跨度说出来，不要用「本次」「该数据集」这种统计口吻；\n"
                         "2. 至少引用 2 个具体事实（例如某个分区占比、某位 UP 主、某个时段、某个视频标题）；\n"
                         "3. 写 2-3 句话，口语化，像懂行的朋友聊天，不要列要点、不要小标题；\n"
                         "3b. 禁止出现「信息熵、多样性、重复率、深夜占比、收藏率」这些词，"
@@ -50,6 +70,7 @@ class ProfilePsych(Tool):
                         "4. 不要下诊断式结论（如「你有焦虑症」），只描述行为模式。"
                     )},
                     {"role": "user", "content": (
+                        f"本次数据窗口：{win or '（未知）'}\n"
                         f"用户自述：{identity or '（未填写）'}\n\n"
                         f"五项指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
                         f"重复率 {m.get('repeat_rate',0):.2f}、深夜占比 {m.get('night_ratio',0):.2f}、"
@@ -57,7 +78,7 @@ class ProfilePsych(Tool):
                         f"真实记录事实：\n{ev_mod.to_prompt(ev)}"
                     )},
                 ]
-                resp = self.llm.chat(msg)
+                resp = self.llm.chat(msg, temperature=0.65)
                 text = (resp.get("content") or "").strip()
                 if len(text) >= 30:
                     return text
@@ -68,6 +89,9 @@ class ProfilePsych(Tool):
     def _rule_based(self, m, ev):
         """无模型时的兜底：仍然引用真实数据，不写死文案。"""
         parts = []
+        win = self._window_text(m)
+        if win:
+            parts.append(f"这次看的是 {win}。")
         ent = m.get("entropy", 0)
         night = m.get("night_ratio", 0)
         save_rate = m.get("save_rate", 0)

@@ -206,6 +206,7 @@ test_scripts = [
     ("test_robustness.py", "鲁棒性（坏数据/缺依赖必须明确失败）"),
     ("test_confirm.py", "二次确认（拒绝/超时不误执行）"),
     ("test_import.py", "导入记录（模板→导入→检测）"),
+    ("test_span.py", "时间跨度口径（1 天不能显示成 2 天）"),
 ]
 all_test_ok = True
 for script, label in test_scripts:

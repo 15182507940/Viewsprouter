@@ -560,23 +560,6 @@ body {
 /* hidden 属性优先于上面的 display，否则「说上话之后」它还会赖在页面上 */
 #skipIntake[hidden] { display: none !important; }
 
-/* 安装插件用紫色：和「跳过对话」的绿色分开，
-   绿色 = 走流程、紫色 = 装工具，两个都醒目但不至于认错。 */
-#installExtBtn {
-  border: 1px solid var(--violet);
-  background: var(--violet-soft);
-  color: var(--violet);
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 8px 12px;
-}
-#installExtBtn:hover:not(:disabled) {
-  border-color: #5b4bd6;
-  background: #e6e2fc;
-  color: #5b4bd6;
-  box-shadow: 0 2px 8px rgba(109, 92, 231, 0.18);
-}
-
 /* ---------- 执行过程 ---------- */
 .timeline {
   flex: 1;
@@ -700,6 +683,22 @@ body {
   background: #fbfcfe;
 }
 .report-iframe { width: 100%; height: 100%; border: none; background: #fff; }
+/* MOCK（离线演示）横幅：写死的演示数据不能和真实分析结果长得一样 */
+.mock-banner {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0;
+  padding: 9px 14px;
+  background: #fdf4e3;
+  border-bottom: 1px solid #f0d9a8;
+  color: #8a5a00;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  letter-spacing: 0.2px;
+}
+
 .report-empty {
   flex: 1;
   display: flex;

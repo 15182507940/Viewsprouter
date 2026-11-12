@@ -24,6 +24,23 @@ int daysFromCivil(int y, int m, int d) {
     return era * 146097 + (int)doe - 719468;
 }
 
+// "YYYY-MM-DD HH:MM:SS" → 当天第几秒（解析不出就返回 0）
+int secOfDay(const string& ts) {
+    if (ts.size() < 19) return 0;
+    int h = atoi(ts.substr(11, 2).c_str());
+    int mi = atoi(ts.substr(14, 2).c_str());
+    int sec = atoi(ts.substr(17, 2).c_str());
+    return h * 3600 + mi * 60 + sec;
+}
+
+// 完整时刻 → epoch 秒
+long long epochSec(const string& ts) {
+    int y = atoi(ts.substr(0, 4).c_str());
+    int m = atoi(ts.substr(5, 2).c_str());
+    int d = atoi(ts.substr(8, 2).c_str());
+    return (long long)daysFromCivil(y, m, d) * 86400LL + secOfDay(ts);
+}
+
 // 设备码 → 名称（B站 history.dt）
 const char* deviceName(int dt) {
     switch (dt) {
@@ -109,6 +126,7 @@ int main() {
 
     map<string, int> deviceCount;
     string firstDate, lastDate;
+    string firstTs, lastTs;   // 首末记录的完整时刻，用来算真实覆盖时长
 
     // 原「看完率 / 收藏观看差」已删除：两者都依赖观看进度(progress)，
     // 而 B站/抖音的历史接口不保证给出可靠进度，算出来会失真（曾出现全 0%）。
@@ -148,6 +166,10 @@ int main() {
             string d = wt.substr(0, 10);
             if (firstDate.empty() || d < firstDate) firstDate = d;
             if (d > lastDate) lastDate = d;
+        }
+        if (wt.size() >= 19) {
+            if (firstTs.empty() || wt < firstTs) firstTs = wt;
+            if (wt > lastTs) lastTs = wt;
         }
         if (idx_device >= 0 && (int)f.size() > idx_device) {
             string name = deviceName(atoi(f[idx_device].c_str()));
@@ -208,9 +230,17 @@ int main() {
     printf("\"history_count\":%d,\"fav_count\":%d,", historyCount, total - historyCount);
     printf("\"author_count\":%d,", (int)authorCount.size());
 
-    // 采集时间跨度（天）
+    // 采集时间跨度（天）= 首末两条记录之间的**真实间隔**，向上取整，最少 1 天。
+    // 以前是「首末日期相差 + 1」（数自然日）：选「近 1 天」只要跨过午夜就显示 2 天，
+    // 和用户选的范围自相矛盾（选 7 天显示 8 天也是同一个毛病）。
     int daysSpan = 0;
-    if (firstDate.size() == 10 && lastDate.size() == 10) {
+    if (firstTs.size() >= 19 && lastTs.size() >= 19) {
+        long long dur = epochSec(lastTs) - epochSec(firstTs);
+        if (dur < 0) dur = 0;
+        daysSpan = (int)((dur + 86399) / 86400);
+        if (daysSpan < 1) daysSpan = 1;
+    } else if (firstDate.size() == 10 && lastDate.size() == 10) {
+        // 兜底：没有完整时刻时退回自然日计数
         int y1 = atoi(firstDate.substr(0, 4).c_str()), m1 = atoi(firstDate.substr(5, 2).c_str()), d1 = atoi(firstDate.substr(8, 2).c_str());
         int y2 = atoi(lastDate.substr(0, 4).c_str()), m2 = atoi(lastDate.substr(5, 2).c_str()), d2 = atoi(lastDate.substr(8, 2).c_str());
         daysSpan = daysFromCivil(y2, m2, d2) - daysFromCivil(y1, m1, d1) + 1;

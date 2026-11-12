@@ -58,11 +58,14 @@ class ComputeMetrics(Tool):
             stats = {}
             for r in rows:
                 src = (r.get("source") or "").strip() or "history"
-                d = stats.setdefault(src, {"n": 0, "dates": []})
+                d = stats.setdefault(src, {"n": 0, "dates": [], "times": []})
                 d["n"] += 1
-                day = (r.get("watched_at") or "").strip()[:10]
+                wt = (r.get("watched_at") or "").strip()
+                day = wt[:10]
                 if len(day) == 10 and day[4] == "-":
                     d["dates"].append(day)
+                if len(wt) >= 19:
+                    d["times"].append(wt)
             comp = []
             for src in ("history", "like", "favorite"):
                 if src not in stats:
@@ -70,12 +73,18 @@ class ComputeMetrics(Tool):
                 d = stats[src]
                 ds = sorted(d["dates"])
                 span = 0
-                if ds:
+                # 与 app._span_text / C++ 引擎同口径：首末时刻的真实间隔，向上取整
+                ts_all = sorted(d.get("times") or [])
+                if len(ts_all) >= 2:
                     try:
-                        span = (_dt.date.fromisoformat(ds[-1])
-                                - _dt.date.fromisoformat(ds[0])).days + 1
+                        t1 = _dt.datetime.strptime(ts_all[0], "%Y-%m-%d %H:%M:%S")
+                        t2 = _dt.datetime.strptime(ts_all[-1], "%Y-%m-%d %H:%M:%S")
+                        secs = max(0, int((t2 - t1).total_seconds()))
+                        span = max(1, (secs + 86399) // 86400)
                     except ValueError:
                         span = 0
+                elif ds:
+                    span = 1
                 comp.append({"source": src, "n": d["n"],
                              "first": ds[0] if ds else "", "last": ds[-1] if ds else "",
                              "days": span})

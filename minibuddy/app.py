@@ -129,6 +129,13 @@ def _filter_csv_by_days(src, days):
     if no_time == len(rows):
         return src, None, len(rows), False, "该数据源不提供观看时间，无法按时间范围裁剪，已按全部记录分析"
     base = os.path.splitext(os.path.basename(src))[0]
+    # 一条都没被排除 → 这次筛选等于没做：不落副本、不打扰用户，只留一行日志。
+    # （否则界面上会出现「已按最近 7 天裁剪：1794 条 → 1794 条」这种自相矛盾的一句，
+    #   用户只能理解为「程序在念废话」。）
+    if len(kept) == len(rows):
+        _purge_derived(base)            # 顺手清掉以前范围留下的副本
+        print(f"[范围] 最近 {days} 天覆盖了全部 {len(rows)} 条，无需裁剪")
+        return src, len(rows), len(rows), True, ""
     out = os.path.join(WORKSPACE, f"{base}_last{days}d.csv")
     _purge_derived(base, keep=out)      # 只留这一次要用的那份
     try:
@@ -139,7 +146,7 @@ def _filter_csv_by_days(src, days):
             w.writerows(kept)
     except Exception as e:
         return src, None, len(rows), None, f"裁剪结果写入失败，按全量处理（{e}）"
-    note = f"已按最近 {days} 天裁剪：{len(rows)} 条 → {len(kept)} 条"
+    note = f"已按最近 {days} 天筛选：{len(rows)} 条 → {len(kept)} 条"
     if no_time:
         note += f"（另有 {no_time} 条缺观看时间，未计入）"
     print(f"[范围] {note}")
@@ -165,10 +172,6 @@ def _mark_activity(source, count):
 #   条目字段：title / tag_name / author_name / view_at / progress / duration / is_fav
 #             history.{bvid,business,oid}
 #   注意：is_finish 表示「剧集是否已完结」，不是「用户是否看完」，不能用于完播率。
-BILI_PS = 30
-# 上限只是保险丝，不是目标：翻到接口说没有下一页就停。
-# 原来 30 页（900 条）会被截断——实测 863 条只覆盖 5 天，等于只分析了最近一周。
-BILI_MAX_PAGES = 200
 BILI_KEEP_BIZ = ("archive", "pgc")  # 只保留稿件视频与剧集；直播/专栏没有 duration
 BILI_CSV_COLS = ["title", "platform", "category", "duration_sec", "watched_sec",
                  "watched_at", "liked", "saved", "finished", "author",
@@ -194,13 +197,18 @@ def _fmt_ts(ts):
 
 
 def _span_text(records):
-    """按 view_at 算采集时间跨度文本。"""
+    """按 view_at 算「覆盖了多长时间」，向上取整到天，最少 1 天。
+
+    这里算的是**首末两条记录之间的真实间隔**，不是「数了几个自然日」。
+    以前用「日期相差 + 1」：选「近 1 天」只要跨过午夜就显示「2 天」，选 7 天显示 8 天，
+    和用户自己选的范围自相矛盾，看起来就像筛选算错了。C++ 引擎里是同一口径。
+    """
     ts = [int(r.get("view_at") or 0) for r in (records or []) if int(r.get("view_at") or 0) > 0]
     if not ts:
         return ""
-    first, last = _fmt_ts(min(ts))[:10], _fmt_ts(max(ts))[:10]
-    days = (datetime.datetime.strptime(last, "%Y-%m-%d").date()
-            - datetime.datetime.strptime(first, "%Y-%m-%d").date()).days + 1
+    lo, hi = min(ts), max(ts)
+    first, last = _fmt_ts(lo)[:10], _fmt_ts(hi)[:10]
+    days = max(1, (hi - lo + 86399) // 86400)
     return f"{days} 天（{first} ~ {last}）"
 
 
@@ -308,168 +316,6 @@ def _write_bili_csv(rows):
     auth = len({r.get("author") for r in rows})
     print(f"[B站] CSV {len(rows)} 行：收藏 {sav}、品类 {cats}、作者 {auth}")
     return path
-
-
-def _bili_headers():
-    return {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Referer": "https://www.bilibili.com/",
-        "Origin": "https://www.bilibili.com",
-    }
-
-
-def _fetch_bili_history(cookies, headers, cutoff_ts=0):
-    """游标翻页拉历史记录（翻到接口没有下一页为止）。
-
-    cutoff_ts：最早允许的查看时间戳（Unix 秒）。0 表示不限制（全量）。
-    B站历史按时间倒序返回，所以一页里最旧的记录都早于 cutoff 时即可提前终止，
-    页数大幅减少——这是"时间范围"提速的关键。
-
-    返回 (records, last_resp, truncated)；truncated=True 表示是被页数上限截断的，
-    还没翻到真正的历史尽头。
-    """
-    import requests
-    import time
-    out, seen = [], set()
-    max_cursor, view_at, business = 0, 0, ""
-    last = None
-    truncated = False
-
-    for page in range(BILI_MAX_PAGES):
-        url = ("https://api.bilibili.com/x/web-interface/history/cursor"
-               f"?max={max_cursor}&view_at={view_at}&ps={BILI_PS}")
-        if business:
-            url += f"&business={business}"
-        try:
-            last = requests.get(url, cookies=cookies, headers=headers, timeout=10).json()
-        except Exception as e:
-            print(f"[B站] history 请求异常: {e}")
-            break
-
-        data = last.get("data") or {}
-        lst = data.get("list") or data.get("archives") or []
-        print(f"[B站] history 第{page+1}页 max={max_cursor} view_at={view_at} "
-              f"code={last.get('code')} 条数={len(lst)} 累计={len(out)}")
-        if last.get("code") != 0 or not lst:
-            break
-
-        added = 0
-        page_oldest = None   # 本页所有记录（含被范围过滤掉的）中最旧的查看时间
-        for it in lst:
-            h = it.get("history") or {}
-            key = h.get("bvid") or (it.get("title", "") + "@" + str(it.get("view_at", "")))
-            if key in seen:
-                continue
-            view_ts = it.get("view_at", 0) or 0
-            if view_ts and (page_oldest is None or view_ts < page_oldest):
-                page_oldest = view_ts
-            if cutoff_ts and view_ts and view_ts < cutoff_ts:
-                continue     # 超出时间范围，丢弃（后面的只会更旧）
-            seen.add(key)
-            out.append({
-                "title": it.get("title", ""),
-                "long_title": it.get("long_title", ""),
-                "bvid": h.get("bvid", ""),
-                "business": h.get("business", "archive"),
-                "tag_name": it.get("tag_name", ""),
-                "author": it.get("author_name", ""),
-                "author_mid": it.get("author_mid", 0),
-                "duration": it.get("duration", 0),
-                "progress": it.get("progress", 0),
-                "view_at": view_ts,
-                "is_fav": it.get("is_fav", 0),
-                "device": h.get("dt", 0),
-                "videos": it.get("videos", 0),
-            })
-            added += 1
-        # 逐页进度：预期 25 页（30 条/页 ≈ 750 条），翻超就停在段尾
-        frac = min(1.0, (page + 1) / 25.0)
-        douyin_live.set_progress(12 + 40 * frac, "bili_history",
-                                 f"正在读取B站观看历史：{page + 1} 页 / {len(out)} 条")
-        if not added:
-            break
-        # 提前终止：列表按时间倒序，本页最旧的记录（含被过滤的）已越过时间范围，
-        # 下一页只会更旧，再翻没有意义
-        if cutoff_ts and page_oldest and page_oldest < cutoff_ts:
-            print(f"[B站] 已到达所选时间范围边界，提前结束翻页（共 {len(out)} 条）")
-            break
-
-        c = data.get("cursor") or {}
-        if not c.get("max") and not c.get("view_at"):
-            break
-        if page == BILI_MAX_PAGES - 1:
-            truncated = True      # 还有下一页但撞到上限了
-        max_cursor = c.get("max") or 0
-        view_at = c.get("view_at") or 0
-        business = c.get("business") or ""
-        time.sleep(0.12)   # 页间节流，避免 -352 风控
-
-    if out:
-        ts = [r["view_at"] for r in out if r.get("view_at")]
-        if ts:
-            print(f"[B站] 共 {len(out)} 条，时间跨度 "
-                  f"{_fmt_ts(min(ts))[:10]} ~ {_fmt_ts(max(ts))[:10]}"
-                  f"{'（触到页数上限，可能还有更早的）' if truncated else '（已翻到历史尽头）'}")
-    if not out and last is not None:
-        print(f"[B站] 0 条诊断：code={last.get('code')} message={last.get('message')} "
-              f"data_keys={list((last.get('data') or {}).keys())}")
-    return out, last, truncated
-
-
-def _fetch_bili_favorites(cookies, headers, cutoff_ts=0):
-    """抓全部收藏夹的全部条目（原来只取前 3 个夹的第 1 页，最多 60 条）。
-
-    cutoff_ts：只保留收藏时间不早于该时间戳的条目（与浏览记录口径一致）。
-    """
-    import requests
-    import time
-    items = []
-    PER_FOLDER = 300
-    try:
-        r3 = requests.get("https://api.bilibili.com/x/v3/fav/folder/created/list-all",
-                          cookies=cookies, headers=headers, timeout=10).json()
-        if r3.get("code") != 0 or not r3.get("data", {}).get("list"):
-            print(f"[B站] 收藏夹列表返回 code={r3.get('code')}，跳过收藏")
-            return items
-        folders = r3["data"]["list"]
-        print(f"[B站] 收藏夹数量: {len(folders)}")
-        for fi, folder in enumerate(folders):
-            got = 0
-            for pn in range(1, PER_FOLDER // 20 + 1):
-                try:
-                    r4 = requests.get(
-                        "https://api.bilibili.com/x/v3/fav/resource/list",
-                        params={"media_id": folder["id"], "ps": 20, "pn": pn},
-                        cookies=cookies, headers=headers, timeout=10).json()
-                except Exception:
-                    break
-                medias = (r4.get("data") or {}).get("medias") or []
-                if r4.get("code") != 0 or not medias:
-                    break
-                for m in medias:
-                    if cutoff_ts and (m.get("fav_time", 0) or 0) and m.get("fav_time", 0) < cutoff_ts:
-                        continue     # 超出时间范围的收藏不计入口径
-                    items.append({
-                        "title": m.get("title", ""),
-                        "bvid": m.get("bvid", ""),
-                        "category": m.get("tname", ""),
-                        "author": (m.get("upper") or {}).get("name", ""),
-                        "author_mid": (m.get("upper") or {}).get("mid", 0),
-                        "fav_time": m.get("fav_time", 0),
-                        "duration": m.get("duration", 0),
-                        "folder": folder.get("title", ""),
-                    })
-                    got += 1
-                douyin_live.set_progress(55 + 17 * min(1.0, (fi + pn / 15) / max(1, len(folders))),
-                                         "bili_fav",
-                                         f"正在读取收藏夹「{folder.get('title', '')}」：{len(items)} 条")
-                time.sleep(0.12)
-            if got:
-                print(f"[B站] 收藏夹「{folder.get('title','')}」{got} 条")
-    except Exception as e:
-        print(f"[B站] 收藏夹异常: {e}")
-    print(f"[B站] 收藏夹合计: {len(items)} 条")
-    return items
 
 
 app = Flask(__name__, static_folder="frontend", static_url_path="")
@@ -651,8 +497,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
     range_note = ""
     if days and days > 0:
         path, kept, total, has_time, note = _filter_csv_by_days(path, days)
-        range_note = note or f"只看最近 {days} 天"
         if has_time is False:
+            range_note = note
             q.put(("agent", {"message": f"提示：{note}。"}))
         elif kept == 0:
             # 范围内一条都没有：说清楚，而不是拿全量数据凑数
@@ -660,7 +506,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
                                           f"{days} 天前）。请换一个更大的时间范围，或选「全部历史」。")}))
             return
         elif kept is not None:
-            q.put(("agent", {"message": f"按你选的范围筛选：{note}。"}))
+            # note 为空 = 数据本来就全在范围内，没有一条被排除。
+            # 这种情况只在任务文本里写明窗口，不再弹一句「1794 条 → 1794 条」。
+            range_note = note or f"最近 {days} 天（全部 {total} 条都在范围内）"
+            if note:
+                q.put(("agent", {"message": f"按你选的范围筛选：{note}。"}))
     llm = build_llm()
     tools = build_tools(llm, default_path=path)
     exe = Executor(tools)
@@ -1179,165 +1029,65 @@ def report_docx(rid):
         return jsonify({"ok": False, "error": f"Word 版生成失败：{e}"})
 
 
-@app.route("/api/extension")
-def download_extension():
-    """打包 bilibili-extension/ 为 zip 下载。"""
-    import zipfile, io
-    ext_dir = os.path.join(HERE, "..", "bilibili-extension")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fname in os.listdir(ext_dir):
-            fpath = os.path.join(ext_dir, fname)
-            if os.path.isfile(fpath):
-                zf.write(fpath, fname)
-    buf.seek(0)
-    return Response(
-        buf.getvalue(), mimetype="application/zip",
-        headers={"Content-Disposition": "attachment; filename=minibuddy-bilibili-extension.zip"},
-    )
+@app.route("/api/bilibili/live/collect", methods=["POST"])
+def bilibili_live_collect():
+    """B站采集：CDP 驱动用户自己的浏览器（不装插件、不要 cookie）。
 
-
-@app.route("/api/bili-progress", methods=["POST"])
-def bili_progress():
-    """插件每翻一页推一次进度，让页面上的进度条真的走起来。
-
-    百分比是「渐近曲线」而不是真实进度：B站 不告诉总页数，
-    所以只保证单调增长、不会假装到 100%；真正的信息量在 detail 里的页数和条数。
+    和 /api/douyin/live/collect 同一套路：在 bilibili.com 页面里 fetch，
+    登录态由浏览器自动带上，cookie 全程不出浏览器。
     """
-    import math
-    d = request.get_json(force=True) or {}
-    phase = d.get("phase") or "history"
-    page = int(d.get("page") or 0)
-    got = int(d.get("got") or 0)
-    if phase == "history":
-        pct = 8 + 46 * (1 - math.exp(-page / 12.0))
-        detail = f"B站观看历史：已翻 {page} 页 · 已采 {got} 条"
-        stage = "bili_history"
-    elif phase == "favorite":
-        pct = 54 + 20 * (1 - math.exp(-page / 4.0))
-        detail = f"B站收藏夹：已读 {page} 个夹 · {got} 条"
-        stage = "bili_fav"
-    else:
-        pct, detail, stage = 78, "正在整理与去重…", "convert"
-    douyin_live.set_progress(pct, stage, detail)
-    return jsonify({"ok": True})
-
-
-@app.route("/api/bilibili-data", methods=["POST"])
-def bilibili_data():
-    """接收 Chrome 插件采集的 B站数据，转 CSV 存盘。"""
-    data = request.get_json(force=True) or {}
-    history = data.get("history") or []
-    favorites = data.get("favorites") or []
-    rows = _bili_rows(history, favorites)
-    print(f"B站数据已接收：history={len(history)} favorites={len(favorites)} → 有效 {len(rows)} 行")
-    if not rows:
-        return jsonify({
-            "ok": False,
-            "error": "插件没有传来有效记录（history=0）。请确认已登录B站、历史记录非空，并查看插件弹窗日志。",
-            "count": 0,
-        })
-    path = _write_bili_csv(rows)
-    span = _span_text(history)
-
-    # 逐页诊断落盘：插件把每页的条数/重复/跳过/游标一起传上来，
-    # 这样「某几天完全没记录」能直接看出是停在第几页、为什么停。
-    diag = data.get("diag") or []
-    if diag:
-        try:
-            import json as _json
-            with open(os.path.join(WORKSPACE, "bili_diag.json"), "w", encoding="utf-8") as fh:
-                _json.dump(diag, fh, ensure_ascii=False, indent=1)
-            empty = [d for d in diag if not d.get("added")]
-            skipped = sum(int(d.get("skippedBiz") or 0) for d in diag)
-            dups = sum(int(d.get("dup") or 0) for d in diag)
-            print(f"[B站] 翻页 {len(diag)} 页，空页 {len(empty)} 个，跳过（直播/专栏）{skipped} 条，重复 {dups} 条")
-            if diag:
-                print(f"[B站] 第1页 oldest={diag[0].get('oldest')} 末页 oldest={diag[-1].get('oldest')}")
-        except Exception as e:
-            print(f"[B站] 诊断落盘失败：{e}")
-
-    _mark_activity("B站插件", len(rows))
-    douyin_live.set_progress(100, "done", f"B站采集完成：{len(rows)} 条")
-    return jsonify({"ok": True, "count": len(rows), "path": path, "span": span,
-                    "history_count": len(history), "fav_count": len(favorites),
-                    "truncated": bool(data.get("truncated"))})
-
-
-@app.route("/api/bilibili-cookie", methods=["POST"])
-def bilibili_cookie():
-    """用户粘贴 SESSDATA Cookie，后端直接调 B站 API 获取数据。"""
-    import requests, csv, datetime
-    data = request.get_json(force=True)
-    sessdata = data.get("sessdata", "").strip()
-    if not sessdata:
-        return jsonify({"ok": False, "error": "请输入 Cookie 值"})
-
-    if "=" in sessdata and (";" in sessdata or "SESSDATA=" in sessdata):
-        cookie_str = sessdata
-        cookies = {}
-        for part in cookie_str.split(";"):
-            part = part.strip()
-            if "=" in part:
-                k, v = part.split("=", 1)
-                cookies[k.strip()] = v.strip()
-    else:
-        cookies = {"SESSDATA": sessdata}
-
-    headers = _bili_headers()
-
-    douyin_live.set_progress(4, "bili_nav", "正在验证 Cookie…")
+    import importlib
+    import bili_live
     try:
-        nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
-        print(f"[B站] nav 返回: code={nav.get('code')}, isLogin={nav.get('data', {}).get('isLogin')}")
-        if nav.get("code") != 0 or not nav.get("data", {}).get("isLogin"):
-            return jsonify({"ok": False, "error": f"Cookie 无效或未登录(code={nav.get('code')})，请检查值是否正确复制"})
-        username = nav["data"].get("uname", "")
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"验证失败：{e}"})
-
-    # 采集时间范围：days>0 时只取最近 N 天（0 = 全部）
+        # 采集脚本改完不必重启后端：重启会断开浏览器调试会话，用户又得去勾一次授权。
+        # 这里每次调用重新加载一次源文件（毫秒级，无副作用）。
+        bili_live = importlib.reload(bili_live)
+    except Exception as _e:
+        print(f"[B站·直采] 重载采集模块失败（继续用已加载版本）：{_e}")
+    body = request.get_json(silent=True) or {}
     try:
-        days = int(data.get("days") or 0)
+        days = int(body.get("days") or 0)
     except (TypeError, ValueError):
         days = 0
-    cutoff_ts = (int(datetime.datetime.now().timestamp()) - days * 86400) if days > 0 else 0
-    if days > 0:
-        print(f"[B站] 时间范围：最近 {days} 天（早于 "
-              f"{datetime.datetime.fromtimestamp(cutoff_ts):%Y-%m-%d} 的记录不采集）")
 
-    douyin_live.set_progress(10, "bili_history", "开始读取B站观看历史…")
-    history, last, truncated = _fetch_bili_history(cookies, headers, cutoff_ts=cutoff_ts)
-    douyin_live.set_progress(54, "bili_fav", "开始读取收藏夹…")
-    favorites = _fetch_bili_favorites(cookies, headers, cutoff_ts=cutoff_ts)
-    douyin_live.set_progress(74, "convert", "正在整理数据…")
+    douyin_live.set_progress(3, "connect", "正在连接浏览器…")
+    try:
+        rows, err, info = bili_live.collect(body.get("browser"), days=days)
+    except Exception as e:
+        print(f"[B站·直采] 异常：{e}")
+        douyin_live.finish_progress(False, f"采集异常：{e}")
+        return jsonify({"ok": False, "error": f"采集异常：{e}"})
 
-    if not history:
-        code = (last or {}).get("code")
-        msg = (last or {}).get("message") or ""
-        hint = {
-            -101: "未登录（Cookie 里缺少有效 SESSDATA）",
-            -400: "请求参数错误",
-            -352: "触发风控，请稍后重试或改用插件方式",
-            -799: "请求过于频繁，请稍后重试",
-        }.get(code, "B站没有返回任何历史记录")
-        return jsonify({
-            "ok": False, "count": 0, "history_count": 0, "fav_count": len(favorites),
-            "error": f"未取到浏览记录：{hint}（code={code}, message={msg}）。可改用「浏览器插件」方式，或确认B站历史记录不为空。",
-        })
+    if err:
+        print(f"[B站·直采] 失败：{err}")
+        douyin_live.finish_progress(False, err)
+        payload = {"ok": False, "error": err}
+        payload.update(info or {})
+        return jsonify(payload)
 
-    rows = _bili_rows(history, favorites)
-    path = _write_bili_csv(rows)
-    span = _span_text(history)
-    douyin_live.finish_progress(True, f"采集完成：{len(history)} 条浏览 + {len(favorites)} 条收藏")
-    _mark_activity("B站Cookie", len(rows))
-    print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行"
-          f"（用户：{username}，跨度 {span or '未知'}）")
-    return jsonify({"ok": True, "count": len(rows), "username": username,
-                    "history_count": len(history), "fav_count": len(favorites),
-                    "span": span, "path": path, "truncated": truncated,
-                    "hint": ("已翻到页数上限，B站只放了这些给接口，更早的记录需要更长时间才能取全"
-                             if truncated else "")})
+    csv_rows = _bili_rows(rows, [])
+    if not csv_rows:
+        douyin_live.finish_progress(False, "0 条")
+        return jsonify({"ok": False, "error": "这次没采到记录（这个时间范围内可能没有观看历史）",
+                        **(info or {})})
+
+    path = _write_bili_csv(csv_rows)
+    span = _span_text(rows)
+    douyin_live.set_progress(100, "done", f"B站采集完成：{len(csv_rows)} 条")
+    douyin_live.finish_progress(True, f"B站采集完成：{len(csv_rows)} 条")
+    _mark_activity("B站直采", len(csv_rows))
+    print(f"[B站·直采] 入库 {len(csv_rows)} 条，跨度 {span}")
+    return jsonify({
+        "ok": True,
+        "count": len(csv_rows),
+        "history_count": len(rows),
+        "fav_count": 0,
+        "span": span,
+        "path": path,
+        "username": (info or {}).get("uname", ""),
+        "days": (info or {}).get("days", days),
+        "browser": (info or {}).get("browser", ""),
+    })
 
 
 IMPORT_REQUIRED = ["title", "platform", "category", "duration_sec", "watched_sec",
@@ -1480,15 +1230,19 @@ def _ingest(text, label):
     SAMPLES["imported"] = path
     _purge_derived("imported_records")   # 同上：新采集进来，旧范围副本作废
 
-    dates = sorted(r["watched_at"][:10] for r in rows if r.get("watched_at"))
+    # 与 _span_text 同口径：按完整时刻算真实覆盖时长（向上取整），不数自然日
+    stamps = sorted(str(r.get("watched_at") or "")[:19] for r in rows if r.get("watched_at"))
     span = ""
-    if dates:
+    if stamps:
         try:
-            d1 = datetime.datetime.strptime(dates[0], "%Y-%m-%d").date()
-            d2 = datetime.datetime.strptime(dates[-1], "%Y-%m-%d").date()
-            span = f"{(d2 - d1).days + 1} 天（{dates[0]} ~ {dates[-1]}）"
+            t1 = datetime.datetime.strptime(stamps[0], "%Y-%m-%d %H:%M:%S")
+            t2 = datetime.datetime.strptime(stamps[-1], "%Y-%m-%d %H:%M:%S")
+            secs = max(0, int((t2 - t1).total_seconds()))
+            days = max(1, (secs + 86399) // 86400)
+            span = f"{days} 天（{stamps[0][:10]} ~ {stamps[-1][:10]}）"
         except ValueError:
             span = ""
+            stamps = []
     cats = sorted({r["category"] for r in rows})
     print(f"[导入] {label}：{len(rows)} 条，{len(cats)} 个分类，跨度 {span or '未知'}")
     payload = {

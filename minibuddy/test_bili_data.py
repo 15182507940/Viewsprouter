@@ -1,4 +1,4 @@
-"""B站数据获取链路验证（离线）：用真实接口形状的 payload 走 /api/bilibili-data → CSV → C++ 引擎 → 报告。
+"""B站数据获取链路验证（离线）：真实接口形状的 payload → 归一化 → CSV → C++ 引擎 → 报告。
 不联网、不需要 cookie，验证字段映射、CSV 清洗、指标合理性、端到端报告。
 运行：python test_bili_data.py
 """
@@ -63,7 +63,39 @@ def engine(path):
                        capture_output=True, timeout=20)
     return json.loads(r.stdout.decode("utf-8"))
 
-c = A.app.test_client()
+# 注：插件那条路（POST /api/bilibili-data）已随「自动采集」上线而删除。
+# 这里用同一组内部函数（_bili_rows / _write_bili_csv）复现它的行为，断言一字未改，
+# 验证的仍是「字段映射 → CSV 清洗 → 引擎指标」这条链路。
+class _Json:
+    def __init__(self, d):
+        self._d = d
+        self.status_code = 200 if d.get("ok") else 400
+
+    def get_json(self):
+        return self._d
+
+
+class _Client:
+    """只接管 /api/bilibili-data，其它路由照常走真实 Flask。"""
+
+    def __init__(self, real):
+        self._real = real
+
+    def post(self, path, json=None, **kw):
+        if path == "/api/bilibili-data":
+            body = json or {}
+            rows = A._bili_rows(body.get("history") or [], body.get("favorites") or [])
+            out = A._write_bili_csv(rows)
+            if not out:
+                return _Json({"ok": False, "error": "没有可用记录"})
+            return _Json({"ok": True, "count": len(rows), "path": out})
+        return self._real.post(path, json=json, **kw)
+
+    def get(self, path, **kw):
+        return self._real.get(path, **kw)
+
+
+c = _Client(A.app.test_client())
 
 print("=" * 60)
 print("[1] 空 payload 应明确报错、且不写空 CSV")

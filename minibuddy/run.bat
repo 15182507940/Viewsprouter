@@ -82,6 +82,9 @@ exit /b 1
 :launch_info
 
 echo.
+if /i "%~1"=="debug" goto print_banner
+goto skip_banner
+:print_banner
 echo ============================================
 if defined MOCK_MODE (
     echo   启动模式: MOCK 演示模式（无需 API 密钥）
@@ -92,14 +95,50 @@ echo   访问地址: http://127.0.0.1:8000
 echo   按 Ctrl+C 停止
 echo ============================================
 echo.
+:skip_banner
 
-rem 启动前体检：把「本机缺什么 → 哪个功能会没有」直接打在屏幕上
-if exist "doctor.py" (
+rem Health check prints ~15 lines and costs ~2s.
+rem Run it only in debug mode; hidden mode should flash and go.
+if /i "%~1"=="debug" if exist "doctor.py" (
     python doctor.py --quiet
     echo.
 )
 
+rem ---------------------------------------------------------------
+rem Two modes:
+rem   double-click    -> start hidden, no console window, log to backend.log
+rem   run.bat debug   -> foreground, prints stay visible (for debugging)
+rem NOTE: keep rem lines ASCII-only. cmd splits long UTF-8 rem lines
+rem       under chcp 65001 and then tries to RUN the tail of the comment.
+rem ---------------------------------------------------------------
+if /i "%~1"=="debug" goto run_foreground
+
+set PYTHONUNBUFFERED=1
+echo.
+echo [后台] 正在启动后端，这个窗口马上会自动关闭...
+python start_background.py
+python wait_port.py
+if errorlevel 1 goto bg_failed
+
+echo [OK] 后端已在后台运行: http://127.0.0.1:8000
+echo      日志: minibuddy\backend.log
+echo      停止: 双击 停止服务.bat
+echo      想看实时打印: 双击 调试启动.bat
+ping -n 4 127.0.0.1 >nul
+exit /b 0
+
+:bg_failed
+echo.
+echo [X] 后端没能起来。常见原因: 端口被别的程序占用 / 依赖缺失 / .env 写错。
+echo     想看具体报错: 双击 调试启动.bat
+pause
+exit /b 1
+
+:run_foreground
+echo.
+echo [调试模式] 控制台保持打开, 按 Ctrl+C 停止
+echo.
 set PYTHONUNBUFFERED=1
 python app.py
-
 pause
+exit /b 0

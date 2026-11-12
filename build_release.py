@@ -3,7 +3,6 @@
 
 为什么需要它：直接拷目录 / 打 zip 会漏掉三样东西——
   · cpp-engine/engine.exe（.gitignore 里被忽略，但它是核心功能，必须带）
-  · bilibili-extension/（B站采集的全部逻辑在这里）
   · samples/（不给样例数据，对方连演示都跑不起来）
 而且会误带：.env（你的密钥）、workspace/（你的观看记录）、新增工具/（第三方且含伪造签名）。
 
@@ -48,11 +47,9 @@ INCLUDE = [
     ("minibuddy", "服务主体（Python 内核 + 前端 + 工具）"),
     ("samples", "两份对比样例数据（没有它演示不了）"),
     ("cpp-engine", "C++ 统计引擎（engine.exe 必须一起走）"),
-    ("bilibili-extension", "B站采集插件源码"),
 ]
 # 额外要带的单文件
 INCLUDE_FILES = ["README-运行说明.md"]
-EXT_ZIP = "bilibili-extension-v2.6.zip"
 
 # 绝不能进包
 DENY_DIRS = {"__pycache__", "workspace", ".git", ".workbuddy", "dist",
@@ -209,10 +206,7 @@ def main():
             shutil.copy2(src, os.path.join(OUT, rel))
             print("[√] 已收 %s" % rel)
 
-    ext = os.path.join(ROOT, EXT_ZIP)
-    if os.path.exists(ext):
-        shutil.copy2(ext, os.path.join(OUT, EXT_ZIP))
-        print("[√] 已收 %s（方便对方直接解压装插件）" % EXT_ZIP)
+
 
     write_launcher()
     fill_env_template()

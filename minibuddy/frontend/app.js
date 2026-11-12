@@ -10,7 +10,7 @@
   /* ================= MOCK 数据（降级用） ================= */
   const SAMPLES = {
     cocoon: {
-      label: "demo_cocoon.csv", records: 180,
+      label: "茧房型样例", records: 180,
       userNote: "茧房型 · 娱乐游戏占 78% · 深夜过半",
       metrics: { entropy: 0.52, diversity: 0.30, repeat_rate: 0.83, night_ratio: 0.59, save_rate: 0.86 },
       category_dist: { "娱乐": 0.83, "游戏": 0.11, "科技": 0.07 },
@@ -29,7 +29,7 @@
       verdict: { score: 30, grade: "信息亚健康", tone: "warn" },
     },
     balanced: {
-      label: "demo_balanced.csv", records: 180,
+      label: "均衡型样例", records: 180,
       userNote: "均衡型 · 6 品类均衡 · 时段分散",
       metrics: { entropy: 0.98, diversity: 0.82, repeat_rate: 0.13, night_ratio: 0.16, save_rate: 0.15 },
       category_dist: { "科技": 0.24, "知识": 0.22, "纪录": 0.20, "生活": 0.16, "娱乐": 0.10, "游戏": 0.08 },
@@ -70,10 +70,10 @@
   let pendingFiles = [];
 
   if (ONLINE) {
-    el.modeBadge.textContent = "LIVE · 后端连接";
+    el.modeBadge.textContent = "已连接";
     fetch(API + "/api/task", { method: "OPTIONS" }).catch(() => {});
   } else {
-    el.modeBadge.textContent = "MOCK · 纯前端";
+    el.modeBadge.textContent = "离线预览";
   }
 
   /* ================= 阶段控制 =================
@@ -238,12 +238,14 @@
     const spoke = intakeAnswers.length >= 1 || skippedIntake;
     const ready = dataReady && spoke && !running;
     el.startBtn.disabled = !ready;
-    if (el.skipIntake) el.skipIntake.hidden = spoke || running;
+    // 「跳过对话」只在「已经有数据」的时候才给：
+    // 没有数据时跳过没有任何意义 —— 跳过去也没有东西可分析，只会让人以为按钮坏了。
+    if (el.skipIntake) el.skipIntake.hidden = spoke || running || !dataReady;
     if (!el.startHint) return;
     if (running) el.startHint.textContent = "检测进行中…";
     else if (!dataReady) el.startHint.textContent = spoke
       ? "选一个数据来源就能开始"
-      : "先聊聊你的情况，再选数据来源";
+      : "先选一个数据来源（采集/导入），再开始检测";
     else if (!spoke) el.startHint.textContent = "说一句就好，或者直接跳过";
     else el.startHint.textContent = intakeAnswers.length >= 2 ? "可以开始了" : "可以开始了，也可以再补一句目标";
   }
@@ -255,7 +257,7 @@
 
   let chatHistory = [];
 
-  const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn"), installExtBtn = $("installExtBtn");
+  const biliBtn = $("biliBtn"), douyinBtn = $("douyinBtn");
   const sampleBtn = $("sampleBtn");
 
   const SAMPLE_INFO = {
@@ -313,7 +315,7 @@
   const PRIVACY_NOTICE =
     "📋 隐私声明与免责条款\n\n" +
     "1. 本工具仅用于分析你本人的信息摄入习惯，不收集、不存储、不传播他人数据。\n" +
-    "2. 采集到的数据只在你自己电脑上分析，默认保留在本机（直到下次采集覆盖或你手动清空），不上传到任何第三方服务器。\n" +
+    "2. 采集到的数据只在你自己电脑上分析；出报告后自动删除原始记录，只保留报告，不上传到任何第三方服务器。\n" +
     "3. 推荐使用「浏览器插件」方式（数据在本地处理），Cookie 方式需你自行承担风险。\n" +
     "4. 本工具不保存你的登录凭证，分析完毕即丢弃。\n" +
     "5. 你有权随时停止使用并要求删除数据。\n\n" +
@@ -328,9 +330,9 @@
 
   /* ---------- 采集时间范围选择弹窗（B站 / 抖音共用） ---------- */
   const biliMask = $("biliMask"), biliRangeGrid = $("biliRangeGrid");
-  const biliGoPlugin = $("biliGoPlugin"), biliGoCookie = $("biliGoCookie"), biliCancel = $("biliCancel");
+  const biliGoLive = $("biliGoLive"), biliCancel = $("biliCancel");
   const biliGoDy = $("biliGoDy");
-  let biliDays = 30;        // 弹窗里当前选中的范围
+  let biliDays = 7;         // 弹窗里当前选中的范围（7 天≈平台能给到的上限）
   let rangeSource = "bili"; // 当前弹窗为谁服务："bili" | "dy"
 
   function biliDaysLabel() {
@@ -340,25 +342,18 @@
     rangeSource = source;
     const isDy = source === "dy";
     $("biliTitle").textContent = isDy ? "采集抖音观看记录" : "采集 B站观看记录";
-    $("biliLead").innerHTML = isDy
-      ? "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快。"
-      : "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。";
-    // 平台真实保留窗口：实测抖音网页版自己滚到底也只有 25 页（约 500 条），
-    // 不提前说明，用户会以为「选 30 天就该有 30 天观看记录」，采集完再发现就晚了。
-    // 老 HTML 缓存里没有这个节点，取不到就跳过（不能因为一句提示把弹窗弄崩）。
+    $("biliLead").innerHTML = "先选择要采集<b>多长时间内</b>的记录——范围越小，采集越快。";
+    // 这里原本有一段「平台只保留约 N 条 / 更早的记录很稀疏」的实测说明。
+    // 那属于实现细节，摆在使用流程里只会干扰操作，已移除。
     const limEl = $("biliLimit");
-    if (limEl) limEl.innerHTML = isDy
-      ? "平台限制：观看历史接口只返回最近约 <b>500 条</b>（活跃账号约 1~2 天），选更长的范围这部分不会变长——"
-        + "时间跨度主要由<b>点赞</b>支撑（可回溯数月；点赞时间按翻页游标推算，属近似值）。"
-      : "B站历史按页翻取，接口没有硬上限，选多大范围就采多深；记录很多时耗时会明显变长。";
-    biliGoPlugin.hidden = isDy;
-    biliGoCookie.hidden = isDy;
+    if (limEl) { limEl.innerHTML = ""; limEl.hidden = true; }
+    biliGoLive.hidden = isDy;
     biliGoDy.hidden = !isDy;
     biliMask.hidden = false;
     // 每次打开都回到推荐档位，避免上次的选择被忽略
-    biliDays = 30;
+    biliDays = 7;
     biliRangeGrid.querySelectorAll(".range-row").forEach(c =>
-      c.classList.toggle("active", c.dataset.days === "30"));
+      c.classList.toggle("active", c.dataset.days === "7"));
     syncRangeNow(false);
     // 弹窗刚取消 hidden 时还量不到高度，等一帧再把推荐档滚到正中间
     setTimeout(function () {
@@ -373,11 +368,14 @@
      只写 CSS 变量不动布局；中央胶囊是独立的一层，滚动时它是不动的，
      所以看起来像数字在胶囊里翻，而不是胶囊跟着走。 */
   const RANGE_HINT = {
-    7: "最快 · 记录较少",
-    30: "推荐 · 速度与数据兼顾",
-    90: "较慢 · 覆盖更全",
-    0: "最慢 · 记录很多时耗时明显",
+    1: "只看最近一天",
+    3: "最近三天",
+    7: "推荐",
+    30: "最近一个月",
+    90: "最近三个月",
+    0: "全部历史",
   };
+
   function rangeTitle() {
     return biliDays > 0 ? "近 " + biliDays + " 天" : "全部历史";
   }
@@ -455,34 +453,74 @@
   biliCancel.addEventListener("click", closeBiliModal);
   biliMask.addEventListener("click", (e) => { if (e.target === biliMask) closeBiliModal(); });
 
-  biliGoPlugin.addEventListener("click", async () => {
+  /* 主路径：CDP 直采。不装插件、不粘 cookie，只要求浏览器登录过 B站 + 开过「允许远程调试」。 */
+  biliGoLive.addEventListener("click", async () => {
     closeBiliModal();
-    // 数据现在默认留在本机，覆盖前必须先说清楚会丢什么
-    if (!(await confirmOverwrite())) return;
-    $("biliRangeHint").textContent = "采集" + biliDaysLabel();
-    // 先记下「当前入库序号」，再开页面；数据一到手序号就变，前端据此立刻切回来
-    let baseSeq = null;
-    try { baseSeq = (await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json())).seq; }
-    catch (e) { /* 后端不可达就让插件自己跳回 */ }
-    const win = window.open("https://www.bilibili.com/?minibuddy=auto&days=" + biliDays, "_blank");
-    // 插件每翻一页会把「第几页 / 已采多少条」推给后端，进度条就能真走起来
-    biliProgressStop = startProgress(null);
-    setTimeout(() => {
-      if (CP.polling && CP.last <= 0) {
-        cprogWait("正在 B站 采集",
-          "插件还没上报进度（旧版插件就是这样），数据采完会自动跳回来…");
+    const days = biliDays;
+    await discardPreviousData();
+    pushMsg("user", "采集 B站「" + biliDaysLabel() + "」的观看记录");
+    const p = pushMsg("agent", "正在连接浏览器…", true);
+    const stopProg = startProgress(p);
+    try {
+      const r = await fetch(API + "/api/bilibili/live/collect", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days: days }),
+      });
+      const d = await r.json();
+      p.classList.remove("typing");
+      if (stopProg) stopProg();
+
+      if (d.ok) {
+        dataReady = true;
+        updateStartState();
+        el.statusText.textContent = "数据就绪";
+        p.textContent = `采集完成：${d.count} 条` + (d.span ? `（${d.span}）` : "") +
+          `。\n\n点「开始检测」出报告。`;
+        cprogDone("B站采集完成", `${d.count} 条` + (d.span ? ` · ${d.span}` : ""));
+        pushMsg("agent", "「开始检测」已点亮，点它出报告 🎉");
+        return;
       }
-    }, 6000);
-    watchBiliReturn(win, baseSeq);
-    // 别让人干看着 B站页面：3 秒后把你切回本页，采集在那个后台标签页继续跑
-    setTimeout(() => { returnToApp(); }, 3000);
-    pushMsg("agent",
-      "已打开 B站开始采集「" + biliDaysLabel() + "」的记录。\n" +
-      "记录少时几秒，上千条要几分钟——**采集在后台继续，我先把页面切回本页**，采完会自动把数据交进来。\n\n" +
-      "如果一直没动静，依次检查：\n" +
-      "1️⃣ 是否已登录 B站（未登录读不到历史）\n" +
-      "2️⃣ 插件是否装了 2.6 版（点「🔧 安装B站采集插件」重装）\n" +
-      "3️⃣ 关掉旧的 B站标签页，重新点本按钮");
+      if (d.need_login) {
+        p.textContent = "浏览器里的 B站 还没登录。\n\n" +
+          "我已经把那个 B站 标签页留在前台了（没有关掉），你在里面登录一次，" +
+          "然后回到本页再点「开始采集」——之后就不用再登录了。\n\n" +
+          "如果那个页面明明显示已登录，说明调试连到的是浏览器的另一个用户配置：" +
+          "在同一个浏览器窗口里登录一次即可。\n" +
+          "（页面：" + (d.url || "?") + " · 返回码 " + (d.nav_code != null ? d.nav_code : "?") + "）";
+        cprogError("需要先登录 B站", "在打开的 B站 页面登录后重试");
+        return;
+      }
+      if (d.need_navigate) {
+        p.textContent = "没能打开 B站 页面。\n\n" +
+          "最可能是浏览器把新标签页拦了——看一下地址栏右边有没有「弹出式窗口已阻止」，" +
+          "点允许后重试。\n\n地址：" + (d.url || "空白页");
+        cprogError("B站页面没打开", "允许弹出窗口后重试");
+        return;
+      }
+      if (d.need_retry) {
+        p.textContent = "已经打开 B站 页面，但读取登录状态没成功（页面可能还在加载）。\n\n" +
+          "等页面加载出来后，再点一次「开始采集」。";
+        cprogError("B站页面还没准备好", "再点一次「开始采集」");
+        return;
+      }
+      if (d.need_debug) {
+        p.textContent = "浏览器还没允许调试连接。\n\n" +
+          "① 新标签打开 edge://inspect/#remote-debugging\n" +
+          "② 勾上「允许远程调试」\n" +
+          "③ 回来再点一次「开始采集」\n\n" +
+          "（浏览器如果这时弹出一个要求授权的浮窗，点「允许」即可；只需一次。）\n" +
+          "原始提示：" + (d.error || "");
+        cprogError("需要授权浏览器", "勾「允许远程调试」后重试");
+        return;
+      }
+      p.textContent = "采集失败：" + (d.error || "未知原因");
+      cprogError("B站采集失败", String(d.error || "").slice(0, 80));
+    } catch (e) {
+      p.classList.remove("typing");
+      if (stopProg) stopProg();
+      p.textContent = "连不上后端（" + (e && e.message ? e.message : e) + "）。请确认启动窗口还在。";
+      cprogError("连不上后端", "重新启动一次服务再试");
+    }
   });
 
   /* ---------- 大号进度条（画在「执行过程」框里） ----------
@@ -709,138 +747,6 @@
     return false;
   }
 
-  /* B站插件那条路：数据是从另一个标签页 POST 给后端的，本页看不到那个请求，
-     所以盯住 /api/activity 的序号——序号一变就说明数据到了，立刻切回本页。 */
-  let biliWatch = null;
-  let biliProgressStop = null;   // B站采集的进度轮询句柄
-  function watchBiliReturn(win, baseSeq) {
-    if (!ONLINE) return;
-    if (biliWatch) { clearInterval(biliWatch); biliWatch = null; }
-    let base = (typeof baseSeq === "number") ? baseSeq : null;
-    let ticks = 0;
-    let biliLateHint = false;      // 「12 秒还没数据」的诊断只提示一次
-    // B站历史上千条时要翻几分钟。等待窗口给足 6 分钟，
-    // 而且**超时绝不关标签页**——关掉等于把正在跑的采集直接掐死。
-    const LIMIT = 240;                       // 240 拍 × 1.5s ≈ 6 分钟
-    cprogWait("正在 B站采集", "已打开 B站页面；记录多时要几分钟，采完会自动切回本页…");
-    const timer = setInterval(async () => {
-      ticks++;
-      if (ticks > LIMIT) {
-        clearInterval(timer); biliWatch = null;
-        if (biliProgressStop) { biliProgressStop(); biliProgressStop = null; }
-        // 超时只把你切回本页，标签页留着（可能还在采），别中途掐断
-        cprogError("B站采集还没回来", "已等 6 分钟，B站标签页保留着，采完数据仍会进库");
-        pushMsg("agent",
-          "等了 6 分钟还没收到 B站数据。\n\n" +
-          "**那个 B站标签页我没有关**——如果插件还在采，采完数据照样会进库（到时重新点「开始检测」即可）。\n" +
-          "如果它明显没动静，看这几项：\n" +
-          "1️⃣ B站是否登录（未登录读不到历史）\n" +
-          "2️⃣ 插件是否装了 2.6 版（点「🔧 安装B站采集插件」重装）\n" +
-          "3️⃣ 点插件图标看它的日志，有没有「风控 -352 / -799」\n\n" +
-          "不想折腾就用「用 Cookie 方式」，粘一次 SESSDATA，全程不离开本站。");
-        returnToApp();
-        return;
-      }
-      // 12 秒还没收到任何东西 → 大概率不是"慢"，而是插件根本没在那个页面里跑。
-      // 最常见：B站开在了没装插件的浏览器里（Edge 和 Chrome 的插件互不通用）。
-      if (ticks === 8 && biliLateHint === false) {
-        biliLateHint = true;
-        pushMsg("agent",
-          "B站页面已经打开了，但 12 秒过去还没有任何数据进来。\n\n" +
-          "先确认一件事：**那个 B站标签页开在哪个浏览器里？**\n" +
-          "Edge 和 Chrome 的扩展是各自独立的——插件装在 Chrome，而系统默认浏览器是 Edge 的话，" +
-          "跳过去的页面里就没有插件，表现就是「完全没反应」。\n\n" +
-          "请在那个 B站页面里点一下浏览器右上角的插件图标：\n" +
-          "· 点不出来 → 这个浏览器没装插件（换浏览器，或按「🔧 安装B站采集插件」装到默认浏览器）\n" +
-          "· 点得出来 → 看它的日志，有没有「风控 -352 / -799」或「未登录」\n\n" +
-          "我先继续等 6 分钟，数据一到照样会进来。");
-      }
-      // 之后每 30 秒报一次"还在采"，避免用户以为卡死
-      if (ticks > 13 && ticks % 20 === 0) {
-        cprogWait("正在 B站采集", `已等 ${Math.round(ticks * 1.5)} 秒，仍在采集（记录多时会慢）…`);
-      }
-      let d = null;
-      try { d = await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json()); }
-      catch (e) { return; }
-      if (!d) return;
-      if (base === null) { base = d.seq; return; }   // 第一拍先对齐基线
-      if (d.seq === base) return;
-      clearInterval(timer); biliWatch = null;
-      if (biliProgressStop) { biliProgressStop(); biliProgressStop = null; }
-      cprogDone("B站采集完成", (d.count ? d.count + " 条记录已收到" : "数据已收到") + "，已切回本页");
-      // 数据已入库 → 这次是真的可以检测了，别让按钮还是灰的
-      currentSample = "bilibili"; dataReady = true; analyzed = false;
-      biliBtn.classList.add("active");
-      el.statusText.textContent = "数据就绪";
-      updateStartState();
-      pushMsg("agent", "B站数据已经采到了" + (d.count ? `（${d.count} 条）` : "") +
-        "，已切回本页，「开始检测」可以点了。");
-      try { if (win && !win.closed) win.close(); } catch (e) {}
-      returnToApp();
-    }, 1500);
-    biliWatch = timer;
-  }
-
-  biliGoCookie.addEventListener("click", async () => {
-    closeBiliModal();
-    if (!(await confirmOverwrite())) return;
-    $("biliRangeHint").textContent = "采集" + biliDaysLabel();
-    const days = biliDays;
-    const sessdata = prompt(
-      "⚠️ 仅供个人分析使用，风险自担，用完建议换密码\n\n" +
-      "方法A（推荐）：从开发者工具获取\n" +
-      "  1. 打开 bilibili.com 并登录\n" +
-      "  2. 按 F12 打开开发者工具\n" +
-      "  3. 点顶部「应用程序」(Application) 标签\n" +
-      "     （看不到就点 >> 展开找）\n" +
-      "  4. 左侧：存储 → Cookie → bilibili.com\n" +
-      "  5. 找到 SESSDATA 行，双击值复制\n" +
-      "  6. 粘贴到下方输入框\n\n" +
-      "方法B（备选）：从网络请求获取\n" +
-      "  1. F12 →「网络」(Network) 标签\n" +
-      "  2. 刷新页面，点任意请求\n" +
-      "  3.「标头」→ Request Headers → cookie\n" +
-      "  4. 复制整行 cookie 值粘贴到下方\n\n" +
-      "采集范围：" + (days > 0 ? "最近 " + days + " 天" : "全部历史") + "\n\n" +
-      "粘贴 SESSDATA 值 或 完整 Cookie 均可：",
-      ""
-    );
-    if (!sessdata) return;
-    pushMsg("user", "获取B站数据（Cookie方式）");
-    const p = pushMsg("agent", "正在获取你的 B站数据...", true);
-    const stopProg = startProgress(p);
-    try {
-      const r = await fetch(API + "/api/bilibili-cookie", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessdata, days }),
-      });
-      if (!r.ok) { p.classList.remove("typing"); p.textContent = "后端错误(" + r.status + ")，请确认已重启 run.bat"; return; }
-      const ct = r.headers.get("Content-Type") || "";
-      if (!ct.includes("json")) { p.classList.remove("typing"); p.textContent = "后端返回异常，请确认已安装依赖(pip install requests)并重启 run.bat"; return; }
-      const d = await r.json();
-      p.classList.remove("typing");
-      if (d.ok) {
-        p.textContent = `获取成功！${d.username || ""}${d.history_count} 条浏览 + ${d.fav_count} 条收藏` +
-          (d.span ? `，时间跨度 ${d.span}` : "") +
-          (d.truncated ? `\n\n⚠️ 已经翻到接口能给的最深处，更早的记录 B站不再返回。` : "") +
-          `\n\n数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
-        dataReady = true; updateStartState();
-        el.statusText.textContent = "数据就绪";
-        cprogDone("B站数据就绪", `${d.history_count} 条浏览 + ${d.fav_count} 条收藏，可以开始检测了`);
-      } else {
-        p.textContent = `获取失败：${d.error}`;
-        cprogError("B站采集没成功", String(d.error || "").slice(0, 90));
-      }
-    } catch (e) {
-      p.classList.remove("typing");
-      p.textContent = `请求失败：${e}`;
-      cprogError("B站采集没成功", String(e).slice(0, 90));
-    } finally {
-      stopProg();
-    }
-    el.chatLog.scrollTop = el.chatLog.scrollHeight;
-  });
-
   biliBtn.addEventListener("click", () => {
     if (!checkPrivacy()) return;
     currentSample = "bilibili";
@@ -975,7 +881,7 @@
           if (c.history) bits.push(`浏览 ${c.history}`);
           bits.push(c.liked ? `点赞 ${c.liked}` : "点赞 0");
           if (d.favorite_unsupported) {
-            bits.push("收藏：接口失效");
+            bits.push("收藏 0");
           } else {
             bits.push(c.favorite ? `收藏 ${c.favorite}` : "收藏 0");
           }
@@ -989,21 +895,9 @@
             applyImported(d, "抖音浏览器采集");
             return;
           }
-          const stop = (d.stop || {}).history || {};
-          const why = {
-            end: "历史记录已翻到接口尽头",
-            cutoff: "已到达所选时间范围的边界",
-            empty: "翻到空列表",
-            dup: "翻页卡在同一页（平台限制）",
-            max_pages: "已翻到程序上限",
-            no_cursor: "游标不再推进",
-            error: "中途请求失败",
-          }[stop.stop] || "";
-          p.textContent = `已从 ${label} 读到抖音数据（${rangeTxt}）：${bits.join(" · ")}` +
-            (why ? `\n${why}` : "") +
-            `\n口径：浏览和点赞的时间都由翻页游标推算（抖音不提供逐条时间，属近似值，差几分钟到几十分钟）；` +
-            (d.favorite_unsupported ? `收藏接口已下线，本次为 0` : `收藏按视频发布时间`) +
-            (d.favorite_unsupported ? `\n⚠️ 收藏列表的接口已被抖音下线（返回 Unsupported path），这次没采到收藏，不是你没收藏。` : "") +
+          // 只报结果和下一步；翻页停止原因、时间口径这些实现细节不往界面上堆
+          p.textContent = `已读到抖音数据（${rangeTxt}）：${bits.join(" · ")}。` +
+            (d.favorite_unsupported ? "\n收藏这次没采集到，其余数据不受影响。" : "") +
             `\n正在解析…（浏览器已自动切回本页）`;
           cprogDone("抖音采集完成",
             `${bits.join(" · ")}，耗时 ${d.elapsed ? d.elapsed + "s" : "-"}，已切回本页`);
@@ -1093,7 +987,7 @@
 
   biliGoDy.addEventListener("click", async () => {
     closeBiliModal();
-    if (!(await confirmOverwrite())) return;
+    await discardPreviousData();
     const days = biliDays;
     $("dyRangeHint").textContent = "采集" + biliDaysLabel();
     douyinStart(days);
@@ -1158,31 +1052,6 @@
       setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 2600);
     });
   }
-  installExtBtn.addEventListener("click", () => {
-    const url = (ONLINE ? API : "") + "/api/extension";
-    fetch(url).then((r) => r.blob()).then((blob) => {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "minibuddy-bilibili-extension.zip";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(a.href);
-    }).catch(() => {
-      window.open(url, "_blank");
-    });
-    pushMsg("agent",
-      "插件 zip 已开始下载！按以下步骤安装：\n\n" +
-      "1️⃣ 解压下载的 zip 文件到任意目录\n" +
-      "2️⃣ Chrome 地址栏输入 chrome://extensions\n" +
-      "3️⃣ 右上角开启「开发者模式」\n" +
-      "4️⃣ 点「加载已解压的扩展程序」\n" +
-      "5️⃣ 选择刚解压的文件夹\n\n" +
-      "安装成功后，点「📺 哔哩哔哩」就能自动采集数据了！🎉\n" +
-      "有任何问题随时问我，我一步步教你装！"
-    );
-  });
-
   /* ================= 导入任意平台的观看记录 ================= */
   function decodeCsv(buf) {
     // Excel 导出的 CSV 常见 GBK，先按 UTF-8 严格解码，失败再退回 GBK
@@ -1258,7 +1127,7 @@
       el.importInput.value = "";
       if (!f) return;
       if (f.size > 8 * 1024 * 1024) { pushMsg("agent", "文件太大了（>8MB），请先精简一下。"); return; }
-      if (!(await confirmOverwrite())) return;
+      await discardPreviousData();
       uploadImport(f);
     });
   }
@@ -1283,39 +1152,6 @@
       pushMsg("agent", "好，那就直接看数据。想补充你的情况，随时在对话里说。");
       updateStartState();
     });
-  }
-
-  const params = new URLSearchParams(location.search);
-  if (params.get("bili_ready") === "1") {
-    currentSample = "bilibili";
-    dataReady = true;
-    updateStartState();
-    biliBtn.classList.add("active");
-    const n = params.get("n"), span = params.get("span");
-    el.statusText.textContent = "数据就绪";
-    pushMsg("agent",
-      `B 站数据采集完成！${n ? n + " 条记录" : ""}${span ? "，时间跨度 " + span : ""}。` +
-      `「开始检测」已点亮，点它出报告 🎉`);
-    history.replaceState(null, "", location.pathname);
-  } else if (params.get("bili_ready") === "2") {
-    // 插件采集中途失败（未登录 / 0 条 / 接口拦了）：插件已把页面切回来，这里把原因说清楚
-    const err = params.get("err") || "未知原因";
-    dataReady = false;
-    el.startBtn.disabled = true;
-    pushMsg("agent",
-      "B站这次没采到数据：" + err + "\n\n" +
-      "最常见的原因是没登录 B站（登录后才能读历史记录）。已经帮你切回本页了，处理完再点一次「📺 哔哩哔哩」。\n" +
-      "不想折腾插件的话，用「用 Cookie 方式」粘一次 SESSDATA 也行，全程不离开本站。");
-    history.replaceState(null, "", location.pathname);
-  } else if (params.get("bili_ready") === "0") {
-    const err = params.get("err") || "未知错误";
-    dataReady = false;
-    el.startBtn.disabled = true;
-    pushMsg("agent",
-      "数据采到了，但本地后端没接收：" + err + "\n\n" +
-      "检查顺序：① run.bat 是否在运行（8000 端口）② 重启 run.bat 后再点「📺 哔哩哔哩」重试。\n" +
-      "也可以直接用 Cookie 方式，只要粘贴 SESSDATA。");
-    history.replaceState(null, "", location.pathname);
   }
 
   /* ================= UI 公共函数 ================= */
@@ -1436,10 +1272,34 @@
         }),
       });
     } catch (e) {
-      pushMsg("agent", "后端连接失败，切换到 MOCK 模式演示。");
-      setRunning(false); runMock(); return;
+      setRunning(false);
+      // 关键：用户已经采集了真实数据时，绝不能悄悄拿「写死的演示数据」顶上去。
+      // 那样右栏会渲染出一份每次都一模一样的报告，看起来像「缓存」或「筛选没生效」，
+      // 实际是后端根本没连上 —— 这一条坑过很多次。
+      if (currentSample === "bilibili" || currentSample === "imported") {
+        cprogError("后端没连上，报告没有更新",
+          "双击 minibuddy\\run.bat 重新启动后端，再点一次「开始检测」");
+        el.reportArea.innerHTML =
+          '<div class="report-empty"><p><b>后端没连上，这次没有生成新报告。</b><br>' +
+          '右栏现在显示的是上一次的结果，不是这次的数据。</p></div>';
+        el.downloadBtn.disabled = true;
+        if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
+        el.startHint.textContent = "后端未连接";
+        pushMsg("agent",
+          "后端连不上，所以这次**没有**重新分析，右栏还是上一次的报告。\n\n" +
+          "· 常见原因：那个黑色控制台窗口被关掉了\n" +
+          "· 处理：双击 `启动.bat`（或 `minibuddy\\run.bat`）重新起服务，再点「开始检测」\n\n" +
+          "我不会用演示数据顶替你采集的记录 —— 那样出来的报告跟你的数据无关。");
+        return;
+      }
+      pushMsg("agent", "后端没连上，先用内置样例演示流程（这些不是你采集的记录）。");
+      runMock(); return;
     }
-    if (!resp.ok) { pushMsg("agent", "任务提交失败：" + resp.status); setRunning(false); return; }
+    if (!resp.ok) {
+      setRunning(false);
+      pushMsg("agent", "任务提交失败（HTTP " + resp.status + "）。这份报告没有更新，右栏是上一次的结果。");
+      return;
+    }
     const { task_id } = await resp.json();
 
     const es = new EventSource(API + "/api/stream/" + task_id);
@@ -1502,15 +1362,13 @@
       el.startHint.textContent = "已完成，可以就报告提问";
       el.identityInput.placeholder = "就报告结果自由提问…";
 
-      // 数据保留策略（用户 10-26 定）：原始记录留在本机，下次采集时提示覆盖。
-      // 这样「先看近 7 天、再看近 30 天」不用重新采集一遍；想删随时点左栏「清空已采集的数据」。
+      // 【一次采集 → 一份报告 → 立刻清场】（用户 10-27 定）
+      // 原始记录只服务这一次分析：报告一出来就删掉，按钮全部回到初始态。
+      // 为什么必须「立刻删 + 复位」：数据留着会先弹一次「覆盖上次数据」的确认框，
+      // 而且上一轮残留的 dataReady / active / 进度条会把下一次采集卡住——
+      // 表现就是「再点采集，好像什么都没采到」。
       if (ONLINE && (currentSample === "bilibili" || currentSample === "imported")) {
-        el.statusText.textContent = "数据仍在本地";
-        el.startHint.textContent = "已完成，可以直接换个时间范围再跑一次";
-        el.identityInput.placeholder = "就报告结果自由提问…";
-        updateStartState();
-        pushMsg("agent", "报告已生成。原始记录还留在本机——换个时间范围可以直接再点「开始检测」，不用重新采集；"
-          + "不用了就在左栏点「清空已采集的数据」。");
+        await autoCleanupAfterReport();
       } else {
         el.statusText.textContent = "样例数据就绪";
         pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
@@ -1549,7 +1407,7 @@
     if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
     [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
     el.stepCount.textContent = "0 / 0 步";
-    pushMsg("agent", `开始分析「${s.label}」。（MOCK 模式，纯前端演示）\n用户自述：${userText}`);
+    pushMsg("agent", `开始分析「${s.label}」。（离线演示：内置样例，不联网）\n用户自述：${userText}`);
 
     const steps = [];
     const tick = () => { el.stepCount.textContent = `${steps.length} 步`; };
@@ -1569,7 +1427,11 @@
     pushMsg("agent", `检测完成。结论「${s.verdict.grade}」，报告在右侧。`);
     analyzed = true; el.sendBtn.disabled = false;
     el.identityInput.placeholder = "就报告结果自由提问…";
-    renderMockReport(s); el.downloadBtn.disabled = false;
+    renderMockReport(s);
+    // 演示数据必须一眼能认出来，否则用户会把它当成自己数据的分析结果
+    el.reportArea.insertAdjacentHTML("afterbegin",
+      '<div class="mock-banner">⚠️ 离线演示数据 · 不是你采集的记录，只用于展示界面</div>');
+    el.downloadBtn.disabled = false;
     setRunning(false);
     setPhase("done");
     el.startHint.textContent = "已完成，可以就报告提问";
@@ -1601,7 +1463,7 @@
       <h4><span class="sec-no">2</span>数据画像</h4><table class="metrics">${rows}</table><p style="font-size:11.5px;color:#4b5563;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#4b5563;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
       <h4><span class="sec-no">3</span>心理画像 <span style="font-size:9.5px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4><div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
       <h4><span class="sec-no">4</span>破壁方案</h4><ul class="plan">${plan}</ul><p style="font-size:11px;color:#4b5563;margin:10px 0 4px">配套资源：</p><ul class="plan">${res}</ul>
-      <div class="sheet-foot">MiniWorkBuddy · MOCK 演示数据</div>`;
+      <div class="sheet-foot">MiniWorkBuddy · 演示数据（内置样例，非真实记录）</div>`;
     el.reportArea.innerHTML=""; el.reportArea.appendChild(sheet);
   }
   function downloadMockReport(s) {
@@ -1609,7 +1471,7 @@
     const sheet = el.reportArea.querySelector(".report-sheet");
     const html=`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>${style}</style></head><body><div class="sheet">${sheet ? sheet.innerHTML : ""}</div></body></html>`;
     const blob=new Blob([html],{type:"text/html;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
-    a.href=url;a.download=`minibuddy-报告-${s.label.replace(".csv","")}.html`;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+    a.href=url;a.download=`minibuddy-报告-${s.label}.html`;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
   }
 
   /* ================= 下载按钮 ================= */
@@ -1690,18 +1552,57 @@
   }
 
   /* 采集前先问一句：本机还留着上次的数据，这次采集会覆盖它 */
-  async function confirmOverwrite() {
-    if (!ONLINE) return true;
+  /* 报告出来之后的清场：删原始记录（报告不删），界面回到「还没采集」的初始状态。
+     只清数据和按钮，不动右侧报告，也不动已经聊过的对话——那个是上下文，不是脏状态。 */
+  async function autoCleanupAfterReport() {
+    let removed = [];
+    try {
+      const r = await fetch(API + "/api/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cats: ["records", "derived"] }),
+      }).then(function (x) { return x.json(); });
+      removed = (r && r.removed) || [];
+    } catch (e) { /* 删不掉也要复位界面，否则下一次采集照样被卡住 */ }
+
+    currentSample = "";
+    dataReady = false;
+    analyzed = false;
+    [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach(function (b) {
+      if (b) b.classList.remove("active");
+    });
+    updateStartState();                       // 开始检测会重新变灰，等下一次采集
+    el.statusText.textContent = "空闲";
+    el.stepCount.textContent = "等待任务…";
+    if (el.cprog) el.cprog.hidden = true;
+    el.identityInput.placeholder = "可以继续追问这份报告，也可以重新采集做下一份";
+
+    pushMsg("agent",
+      (removed.length ? "已删除本次的原始记录：" + removed.join("、") + "。" : "本次的原始记录已清理。") +
+      "报告保留在右侧，可以下载或继续追问。\n\n" +
+      "要换时间范围再测一次，直接再点「📺 哔哩哔哩」采集就行——按钮和数据都已经回到初始状态。");
+  }
+
+  /* 开始新采集前，把上一次留下的原始记录清掉。
+     为什么不再弹确认框：按现在的策略「一次采集 → 一份报告 → 立刻清场」，
+     上一次的原始记录本来就没有保留价值（报告已经落盘了）。留着它只会在每次采集前
+     弹一次「会覆盖 1276 条记录吗」，让人以为自己点错了什么。
+     只删 records/derived，报告一份不动。 */
+  async function discardPreviousData() {
+    if (!ONLINE) return;
     let s = null;
     try {
       s = await fetch(API + "/api/data-status", { cache: "no-store" }).then((r) => r.json());
-    } catch (e) { return true; }
-    if (!s || !s.has) return true;
-    const n = Object.values(s.rows || {}).reduce((a, b) => a + (Number(b) || 0), 0);
-    return askConfirm(
-      `本机还留着上次采集的 ${n} 条记录，这次采集会把它覆盖掉（已经生成的报告不受影响）。继续吗？`,
-      { title: "会覆盖上次采集的数据", yes: "覆盖，继续采集", no: "取消" }
-    );
+    } catch (e) { return; }
+    if (!s || !s.has) return;
+    const n = Object.values(s.rows || {}).reduce(function (a, b) { return a + (Number(b) || 0); }, 0);
+    if (!n) return;
+    try {
+      await fetch(API + "/api/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cats: ["records", "derived"] }),
+      });
+    } catch (e) { return; }
+    pushMsg("agent", `开始新的采集前，已自动清掉上一次留下的 ${n} 条原始记录（历史报告都还在）。`);
   }
 
   /* 手动清空：数据现在默认留着，得有个地方能删干净。
@@ -2123,10 +2024,8 @@
   const _ph = _q.get("phase");
   setPhase(["intake", "running", "done"].includes(_ph) ? _ph : "intake");
   updateStartState();
-  if (!_q.get("bili_ready")) {
-    // 首屏就把用户拉进对话：先聊现状，再聊目标
-    pushMsg("agent", INTAKE.greeting);
-  }
+  // 首屏就把用户拉进对话：先聊现状，再聊目标
+  pushMsg("agent", INTAKE.greeting);
   renderQuick();
   el.identityInput.focus();
 
@@ -2135,7 +2034,11 @@
      答辩投屏时得当场去点下拉。这里从 localStorage 取回来，并确认文件还在。 */
   (async function restoreLastReport() {
     if (!ONLINE) return;
-    if (_q.get("demo") || _q.get("sample") || _q.get("bili_ready")) return;  // 这几条路径有自己的开场
+    // 默认**不**自动恢复：一进页面右栏就摆着一份旧报告，谁都会以为「我刚刚跑过一遍」，
+    // 也和「报告出来就清场、按钮复位」的策略冲突（进去应该是一个干净的初始态）。
+    // 要投屏对比、或者想接着看上那份，用 ?last=1 显式取回；平时也能从右栏的报告下拉里选。
+    if (_q.get("last") !== "1") return;
+    if (_q.get("demo") || _q.get("sample")) return;  // 这两条路径有自己的开场
     let rid = null;
     try { rid = localStorage.getItem("mw_last_report"); } catch (e) { return; }
     if (!rid) return;

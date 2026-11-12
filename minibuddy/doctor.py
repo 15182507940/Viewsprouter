@@ -21,7 +21,6 @@ ROOT = os.path.dirname(HERE)
 ENGINE = os.path.join(ROOT, "cpp-engine", "engine.exe")
 SAMPLE = os.path.join(ROOT, "samples", "demo_cocoon.csv")
 ENV_FILE = os.path.join(HERE, ".env")
-EXT_DIR = os.path.join(ROOT, "bilibili-extension")
 PORT = int(os.getenv("PORT", "8000"))
 
 OK, WARN, BAD, INFO = "✓", "△", "✗", "·"
@@ -159,18 +158,13 @@ def check_port():
     return True
 
 
-def check_extension():
-    mf = os.path.join(EXT_DIR, "manifest.json")
-    if not os.path.exists(mf):
-        add("B站采集插件", WARN, "bilibili-extension/ 缺失",
-            "分发包必须带上这个目录（zip 里也要有）")
+def check_bili_live():
+    """B站采集已改为「直接连你已登录的浏览器」：不再需要装插件。"""
+    p = os.path.join(ROOT, "minibuddy", "bili_live.py")
+    if not os.path.exists(p):
+        add("B站采集", FAIL, "bili_live.py 缺失", "分发包漏文件了，重新打一次")
         return False
-    ver = "?"
-    try:
-        ver = json.load(io.open(mf, encoding="utf-8")).get("version", "?")
-    except Exception:
-        pass
-    add("B站采集插件", INFO, "v%s 已打包（对方要手动「加载已解压的扩展程序」）" % ver)
+    add("B站采集", INFO, "直连浏览器取数（需在 edge://inspect 勾一次「允许远程调试」）")
     return True
 
 
@@ -189,7 +183,7 @@ def main():
     core = all([check_python(), check_deps(), check_engine(), check_data()])
     smart = check_key()
     check_port()
-    check_extension()
+    check_bili_live()
     check_douyin()
 
     if not quiet:
