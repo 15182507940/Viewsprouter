@@ -94,6 +94,14 @@ class MakeReport(Tool):
             src_bits.append(span)
         src_line = "数据来源：" + " · ".join(src_bits)
 
+        # 时间口径要写清楚，否则「近 7 天」和「全部」为什么不同没法解释：
+        # 抖音不提供点赞/收藏时间，点赞只能按视频发布时间算，收藏不参与时段统计。
+        if "抖音" in _plats:
+            note_line = ("时间口径：浏览记录按观看时间；点赞记录按视频发布时间"
+                         "（平台不提供点赞时间）；收藏记录不参与时段统计。")
+        else:
+            note_line = "时间口径：观看与收藏均为平台记录的真实时间。"
+
         device_dist = m.get("device_dist") or {}
         device_line = ""
         if device_dist:
@@ -171,6 +179,7 @@ class MakeReport(Tool):
 <p style="font-size:12.5px;color:#4b5563;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
 <p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
 <p class="src">{src_line}</p>
+<p class="src" style="opacity:.75;margin-top:2px">{note_line}</p>
 
 <h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
 <div class="insight"><span class="tag">AI 推断</span>{psych}</div>

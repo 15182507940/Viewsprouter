@@ -13,6 +13,18 @@ import time
 MAX_STEPS = 10
 MAX_RETRY = 2
 MAX_NUDGE = 2   # 模型没调工具就收尾时，最多催它 2 次
+MAX_REPORT_NUDGE = 2   # 「没出报告就想结束」最多拉回来 2 次
+
+# 用户明确表示不要报告时，才允许只用文字结束。除此之外一律默认出报告。
+REPORT_OPT_OUT = ("不要报告", "别出报告", "不用报告", "别生成报告", "不要生成报告",
+                  "不用生成报告", "不想看报告", "只想聊", "就聊两句", "不用分析", "别分析")
+
+REPORT_NUDGE = (
+    "本产品的默认交付物是一份 HTML 检测报告，用户并没有明确说不要报告。"
+    "你刚才的答复可以保留，但任务不能就这么结束：请继续调用下一个工具，"
+    "按「读记录 → 算指标 → 心理画像 → 破壁检索 → 雷达图 → make_report」把流水线走完，"
+    "最后用 finish 收尾。只有数据真的不可用（读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
+)
 
 SYSTEM_PROMPT = """你是 MiniWorkBuddy，一个能"干活"的通用本地智能体。用户会给你身份描述和一句任务。
 
@@ -28,10 +40,17 @@ SYSTEM_PROMPT = """你是 MiniWorkBuddy，一个能"干活"的通用本地智能
 
 决策规则：
 1. 需要产出文件的任务（报告/图表/文档）：调用相应工具完成；调用顺序由你自己根据上下文判断，没有固定顺序。
-2. 用户在提问、闲聊、追问，或任务不需要产出文件：直接调用 answer_user，把回答写在 answer 参数里。
-3. 工具参数优先从对话里的 [工具 xxx 返回] 提取；metrics 参数要传完整的 dict；path 传用户数据文件路径。
-4. 工具失败时错误信息会回灌给你，修正参数重试。
-5. 最多 10 步。检测类任务全部完成后调用 finish；answer_user 调用后任务即结束。"""
+2. **本产品的默认交付物是一份 HTML 检测报告**。除非用户在任务或身份描述里明确说了
+   「不要报告 / 别生成报告 / 只想聊两句 / 不用分析」，否则必须把流水线走完并调用 make_report：
+   哪怕用户只说了句「你好」「随便看看」，也要先读数据、算指标、出报告。
+   闲聊几句可以放在答复里，但**不能代替报告**。
+3. 只有下面两种情况才允许只用 answer_user 结束、不出报告：
+   ① 用户明确说过不要报告；② 数据不可用（读不到记录、缺字段、引擎缺失）。
+4. 工具参数优先从对话里的 [工具 xxx 返回] 提取；metrics 参数要传完整的 dict；
+   read_records 的 path **直接用任务里「数据文件：」后面那个绝对路径**，不要自己编路径
+   （编成 workspace/xxx.csv 之类会直接「文件不存在」失败）。
+5. 工具失败时错误信息会回灌给你，修正参数重试。
+6. 最多 10 步。检测类任务全部完成后调用 finish；answer_user 调用后任务即结束。"""
 
 
 def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None):
@@ -54,6 +73,10 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
     mem.add_system(SYSTEM_PROMPT)
     mem.add_user(f"身份描述：{identity}\n任务：{task}")
     nudges = 0
+    report_nudges = 0
+    report_done = False                       # make_report 成功过没有
+    blob = f"{task or ''} {identity or ''}"
+    wants_report = not any(k in blob for k in REPORT_OPT_OUT)
 
     for step in range(MAX_STEPS):
         # 【思考】带着上下文调模型，决定下一步
@@ -62,7 +85,13 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
         tc = decision.get("tool_call")
         if not tc or tc["name"] == "finish":
-            # 模型没调工具就想收尾：先催一次，避免「只回一段文字、报告没生成」被当成完成
+            # ① 还没出报告就想收尾：拉回来继续（默认必须交付报告）
+            if wants_report and not report_done and report_nudges < MAX_REPORT_NUDGE \
+                    and step < MAX_STEPS - 2:
+                report_nudges += 1
+                mem.add_user(REPORT_NUDGE)
+                continue
+            # ② 模型没调工具就想收尾：先催一次，避免「只回一段文字、报告没生成」被当成完成
             if not tc and nudges < MAX_NUDGE and step < MAX_STEPS - 1:
                 nudges += 1
                 mem.add_user(
@@ -103,12 +132,20 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         # 【回写】把真实结果追加进上下文（★ 最关键）
         if result and result.get("ok"):
             mem.add_tool_result(tc["name"], result["summary"], result["data"])
+            if tc["name"] == "make_report":
+                report_done = True
 
         if on_step:
             on_step(step, tc["name"], tc["args"], result, duration_ms)
 
-        # 【终止·对话类】answer_user 是终端工具：文字回答即任务完成
+        # 【终止·对话类】answer_user 是终端工具 —— 但「还没出报告」时不许直接结束，
+        # 否则用户说句「你好」就被判定成「不需要报告」，右边一份报告都没有。
         if tc["name"] == "answer_user" and result and result.get("ok"):
+            if wants_report and not report_done and report_nudges < MAX_REPORT_NUDGE \
+                    and step < MAX_STEPS - 2:
+                report_nudges += 1
+                mem.add_user(REPORT_NUDGE)
+                continue
             summary = result.get("summary") or "已完成"
             if on_done:
                 on_done(summary, step + 1)

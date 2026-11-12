@@ -118,7 +118,7 @@ body {
   overflow: hidden;
 }
 
-.side-col { flex: 0 0 var(--side-w, 292px); }
+.side-col { flex: 0 0 var(--side-w, 258px); }
 .center-col {
   flex: 1 1 auto;
   display: flex;
@@ -213,6 +213,17 @@ body {
 .source-txt b { font-size: 14px; font-weight: 700; color: var(--text); letter-spacing: 0.2px; }
 .source-txt em { font-style: normal; font-size: 11.5px; color: var(--faint); margin-top: 1px; }
 
+/* 样例 / 导入：一行两个，尺寸收到最小（只留图标 + 两个字） */
+.source-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.source-item.compact {
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 9px;
+}
+.source-item.compact .source-ico { font-size: 14px; }
+.source-item.compact .source-txt b { font-size: 12.5px; font-weight: 600; }
+
 /* 采集时间范围下拉（放在哔哩哔哩按钮内，阻止点击冒泡触发采集） */
 #biliRange {
   margin-left: auto;
@@ -262,7 +273,7 @@ body {
 }
 
 .chat-pane { flex: 1 1 auto; min-height: 150px; }
-.timeline-pane { display: flex; flex: 0 0 var(--timeline-h, 44%); min-height: 90px; }
+.timeline-pane { display: flex; flex: 0 0 var(--timeline-h, 32%); min-height: 90px; }
 
 /* 执行过程在上、对话在下；两个 pane 之间可拖 */
 .app[data-phase="intake"] .chat-pane { flex: 1 1 auto; }
@@ -464,6 +475,56 @@ body {
 .ghost-btn:disabled { color: #8d95a2; cursor: not-allowed; }
 .ghost-btn.block { width: 100%; }
 
+/* ---------- 两个容易「找不到」的按钮：给足视觉重量 ----------
+   · 跳过对话：原来是无边框下划线灰字，等于隐形；改成强调色描边按钮
+   · 安装插件：原来是灰描边，跟说明文字混在一起；改成强调色描边 + 浅底
+   层级仍低于「开始检测」（实心主色），只做「看得见」不做「抢主角」。 */
+#skipIntake {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+#skipIntake:hover {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+  color: #fff;
+  text-decoration: none;
+  box-shadow: 0 2px 8px rgba(15, 143, 126, 0.22);
+}
+#skipIntake:active { transform: translateY(1px); }
+/* hidden 属性优先于上面的 display，否则「说上话之后」它还会赖在页面上 */
+#skipIntake[hidden] { display: none !important; }
+
+/* 安装插件用紫色：和「跳过对话」的绿色分开，
+   绿色 = 走流程、紫色 = 装工具，两个都醒目但不至于认错。 */
+#installExtBtn {
+  border: 1px solid var(--violet);
+  background: var(--violet-soft);
+  color: var(--violet);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 12px;
+}
+#installExtBtn:hover:not(:disabled) {
+  border-color: #5b4bd6;
+  background: #e6e2fc;
+  color: #5b4bd6;
+  box-shadow: 0 2px 8px rgba(109, 92, 231, 0.18);
+}
+
 /* ---------- 执行过程 ---------- */
 .timeline {
   flex: 1;
@@ -587,7 +648,6 @@ body {
   background: #fbfcfe;
 }
 .report-iframe { width: 100%; height: 100%; border: none; background: #fff; }
-
 .report-empty {
   flex: 1;
   display: flex;

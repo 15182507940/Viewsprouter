@@ -12,6 +12,10 @@ minibuddy/workspace/
 cpp-engine/engine.exe
 cpp-engine/*.o
 cpp-engine/*.obj
+cpp-engine/*.bak
+
+# 分发包（build_release.py 的产物，随时可重建，不进 git）
+dist/
 
 # 第三方工具（仅本地参考，含伪造签名实现，严禁进提交物与分发包）
 新增工具/

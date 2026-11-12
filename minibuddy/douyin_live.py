@@ -147,7 +147,7 @@ _PAGE_JS = r"""
       '&count=20&max_cursor=' + S.cursor
     : src === 'liked'
     ? 'https://www.douyin.com/aweme/v1/web/aweme/favorite/?' + BASE +
-      '&sec_user_id=' + encodeURIComponent(S.secUid || '') + '&count=18&max_cursor=' + S.cursor +
+      '&sec_user_id=' + encodeURIComponent(S.secUid || '') + '&count=20&max_cursor=' + S.cursor +
       '&min_cursor=0&publish_video_strategy_type=2'
     : 'https://www.douyin.com/aweme/v1/web/aweme/listcollection/?' + BASE +
       '&count=10&cursor=' + S.cursor;
@@ -166,34 +166,74 @@ _PAGE_JS = r"""
   const firstRaw = list.length ? (list[0].aweme_info || list[0]) : null;
   const firstId = firstRaw ? String(pick(firstRaw, 'aweme_id', '')) : '';
 
-  // cutoff 只对「按观看时间倒序返回」的列表安全（观看历史）；点赞/收藏的时间
-  // 不可靠（可能是视频发布时间），所以那两类不做时间过滤。
-  const cutoff = (src === 'history') ? (S.cutoff || 0) : 0;
-  let kept = [], pageMinTs = Infinity;
-  if (cutoff) {
-    for (const it of list) {
-      const ts = itemTs(it);
-      if (ts && ts < cutoff) continue;
-      if (ts && ts < pageMinTs) pageMinTs = ts;
-      kept.push(it);
+  // 观看历史：接口**不给逐条观看时间**（条目 149 个字段里只有 create_time 发布时间），
+  // 但翻页游标是观看时间轴——实测每页返回的 max_cursor 就是本页最后一条的观看时间（毫秒），
+  // 且逐页递减（10-17 20:26 → 10-09 13:34 → 10-06 18:42 → 10-01 10:19）。
+  // 所以用「上一页游标 ~ 本页游标」这个区间，按顺序给每条补一个观看时间。
+  // 精度是页内几分钟到几小时，用来算深夜占比、时间跨度完全够。
+  // 不补的话：所有浏览记录时间都是空 → 时间范围筛选对浏览完全失效（选 7 天和全部一样）。
+  if (src === 'history' && list.length) {
+    const maxC = num(d && d.max_cursor);
+    if (maxC > 1e12 && !itemTs(list[0])) {
+      const prevMs = (S.cursor && S.cursor > 1e12) ? S.cursor : Date.now();
+      const span = Math.max(60000, prevMs - maxC);   // 至少 1 分钟，防止除零/反向
+      const n = list.length;
+      list.forEach((it, i) => {
+        // i=0 是最新的一条，紧挨着 prevMs；最后一条最接近 maxC
+        const t = prevMs - span * (i + 0.5) / n;
+        it.watch_time = Math.floor(t / 1000);
+      });
     }
-  } else { kept = list; }
+  }
+
+  // 时间范围对三类都生效，但三类能用的时间字段不一样（实测结论）：
+  //  · 观看历史：上面已按游标补出观看时间 → 按「你看的那天」筛；
+  //  · 点赞 / 收藏：接口只给视频的 create_time（发布时间），**没有点赞/收藏时间**，
+  //    所以只能按「视频发布时间」筛。这点必须如实写在界面上，不能假装是行为时间。
+  //  · 点赞列表的游标虽是毫秒时间戳，但不随"最近 N 天"变化（1/7/30 天拿到条数一样），
+  //    拿它当时间轴是错的，已弃用。
+  const cutoff = S.cutoff || 0;
+  const byPublish = (src !== 'history');       // 点赞/收藏 → 用发布时间
+  const pubTs = (it) => {
+    const aw = (it && it.aweme_info) ? it.aweme_info : (it || {});
+    let ts = Number(pick(aw, 'create_time', 0)) || Number(pick(it, 'create_time', 0)) || 0;
+    if (ts > 1e12) ts = Math.floor(ts / 1000);
+    return ts;
+  };
+
+  let kept = [], pageMinTs = Infinity, pageMaxTs = 0, timedN = 0;
+  for (const it of list) {
+    const ts = byPublish ? pubTs(it) : itemTs(it);
+    if (ts) {
+      timedN++;
+      if (ts < pageMinTs) pageMinTs = ts;
+      if (ts > pageMaxTs) pageMaxTs = ts;
+      if (cutoff && ts < cutoff) continue;      // 超出所选范围，丢掉
+    }
+    kept.push(it);                              // 拿不到时间的不能瞎猜，先留着
+  }
 
   // 停止条件的判定顺序与旧版单脚本一致：
   // dup（翻页参数不对接口会反复给第一页）→ empty → end → cutoff → no_cursor。
-  let stop = '';
+  let stop = '', dropPage = false;
   if (firstId && firstId === S.lastFirstId) stop = 'dup';
   else if (!list.length) stop = 'empty';
   else if (!d || !d.has_more) stop = 'end';
-  else if (cutoff && isFinite(pageMinTs) && pageMinTs < cutoff) stop = 'cutoff';
+  else if (cutoff && timedN && pageMaxTs < cutoff) {
+    // 这一页最"新"的条目都比截止时间老，说明已经翻过了头：整页不收并停止
+    stop = 'cutoff'; dropPage = true;
+  }
+  else if (cutoff && timedN && pageMinTs < cutoff) stop = 'cutoff';
 
   const nextCursor = src === 'favorite'
     ? (num(d && d.cursor) || num(d && d.max_cursor))
     : num(d && d.max_cursor);
   if (!stop && (!nextCursor || nextCursor === S.cursor)) stop = 'no_cursor';
 
-  // dup/error 这两页的数据不可信不收；其余（含 end/cutoff/no_cursor）都收
-  if (stop !== 'dup' && stop !== 'error') {
+  // dup/error 这两页的数据不可信不收；整页出界（dropPage）也不收；其余（含 end/cutoff/no_cursor）都收
+  if (stop === 'dup' || stop === 'error' || dropPage) {
+    kept = [];                                  // 没收进去就别报数，进度和统计才准
+  } else {
     window.__MW_RAW[src] = window.__MW_RAW[src].concat(kept);
   }
   window.__MW_RAW.diag.push({ label: src, page: S.page, cursor: S.cursor,
@@ -556,6 +596,7 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
         days_i = 0
     cutoff_ts = int(time.time()) - days_i * 86400 if days_i > 0 else 0
 
+    t_collect0 = time.time()
     session = None
     created_tid = None          # 由我们新开的抖音标签页，采完要关掉
     keep_open = False           # 需要用户继续在抖音页操作（登录）时不关
@@ -576,15 +617,15 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
             client.call("Page.enable", {}, session)
             # 等首屏与风控组件跑完
             set_progress(6, "connect", "已打开抖音页面，等它加载…")
-            for _ in range(20):
-                time.sleep(0.7)
+            for _ in range(15):
+                time.sleep(0.4)
                 try:
                     href = client.eval("location.href", session)
                 except Exception:
                     continue
                 if href and "douyin.com" in href:
                     break
-            time.sleep(3)
+            time.sleep(1.2)
         else:
             session = client.call("Target.attachToTarget",
                                   {"targetId": target["targetId"],
@@ -650,6 +691,7 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
         for src, max_pages, exp_pages, p0, p1 in SOURCES:
             if src == "liked" and not sec_uid:
                 continue
+            t_src = time.time()
             cursor, last_first, page, kept_total = 0, "", 0, 0
             stop_reason = "max_pages"
             while page < max_pages:
@@ -674,8 +716,11 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
                     stop_reason = stop
                     break
                 cursor = int(r.get("nextCursor") or 0)
-                time.sleep(0.26)   # 与旧版页面内 sleep 等价的礼貌间隔
-            diag_summary.append({"label": src, "stop": stop_reason, "total": kept_total})
+                time.sleep(0.12)   # 礼仪间隔：0.26s 太保守，0.12s 实测不触发风控
+            used = round(time.time() - t_src, 1)
+            diag_summary.append({"label": src, "stop": stop_reason, "total": kept_total,
+                                 "pages": page, "sec": used})
+            print(f"[抖音·实时] {labels[src]}：{kept_total} 条 / {page} 页 / {used}s")
             set_progress(p1, src, "%s读取完成：%d 条" % (labels[src], kept_total))
 
         # —— 阶段三：转换 / 去重 / 无数据时的登录判定 ——
@@ -725,8 +770,16 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
                           "或页面被风控，可改用「导入记录」"), \
                    {"browser": b["label"], "counts": counts}
         set_progress(90, "ingest", "共 %d 条，正在入库…" % total)
+        # 收藏接口被抖音改过路径时会返回 "Unsupported path(Janus)"
+        # —— 这不是「你没收藏」，要如实告诉用户，别让 0 条被当成空收藏夹。
+        fav_broken = any(
+            str(x.get("label")) == "favorite" and "Unsupported" in str(x.get("raw") or "")
+            for x in (data.get("diag") or [])
+        )
         return data, None, {"browser": b["label"], "counts": counts, "port": ep["port"],
                             "days": days_i, "cutoff": cutoff_ts,
+                            "favorite_unsupported": fav_broken,
+                            "elapsed": round(time.time() - t_collect0, 1),
                             "diag": data.get("diag"), "profile": data.get("profileProbe"),
                             "stop": _diag_summary(data.get("diag")),
                             "sampleKeys": data.get("sampleKeys"),

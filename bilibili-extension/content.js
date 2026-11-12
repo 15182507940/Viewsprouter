@@ -15,10 +15,21 @@
   };
   const PS = 30;         // B站上限 30，传 50 会 -400
   const MAX_PAGES = 200;  // 保险丝，不是目标：翻到没有下一页为止（原来 60 页会被截断）
-  const PAGE_DELAY = 150; // 每页之间稍等，避免触发风控
+  const PAGE_DELAY = 70;  // 每页之间稍等（150ms 太保守，实测 70ms 没触发风控）
   const KEEP_BIZ = ["archive", "pgc"];  // 只留稿件视频与剧集，直播/专栏没有时长
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  let historyDiag = [];   // fetchHistory 的逐页诊断，供 collect 一起回传
+
+  /* 把进度推给本地后端，页面上的进度条才能真的走。
+     走 background 转发，避免从 bilibili.com 直接请求 127.0.0.1 的跨域限制。 */
+  function reportProgress(phase, page, got) {
+    try {
+      chrome.runtime.sendMessage({ type: "MW_BILI_PROGRESS",
+        payload: { phase: phase, page: page, got: got } });
+    } catch (e) {}
+  }
 
   function log(t) {
     try { chrome.runtime.sendMessage({ type: "LOG", text: t }); } catch (e) {}
@@ -68,11 +79,14 @@
     const state = { truncated: false };
     let max = 0, viewAt = 0, business = "";
     let lastCode = null, lastMsg = "";
+    let emptyPages = 0;      // 连续「没有新记录」的页数
+    const diag = [];         // 逐页诊断，随数据一起回传，便于定位丢在哪一页
 
     for (let page = 0; page < MAX_PAGES; page++) {
       let url = API.history + "?max=" + max + "&view_at=" + viewAt + "&ps=" + PS;
       if (business) url += "&business=" + encodeURIComponent(business);
 
+      const c0 = { max: max, view_at: viewAt, business: business };
       let j = null, retry = 0;
       while (retry <= 2) {
         try {
@@ -101,27 +115,49 @@
       log("history 第" + (page + 1) + "页 code=" + j.code + " 条数=" + list.length);
       if (j.code !== 0 || !list.length) break;
 
-      let added = 0;
+      let added = 0, skippedBiz = 0, skippedCut = 0, dup = 0;
       let pageOldest = Infinity;   // 本页所有记录（含被范围过滤掉的）中最旧的查看时间
+      let pageNewest = 0;
       for (const it of list) {
         const n = normItem(it);
-        if (n.business && KEEP_BIZ.indexOf(n.business) === -1) continue;  // 跳过直播/专栏
-        if (!n.title) continue;
+        if (n.business && KEEP_BIZ.indexOf(n.business) === -1) { skippedBiz++; continue; }
+        if (!n.title) { skippedBiz++; continue; }
         if (n.view_at && n.view_at < pageOldest) pageOldest = n.view_at;
-        if (cutoffTs && n.view_at && n.view_at < cutoffTs) continue;      // 超出时间范围，丢弃
+        if (n.view_at && n.view_at > pageNewest) pageNewest = n.view_at;
+        if (cutoffTs && n.view_at && n.view_at < cutoffTs) { skippedCut++; continue; }
         const key = n.bvid || (n.title + "@" + n.view_at);
-        if (seen.has(key)) continue;
+        if (seen.has(key)) { dup++; continue; }
         seen.add(key);
         records.push(n);
         added++;
       }
-      if (!added) break;
+      diag.push({
+        page: page + 1, got: list.length, added: added,
+        skippedBiz: skippedBiz, skippedCut: skippedCut, dup: dup,
+        business: business || "(空)",
+        oldest: pageOldest === Infinity ? 0 : pageOldest,
+        newest: pageNewest || 0,
+        cursor: c0
+      });
+      // 原来这里写的是 if (!added) break;
+      // B站 偶尔会甩一整页重复/直播，added=0 就把后面更早的历史全丢了
+      //（症状：某几天完全没记录，7 天和 30 天拿到的数据几乎一样）。
+      // 改成：连续 3 页都没有新记录才停。
+      if (!added) {
+        emptyPages++;
+        log("第 " + (page + 1) + " 页没有新记录（重复 " + dup + " / 直播专栏 " + skippedBiz +
+            " / 超范围 " + skippedCut + "），继续翻页…（连续空页 " + emptyPages + "/3）");
+        if (emptyPages >= 3) { log("连续 3 页没有新记录，停止翻页"); break; }
+      } else {
+        emptyPages = 0;
+      }
       // 提前终止：历史按时间倒序返回，本页最旧的记录（含被过滤的）已越过范围，下一页只会更旧
       if (cutoffTs && pageOldest < cutoffTs) {
         log("已到达所选时间范围边界，提前结束翻页");
         break;
       }
 
+      reportProgress("history", page + 1, records.length);
       const c = j.data.cursor || {};
       if (!c.max && !c.view_at) break;   // 没有下一页游标，结束
       if (page === MAX_PAGES - 1) { state.truncated = true; break; }  // 撞到保险丝，后面还有
@@ -139,6 +175,7 @@
       log("history 结束：" + records.length + " 条" + (state.truncated ? "（撞到页数上限，可能还有更早的）" : "（已翻到尽头）"));
     }
     records.truncated = state.truncated;
+    historyDiag = diag;
     return records;
   }
 
@@ -146,49 +183,76 @@
   async function fetchFavorites(cutoffTs) {
     const items = [];
     const PER_FOLDER = 300;
+    const CONCURRENCY = 3;      // 多个收藏夹并行翻页：串行时每个夹都干等
     try {
       const r = await fetch(API.favList, { credentials: "include" });
       const j = await r.json();
       if (j.code !== 0 || !j.data || !j.data.list) return items;
       const folders = j.data.list;
       log("收藏夹数量: " + folders.length);
-      for (const folder of folders) {
-        let pn = 1, got = 0;
+
+      async function oneFolder(folder) {
+        const got = [];
+        let pn = 1;
         while (pn <= Math.ceil(PER_FOLDER / 20)) {
-          let ok = false;
+          let medias = null;
           try {
-            const r2 = await fetch(API.favItems + folder.id + "&ps=20&pn=" + pn, { credentials: "include" });
+            const r2 = await fetch(API.favItems + folder.id + "&ps=20&pn=" + pn + "&order=mtime", { credentials: "include" });
             const j2 = await r2.json();
             if (j2.code === 0 && j2.data && j2.data.medias && j2.data.medias.length) {
-              ok = true;
-              for (const m of j2.data.medias) {
-                if (cutoffTs && (Number(m.fav_time) || 0) && Number(m.fav_time) < cutoffTs) continue;
-                items.push({
-                  title: m.title || "",
-                  bvid: m.bvid || "",
-                  category: m.tname || "",
-                  author: (m.upper && m.upper.name) || "",
-                  author_mid: (m.upper && m.upper.mid) || 0,
-                  fav_time: Number(m.fav_time) || 0,
-                  duration: Number(m.duration) || 0,
-                  folder: folder.title || "",
-                });
-                got++;
-              }
+              medias = j2.data.medias;
             }
           } catch (e) {}
-          if (!ok) break;
+          if (!medias) break;
+          let pageOldest = Infinity;
+          for (const m of medias) {
+            const ft = Number(m.fav_time) || 0;
+            if (ft && ft < pageOldest) pageOldest = ft;
+            if (cutoffTs && ft && ft < cutoffTs) continue;
+            got.push({
+              title: m.title || "",
+              bvid: m.bvid || "",
+              category: m.tname || "",
+              author: (m.upper && m.upper.name) || "",
+              author_mid: (m.upper && m.upper.mid) || 0,
+              fav_time: ft,
+              duration: Number(m.duration) || 0,
+              folder: folder.title || "",
+            });
+          }
+          // 收藏夹按收藏时间倒序：本页最旧的都已超出范围 → 后面只会更旧，直接停
+          if (cutoffTs && pageOldest !== Infinity && pageOldest < cutoffTs) break;
           pn++;
-          await sleep(120);
+          await sleep(80);
         }
-        if (got) log("收藏夹「" + folder.title + "」" + got + " 条");
+        if (got.length) log("收藏夹「" + folder.title + "」" + got.length + " 条");
+        reportProgress("favorite", ++favDone, items.length + got.length);
+        return got;
       }
+
+      // 并发池：同时最多 CONCURRENCY 个收藏夹
+      let idx = 0, favDone = 0;
+      const worker = async () => {
+        while (idx < folders.length) {
+          const folder = folders[idx++];
+          const got = await oneFolder(folder);
+          for (const it of got) items.push(it);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, folders.length) || 1 }, worker));
     } catch (e) {}
     log("收藏夹合计: " + items.length + " 条");
     return items;
   }
 
   async function collect(days) {
+    // 5 秒内重复触发（URL 自动启动 + 后台主动驱动）只跑一次
+    const nowMs = Date.now();
+    if (window.__mwLastStart && nowMs - window.__mwLastStart < 5000) {
+      log("刚刚已启动过采集，忽略重复触发");
+      return;
+    }
+    window.__mwLastStart = nowMs;
     days = Number(days) || 0;
     const cutoffTs = days > 0 ? Math.floor(Date.now() / 1000) - days * 86400 : 0;
     const rangeTxt = days > 0 ? "最近 " + days + " 天" : "全部历史";
@@ -229,6 +293,7 @@
       (spanTxt ? "（" + spanTxt + "）" : "") + "，正在发送给 MiniWorkBuddy...";
 
     const data = {
+      diag: historyDiag,
       source: "bilibili", collected_at: new Date().toISOString(),
       history: history, favorites: favorites,
       truncated: !!history.truncated,
@@ -280,6 +345,16 @@
   });
 
   chrome.runtime.sendMessage({ type: "PAGE_READY" });
+
+  /* 注入成功就在右上角亮一下：这是判断「插件到底有没有在这个页面里运行」的唯一可靠信号。
+     如果这个条子都没出现，说明插件没装/没启用/被禁用了，跟后端没关系。 */
+  try {
+    const v = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "?";
+    const boot = showTip("MiniWorkBuddy 插件已就绪 v" + v + "（" +
+                         (location.search.indexOf("minibuddy") >= 0 ? "准备采集" : "点插件图标可采集") + "）",
+                         "#0f9d58");
+    setTimeout(function () { try { boot.remove(); } catch (e) {} }, 2600);
+  } catch (e) {}
 
   /* 自动采集：从 MiniWorkBuddy 点「哔哩哔哩 → 插件方式」跳过来时带 ?minibuddy=auto&days=N，
      进来就自己采集，不需要用户再去点浏览器右上角的插件图标。

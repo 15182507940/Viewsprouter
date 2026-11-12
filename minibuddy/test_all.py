@@ -1,4 +1,4 @@
-"""MiniWorkBuddy 全量测试入口：依次跑 主循环 → 工具链 → 后端路由。"""
+"""MiniWorkBuddy 全量测试入口：依次跑 主循环 → 工具链 → 后端路由 → 时间范围筛选。"""
 import os, sys, subprocess
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +9,7 @@ tests = [
     ("test_tools.py", "工具链全链路验证"),
     ("test_backend.py", "后端路由 + SSE 双样例验证"),
     ("test_chat.py", "对话端点 /api/chat 验证"),
+    ("test_range_filter.py", "时间范围筛选（浏览/点赞/收藏）"),
 ]
 
 all_ok = True

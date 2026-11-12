@@ -9,7 +9,9 @@
 
 不含业务逻辑，业务在 agent/ + tools/。
 """
+import io
 import os
+import re
 import sys
 import json
 import time
@@ -185,11 +187,25 @@ def _bili_rows(history, favorites):
 
 
 def _write_bili_csv(rows):
-    """写 B站记录 CSV 并注册为可用的数据源；空数据返回 None（不写空文件）。"""
+    """写 B站记录 CSV 并注册为可用的数据源；空数据返回 None（不写空文件）。
+
+    覆盖前先留一份 .bak：这个文件是「采一次覆盖一次」的，
+    万一新采回来的数据不完整（风控只给了几条），旧数据不至于一次全丢。
+    """
     import csv
     if not rows:
         return None
     path = os.path.join(WORKSPACE, "bilibili_records.csv")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        try:
+            prev = sum(1 for _ in open(path, encoding="utf-8-sig", errors="ignore")) - 1
+            if prev > len(rows):
+                # 新数据比旧的少很多，留个备份再覆盖
+                import shutil
+                shutil.copy2(path, path + ".bak")
+                print(f"[B站] 旧数据 {prev} 行 > 新数据 {len(rows)} 行，已备份到 bilibili_records.csv.bak")
+        except Exception as e:
+            print(f"[B站] 备份旧 CSV 失败（不影响本次写入）：{e}")
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=BILI_CSV_COLS, extrasaction="ignore")
         w.writeheader()
@@ -444,16 +460,21 @@ def _allow_local_clients(resp):
     return resp
 
 
-def _restore_bili_sample():
-    """服务重启后，若上次采集的 CSV 还在，则重新注册为可用数据源，
-    避免前端显示"已就绪"但后端回落到样例数据分析（静默算错数据）。"""
-    p = os.path.join(WORKSPACE, "bilibili_records.csv")
-    if os.path.exists(p) and os.path.getsize(p) > 0:
-        SAMPLES["bilibili"] = p
-        print(f"[B站] 已恢复上次采集的数据源：{p}")
+def _restore_last_samples():
+    """服务重启后把上次用过的数据源重新注册进来。
+
+    不恢复的后果很具体：前端还记着「导入的数据」，点检测时后端报「未知数据源」，
+    用户看到的就是「点了没反应 / 报告出不来」。
+    """
+    for key, fname, label in (("imported", "imported_records.csv", "导入/采集"),
+                              ("bilibili", "bilibili_records.csv", "B站采集")):
+        p = os.path.join(WORKSPACE, fname)
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            SAMPLES[key] = p
+            print(f"[数据源] 已恢复{label}：{p}")
 
 
-_restore_bili_sample()
+_restore_last_samples()
 
 PRIVACY_TEXT = (
     "MiniWorkBuddy 隐私声明：\n"
@@ -476,9 +497,10 @@ def build_llm():
     )
 
 
-def build_tools(llm):
+def build_tools(llm, default_path=None):
     return {
-        "read_records": ReadRecords(),
+        # default_path：本次任务的数据文件。模型自己瞎猜路径时用它兜底
+        "read_records": ReadRecords(default_path=default_path),
         "compute_metrics": ComputeMetrics(),
         "profile_psych": ProfilePsych(llm=llm),
         "search_resources": SearchResources(llm=llm),
@@ -531,11 +553,13 @@ def run_agent(task_id, user_task, identity, sample, q):
     """
     path = SAMPLES.get(sample, SAMPLES["cocoon"])
     llm = build_llm()
-    tools = build_tools(llm)
+    tools = build_tools(llm, default_path=path)
     exe = Executor(tools)
 
-    # 任务文本：用户原话优先；带上一轮结果摘要（多轮上下文记忆）
-    base_task = (user_task or "").strip() or f"分析观看记录 {path}"
+    # 任务文本必须带上真实数据文件路径：否则模型读记录时只能自己编路径，
+    # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
+    user_part = (user_task or "").strip() or "分析我的观看记录"
+    base_task = f"数据文件：{path}\n用户任务：{user_part}"
     if LAST_RUN["summary"]:
         task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
                      f"本轮用户任务：{base_task}")
@@ -698,7 +722,13 @@ def create_task():
     task = data.get("task", "")          # 用户原话，允许为空
     sample = data.get("sample", "cocoon")
     if sample not in SAMPLES:
-        return jsonify({"error": "未知数据源"}), 400
+        # 前端记着的数据源后端没有（多半是刚重启）：有文件就直接用，别 400 把人卡住
+        for key in ("imported", "bilibili"):
+            if key in SAMPLES:
+                sample = key
+                break
+        else:
+            return jsonify({"error": "未知数据源"}), 400
     task_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     q = queue.Queue()
     tasks[task_id] = q
@@ -907,6 +937,32 @@ def download_extension():
     )
 
 
+@app.route("/api/bili-progress", methods=["POST"])
+def bili_progress():
+    """插件每翻一页推一次进度，让页面上的进度条真的走起来。
+
+    百分比是「渐近曲线」而不是真实进度：B站 不告诉总页数，
+    所以只保证单调增长、不会假装到 100%；真正的信息量在 detail 里的页数和条数。
+    """
+    import math
+    d = request.get_json(force=True) or {}
+    phase = d.get("phase") or "history"
+    page = int(d.get("page") or 0)
+    got = int(d.get("got") or 0)
+    if phase == "history":
+        pct = 8 + 46 * (1 - math.exp(-page / 12.0))
+        detail = f"B站观看历史：已翻 {page} 页 · 已采 {got} 条"
+        stage = "bili_history"
+    elif phase == "favorite":
+        pct = 54 + 20 * (1 - math.exp(-page / 4.0))
+        detail = f"B站收藏夹：已读 {page} 个夹 · {got} 条"
+        stage = "bili_fav"
+    else:
+        pct, detail, stage = 78, "正在整理与去重…", "convert"
+    douyin_live.set_progress(pct, stage, detail)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/bilibili-data", methods=["POST"])
 def bilibili_data():
     """接收 Chrome 插件采集的 B站数据，转 CSV 存盘。"""
@@ -923,7 +979,26 @@ def bilibili_data():
         })
     path = _write_bili_csv(rows)
     span = _span_text(history)
+
+    # 逐页诊断落盘：插件把每页的条数/重复/跳过/游标一起传上来，
+    # 这样「某几天完全没记录」能直接看出是停在第几页、为什么停。
+    diag = data.get("diag") or []
+    if diag:
+        try:
+            import json as _json
+            with open(os.path.join(WORKSPACE, "bili_diag.json"), "w", encoding="utf-8") as fh:
+                _json.dump(diag, fh, ensure_ascii=False, indent=1)
+            empty = [d for d in diag if not d.get("added")]
+            skipped = sum(int(d.get("skippedBiz") or 0) for d in diag)
+            dups = sum(int(d.get("dup") or 0) for d in diag)
+            print(f"[B站] 翻页 {len(diag)} 页，空页 {len(empty)} 个，跳过（直播/专栏）{skipped} 条，重复 {dups} 条")
+            if diag:
+                print(f"[B站] 第1页 oldest={diag[0].get('oldest')} 末页 oldest={diag[-1].get('oldest')}")
+        except Exception as e:
+            print(f"[B站] 诊断落盘失败：{e}")
+
     _mark_activity("B站插件", len(rows))
+    douyin_live.set_progress(100, "done", f"B站采集完成：{len(rows)} 条")
     return jsonify({"ok": True, "count": len(rows), "path": path, "span": span,
                     "history_count": len(history), "fav_count": len(favorites),
                     "truncated": bool(data.get("truncated"))})
@@ -1030,7 +1105,10 @@ def _norm_dt(s):
 def _parse_douyin_json(text):
     """抖音导出的 JSON → 9 列记录。返回 (rows, error, meta)。"""
     try:
-        parsed, meta = douyin_import.parse_text(text)
+        # include_liked=True：点赞视频必须进分析。
+        # 之前默认 False，导致采到 592 条点赞全被丢掉，只入库 84 条浏览，
+        # 于是「近 7 天」和「全部历史」的报告一模一样。
+        parsed, meta = douyin_import.parse_text(text, include_liked=True)
     except Exception as exc:                              # 解析器自身异常也不能让接口 500
         return None, f"JSON 解析失败：{exc}", {}
     if not parsed:
@@ -1365,22 +1443,98 @@ def privacy():
 
 @app.route("/api/cleanup", methods=["POST"])
 def cleanup():
-    """检测完成后删除用户数据。"""
-    for key in ["bilibili"]:
+    """检测完成后删除用户数据（报告保留）。
+
+    用户要求「默认每次采集后删除」，所以前端不再弹确认框，检测完成即清理。
+    只删采集/导入进来的原始记录，绝不碰报告（*.html）。
+    """
+    removed = []
+    for key, needle in (("bilibili", "bilibili_records"), ("imported", "imported_records")):
         p = SAMPLES.get(key)
-        if p and os.path.exists(p) and "bilibili" in p:
+        if p and os.path.exists(p) and needle in os.path.basename(p):
             try:
                 os.remove(p)
+                removed.append(os.path.basename(p))
                 print(f"已删除用户数据：{p}")
             except OSError:
                 pass
             SAMPLES.pop(key, None)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "removed": removed})
 
 
 @app.route("/")
 def index():
-    return send_from_directory("frontend", "index.html")
+    """首页。
+
+    前端资源版本号不写死：这里按 frontend/ 目录里最新的修改时间算一个戳注入进去。
+    改了 css/js 之后浏览器一定拿到新的，不用人记得去改 ?v=（那是「改了没生效」的头号原因）。
+    """
+    path = os.path.join(HERE, "frontend", "index.html")
+    try:
+        html = io.open(path, encoding="utf-8").read()
+        html = re.sub(r"\?v=[0-9A-Za-z_.-]+", "?v=" + _frontend_stamp(), html)
+        return Response(html, mimetype="text/html; charset=utf-8")
+    except Exception as e:
+        print(f"[首页] 读取失败：{e}")
+        return send_from_directory("frontend", "index.html")
+
+
+def _frontend_stamp():
+    """frontend/ 下所有文件的最新修改时间，作为静态资源版本戳。"""
+    d = os.path.join(HERE, "frontend")
+    newest = 0.0
+    try:
+        for f in os.listdir(d):
+            if f.startswith("."):
+                continue
+            newest = max(newest, os.path.getmtime(os.path.join(d, f)))
+    except Exception:
+        pass
+    return time.strftime("%Y%m%d%H%M%S", time.localtime(newest or time.time()))
+
+
+def _kill_old_instance(port):
+    """结束占用本端口的旧 python 进程（就是上一次启动的本程序）。
+
+    为什么要有：改了 Python 代码必须重启才生效，而旧版本只会提示「已有一个在运行」
+    然后退出 —— 用户得先手动关掉黑窗口，很容易忘，表现成「改了没用」。
+    这里自动干掉旧的（只动 python 进程，别的不碰），双击一次就是「重启并生效」。
+    返回被结束的 PID 列表。
+    """
+    import socket
+    import subprocess
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.6)
+        if s.connect_ex(("127.0.0.1", port)) != 0:
+            return []
+
+    pids = set()
+    try:
+        out = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10)
+        for line in out.stdout.decode("utf-8", "ignore").splitlines():
+            if "LISTENING" not in line or ":%d" % port not in line:
+                continue
+            tail = line.split()
+            if tail and tail[-1].isdigit():
+                pids.add(int(tail[-1]))
+    except Exception:
+        return []
+
+    killed = []
+    for pid in pids:
+        try:
+            info = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
+                                  capture_output=True, timeout=10)
+            name = info.stdout.decode("utf-8", "ignore").lower()
+            if "python" not in name:            # 不是本程序，别动
+                continue
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                           capture_output=True, timeout=10)
+            killed.append(pid)
+        except Exception:
+            continue
+    return killed
 
 
 def _port_in_use(port):
@@ -1399,13 +1553,18 @@ def _port_in_use(port):
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
     if _port_in_use(port):
-        print(f"⚠️  端口 {port} 已有一个 MiniWorkBuddy 在运行，本次启动取消。")
-        print("    如果页面打不开，先关掉旧的 run.bat 窗口（或结束旧 python 进程）再启动。")
-        try:
-            import webbrowser
-            webbrowser.open(f"http://127.0.0.1:{port}")   # 已有实例能用就直接打开页面
-        except Exception:
-            pass
-        raise SystemExit(0)
+        old = _kill_old_instance(port)
+        if old:
+            print(f"[重启] 已结束旧实例（PID {', '.join(map(str, old))}），用新代码重新启动…")
+            time.sleep(1.2)
+    if _port_in_use(port):
+        print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
+        print("    换端口启动：set PORT=8011")
+        raise SystemExit(1)
     print(f"MiniWorkBuddy 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
+    try:
+        import webbrowser
+        threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
+    except Exception:
+        pass
     app.run(host="127.0.0.1", port=port, threaded=True)

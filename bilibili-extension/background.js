@@ -85,6 +85,50 @@ function jumpBack(query, biliTabId, closeBiliTab) {
   });
 }
 
+/* ---------- 兜底驱动：后台主动把采集拉起来 ----------
+   以前完全依赖「URL 带 minibuddy 参数 + content script 自动启动」，
+   只要 SPA 刷新冲掉脚本、或脚本没注入，页面就静默什么都不发生。
+   这里改成：B站页面一加载完，后台自己往那个标签页发 START_COLLECT；
+   没人接就手动注入 content.js 再发一次。 */
+const _startedTabs = new Set();
+
+function _driveCollect(tabId, days) {
+  const send = () => new Promise(function (resolve) {
+    try {
+      chrome.tabs.sendMessage(tabId, { type: "START_COLLECT", days: days }, function (resp) {
+        resolve(!chrome.runtime.lastError && resp && resp.ok);
+      });
+    } catch (e) { resolve(false); }
+  });
+  (async function () {
+    if (await send()) { log("后台已驱动标签页开始采集"); return; }
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["content.js"] });
+      log("页面里没有采集脚本，已手动注入");
+      await new Promise(function (r) { setTimeout(r, 400); });
+      const ok = await send();
+      log(ok ? "注入后已开始采集" : "注入成功但采集未响应（看页面右上角有没有绿色提示条）");
+    } catch (e) {
+      log("注入失败：" + (e && e.message));
+    }
+  })();
+}
+
+chrome.tabs.onUpdated.addListener(function (tabId, info, tab) {
+  if (!info || info.status !== "complete") return;
+  const url = (tab && tab.url) || "";
+  if (url.indexOf("bilibili.com") < 0 || url.indexOf("minibuddy") < 0) return;
+  if (_startedTabs.has(tabId)) return;
+  _startedTabs.add(tabId);
+  let days = 30;
+  const m = /[?&]days=(\d+)/.exec(url);
+  if (m) days = parseInt(m[1], 10);
+  log("检测到采集请求（tab " + tabId + "，范围 " + days + " 天）");
+  _driveCollect(tabId, days);
+});
+
+chrome.tabs.onRemoved.addListener(function (tabId) { _startedTabs.delete(tabId); });
+
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   /* 抖音：content script 把主世界的数据转发到本地后端
    * 放在 background 发请求，才不受抖音页面的跨域策略限制。 */
@@ -193,6 +237,19 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       jumpBack(q, biliTabId, true);
     });
     return true;   // 异步响应：等后端结果再回给 content.js
+  }
+
+  /* B站 采集进度：只用于页面进度条，丢了也不影响数据 */
+  if (msg.type === "MW_BILI_PROGRESS") {
+    try {
+      fetch(BACKEND + "/api/bili-progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(msg.payload || {}),
+      }).catch(function () {});
+    } catch (e) {}
+    sendResponse({ ok: true });
+    return true;
   }
 
   if (msg.type === "HEALTH_CHECK") {

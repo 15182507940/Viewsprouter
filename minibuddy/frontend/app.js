@@ -233,7 +233,7 @@
     const isDy = source === "dy";
     $("biliTitle").textContent = isDy ? "采集抖音观看记录" : "采集 B站观看记录";
     $("biliLead").innerHTML = isDy
-      ? "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快。"
+      ? "先选择要采集<b>多长时间内</b>的记录——浏览按观看时间、点赞按视频发布时间（抖音不提供点赞时间）。范围越小越快。"
       : "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。";
     biliGoPlugin.hidden = isDy;
     biliGoCookie.hidden = isDy;
@@ -264,13 +264,24 @@
     try { baseSeq = (await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json())).seq; }
     catch (e) { /* 后端不可达就让插件自己跳回 */ }
     const win = window.open("https://www.bilibili.com/?minibuddy=auto&days=" + biliDays, "_blank");
+    // 插件每翻一页会把「第几页 / 已采多少条」推给后端，进度条就能真走起来
+    biliProgressStop = startProgress(null);
+    setTimeout(() => {
+      if (CP.polling && CP.last <= 0) {
+        cprogWait("正在 B站 采集",
+          "插件还没上报进度（旧版插件就是这样），数据采完会自动跳回来…");
+      }
+    }, 6000);
     watchBiliReturn(win, baseSeq);
+    // 别让人干看着 B站页面：3 秒后把你切回本页，采集在那个后台标签页继续跑
+    setTimeout(() => { returnToApp(); }, 3000);
     pushMsg("agent",
-      "已打开 B站，开始采集「" + biliDaysLabel() + "」的观看记录（范围越小越快，通常几秒到十几秒），采完自动跳回来，不用再点插件图标。\n\n" +
-      "如果 B站页面没有任何反应，依次检查：\n" +
-      "1️⃣ 是否已登录 B站（未登录会提示登录）\n" +
-      "2️⃣ 插件是否装了 1.2 版（点「🔧 安装插件」看步骤）\n" +
-      "3️⃣ 关掉旧 B站标签页，重新点本按钮");
+      "已打开 B站开始采集「" + biliDaysLabel() + "」的记录。\n" +
+      "记录少时几秒，上千条要几分钟——**采集在后台继续，我先把页面切回本页**，采完会自动把数据交进来。\n\n" +
+      "如果一直没动静，依次检查：\n" +
+      "1️⃣ 是否已登录 B站（未登录读不到历史）\n" +
+      "2️⃣ 插件是否装了 2.6 版（点「🔧 安装B站采集插件」重装）\n" +
+      "3️⃣ 关掉旧的 B站标签页，重新点本按钮");
   });
 
   /* ---------- 大号进度条（画在「执行过程」框里） ----------
@@ -282,6 +293,8 @@
   const CP_STAGE = {
     connect: "正在连接浏览器",
     identity: "正在确认登录状态",
+    bili_history: "正在读取B站观看历史",
+    bili_fav: "正在读取B站收藏夹",
     convert: "正在整理与去重",
     ingest: "正在写入数据",
   };
@@ -313,6 +326,7 @@
 
   function cprogSet(pct, detail, title) {
     if (!el.cprog || el.cprog.hidden) return;
+    el.cprog.classList.remove("is-wait");
     if (title) el.cprogTitle.textContent = title;
     if (typeof pct === "number" && isFinite(pct)) {
       const n = Math.max(0, Math.min(100, Math.round(pct)));
@@ -428,28 +442,52 @@
   /* B站插件那条路：数据是从另一个标签页 POST 给后端的，本页看不到那个请求，
      所以盯住 /api/activity 的序号——序号一变就说明数据到了，立刻切回本页。 */
   let biliWatch = null;
+  let biliProgressStop = null;   // B站采集的进度轮询句柄
   function watchBiliReturn(win, baseSeq) {
     if (!ONLINE) return;
     if (biliWatch) { clearInterval(biliWatch); biliWatch = null; }
     let base = (typeof baseSeq === "number") ? baseSeq : null;
     let ticks = 0;
-    const LIMIT = 40;                        // 40 拍 × 1.5s ≈ 1 分钟，到点无论如何收工
-    cprogWait("正在 B站采集", "已打开 B站页面，采完会自动切回本页…");
+    let biliLateHint = false;      // 「12 秒还没数据」的诊断只提示一次
+    // B站历史上千条时要翻几分钟。等待窗口给足 6 分钟，
+    // 而且**超时绝不关标签页**——关掉等于把正在跑的采集直接掐死。
+    const LIMIT = 240;                       // 240 拍 × 1.5s ≈ 6 分钟
+    cprogWait("正在 B站采集", "已打开 B站页面；记录多时要几分钟，采完会自动切回本页…");
     const timer = setInterval(async () => {
       ticks++;
       if (ticks > LIMIT) {
         clearInterval(timer); biliWatch = null;
-        // 采不到也必须收场：关掉那个标签页、回到本页、把原因说清楚
-        try { if (win && !win.closed) win.close(); } catch (e) {}
-        cprogError("B站采集没完成", "1 分钟内没收到数据，已关掉 B站标签页并切回本页");
+        if (biliProgressStop) { biliProgressStop(); biliProgressStop = null; }
+        // 超时只把你切回本页，标签页留着（可能还在采），别中途掐断
+        cprogError("B站采集还没回来", "已等 6 分钟，B站标签页保留着，采完数据仍会进库");
         pushMsg("agent",
-          "等了 1 分钟没收到 B站数据，我已经把 B站标签页关掉、切回本页了。\n\n" +
-          "最可能的原因：\n" +
-          "1️⃣ B站没登录（登录后才能读历史记录）\n" +
-          "2️⃣ 采集插件没装或版本太旧（点「🔧 安装B站采集插件」重新装一次）\n\n" +
-          "也可以直接用「用 Cookie 方式」——粘一次 SESSDATA，全程不离开本站。");
+          "等了 6 分钟还没收到 B站数据。\n\n" +
+          "**那个 B站标签页我没有关**——如果插件还在采，采完数据照样会进库（到时重新点「开始检测」即可）。\n" +
+          "如果它明显没动静，看这几项：\n" +
+          "1️⃣ B站是否登录（未登录读不到历史）\n" +
+          "2️⃣ 插件是否装了 2.6 版（点「🔧 安装B站采集插件」重装）\n" +
+          "3️⃣ 点插件图标看它的日志，有没有「风控 -352 / -799」\n\n" +
+          "不想折腾就用「用 Cookie 方式」，粘一次 SESSDATA，全程不离开本站。");
         returnToApp();
         return;
+      }
+      // 12 秒还没收到任何东西 → 大概率不是"慢"，而是插件根本没在那个页面里跑。
+      // 最常见：B站开在了没装插件的浏览器里（Edge 和 Chrome 的插件互不通用）。
+      if (ticks === 8 && biliLateHint === false) {
+        biliLateHint = true;
+        pushMsg("agent",
+          "B站页面已经打开了，但 12 秒过去还没有任何数据进来。\n\n" +
+          "先确认一件事：**那个 B站标签页开在哪个浏览器里？**\n" +
+          "Edge 和 Chrome 的扩展是各自独立的——插件装在 Chrome，而系统默认浏览器是 Edge 的话，" +
+          "跳过去的页面里就没有插件，表现就是「完全没反应」。\n\n" +
+          "请在那个 B站页面里点一下浏览器右上角的插件图标：\n" +
+          "· 点不出来 → 这个浏览器没装插件（换浏览器，或按「🔧 安装B站采集插件」装到默认浏览器）\n" +
+          "· 点得出来 → 看它的日志，有没有「风控 -352 / -799」或「未登录」\n\n" +
+          "我先继续等 6 分钟，数据一到照样会进来。");
+      }
+      // 之后每 30 秒报一次"还在采"，避免用户以为卡死
+      if (ticks > 13 && ticks % 20 === 0) {
+        cprogWait("正在 B站采集", `已等 ${Math.round(ticks * 1.5)} 秒，仍在采集（记录多时会慢）…`);
       }
       let d = null;
       try { d = await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json()); }
@@ -458,6 +496,7 @@
       if (base === null) { base = d.seq; return; }   // 第一拍先对齐基线
       if (d.seq === base) return;
       clearInterval(timer); biliWatch = null;
+      if (biliProgressStop) { biliProgressStop(); biliProgressStop = null; }
       cprogDone("B站采集完成", (d.count ? d.count + " 条记录已收到" : "数据已收到") + "，已切回本页");
       // 数据已入库 → 这次是真的可以检测了，别让按钮还是灰的
       currentSample = "bilibili"; dataReady = true; analyzed = false;
@@ -659,19 +698,34 @@
         const d = await r.json();
         p.classList.remove("typing");
         if (d.ok) {
+          // 把三类来源各自采到多少条摆出来：用户才能确认「时间范围真的生效了」
+          const c = d.counts || {};
+          const bits = [];
+          if (c.history) bits.push(`浏览 ${c.history}`);
+          bits.push(c.liked ? `点赞 ${c.liked}` : "点赞 0");
+          if (d.favorite_unsupported) {
+            bits.push("收藏：接口失效");
+          } else {
+            bits.push(c.favorite ? `收藏 ${c.favorite}` : "收藏 0");
+          }
           const stop = (d.stop || {}).history || {};
           const why = {
-            end: "抖音只开放最近这些，接口自己说没有了",
-            empty: "翻到接口返回空列表",
+            end: "历史记录已翻到接口尽头",
+            cutoff: "已到达所选时间范围的边界",
+            empty: "翻到空列表",
             dup: "翻页卡在同一页（平台限制）",
             max_pages: "已翻到程序上限",
             no_cursor: "游标不再推进",
             error: "中途请求失败",
           }[stop.stop] || "";
-          p.textContent = `已从 ${label} 读到抖音数据：${d.count} 条` +
-            (why ? `（${why}）` : "") +
-            `，正在解析…（浏览器已自动切回本页）`;
-          cprogDone("抖音采集完成", `共 ${d.count} 条记录，已切回本页`);
+          p.textContent = `已从 ${label} 读到抖音数据（${rangeTxt}）：${bits.join(" · ")}` +
+            (why ? `\n${why}` : "") +
+            `\n口径：浏览按观看时间；点赞按视频发布时间（抖音不提供点赞时间）；` +
+            (d.favorite_unsupported ? `收藏接口已下线，本次为 0` : `收藏按视频发布时间`) +
+            (d.favorite_unsupported ? `\n⚠️ 收藏列表的接口已被抖音下线（返回 Unsupported path），这次没采到收藏，不是你没收藏。` : "") +
+            `\n正在解析…（浏览器已自动切回本页）`;
+          cprogDone("抖音采集完成",
+            `${bits.join(" · ")}，耗时 ${d.elapsed ? d.elapsed + "s" : "-"}，已切回本页`);
           returnToApp();
           applyImported(d, "抖音浏览器采集");
           return;
@@ -684,6 +738,19 @@
         }
         // 连接层临时故障（调试连接被浏览器闲置关掉、重连后仍失败）：不弹授权引导，
         // 只让用户再点一次——这类错误重连一次基本就好了，弹引导反而把人吓住。
+        // 授权失效：必须让用户重新勾一次「允许远程调试」。
+        // 这种错误以前会落到下面「再点一次就好，不用重新授权」的分支里，
+        // 结果用户点了好几次都失败，还以为是程序没修好。
+        if (/调试会话|403|远程调试|DevToolsActivePort/i.test(emsg)) {
+          p.textContent = "浏览器这边的调试授权失效了（后端重启、浏览器重启都会这样，不是数据问题）。\n\n" +
+            "恢复只需一次：\n" +
+            "① 地址栏输入 edge://inspect/#remote-debugging 回车\n" +
+            "② 勾上「允许远程调试」\n" +
+            "③ 回来再点一次「抖音」，选好时间范围\n\n" +
+            "授权成功后，采集气泡里会写出「浏览 N 条 · 点赞 N 条」，看到数字才算真的采到了。\n\n原始提示：" + emsg;
+          cprogError("需要重新授权浏览器", "edge://inspect 勾「允许远程调试」后，再点一次「抖音」");
+          return;
+        }
         if (/非套接字|连接已关闭|10038|10054|10053|10060|连接断开|socket|handshake|还在进行|超时|timeout/i.test(emsg)) {
           p.textContent = "读取时和浏览器的通信卡住了（多半是抖音页面刚打开还没醒，程序已自动重试过一次）。\n\n" +
             "再点一次「抖音」就好，不用重新授权、也不用换浏览器。\n\n原始提示：" + emsg;
@@ -1136,22 +1203,16 @@
       el.startHint.textContent = "已完成，可以就报告提问";
       el.identityInput.placeholder = "就报告结果自由提问…";
 
-      if (ONLINE && currentSample === "bilibili") {
-        // 危险操作：删除用户原始数据前必须确认
-        const del = await askConfirm(
-          "检测完成了。\n\n要现在删除本次采集的原始观看记录吗？\n\n" +
-          "· 删除：原始 CSV 从本机移除，符合隐私声明\n" +
-          "· 保留：留在临时目录，方便马上再跑一次",
-          { title: "隐私数据清理", yes: "删除数据", no: "先保留" }
-        );
-        if (del) {
-          await fetch(API + "/api/cleanup", { method: "POST" }).catch(() => {});
-          dataReady = false;
-          el.startBtn.disabled = true;
-          pushMsg("agent", "已删除本次采集的原始数据。想再检测，请重新点「📺 哔哩哔哩」采集。");
-        } else {
-          pushMsg("agent", "已保留本次数据（仅存在本机临时目录），可以直接再点「开始检测」重跑。");
-        }
+      // 按用户要求：采集来的原始记录默认删掉，不再弹确认框（报告保留）
+      if (ONLINE && (currentSample === "bilibili" || currentSample === "imported")) {
+        const r = await fetch(API + "/api/cleanup", { method: "POST" })
+          .then((x) => x.json()).catch(() => null);
+        dataReady = false;
+        el.startBtn.disabled = true;
+        el.statusText.textContent = "空闲";
+        updateStartState();
+        const removed = (r && r.removed && r.removed.length) ? r.removed.join("、") : "本次采集的原始记录";
+        pushMsg("agent", `已自动删除 ${removed}（报告保留）。要再检测，重新采集一次即可。`);
       } else if (currentSample === "bilibili") {
         dataReady = false;
         el.startBtn.disabled = true;

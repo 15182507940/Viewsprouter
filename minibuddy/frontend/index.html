@@ -49,14 +49,17 @@
               <span class="source-ico">🎵</span>
               <span class="source-txt"><b>抖音</b><em id="dyRangeHint">点击选择时间范围</em></span>
             </button>
-            <button type="button" class="source-item" id="sampleBtn">
-              <span class="source-ico">🧪</span>
-              <span class="source-txt"><b>样例数据</b><em>离线演示，不联网</em></span>
-            </button>
-            <button type="button" class="source-item" id="importBtn">
-              <span class="source-ico">📁</span>
-              <span class="source-txt"><b>导入记录</b><em>CSV / JSON，任意平台</em></span>
-            </button>
+            <!-- 这两个是轻量入口，压缩成一行，把纵向空间留给「开始检测」 -->
+            <div class="source-row">
+              <button type="button" class="source-item compact" id="sampleBtn" title="离线演示，不联网">
+                <span class="source-ico">🧪</span>
+                <span class="source-txt"><b>样例</b></span>
+              </button>
+              <button type="button" class="source-item compact" id="importBtn" title="CSV / JSON，任意平台">
+                <span class="source-ico">📁</span>
+                <span class="source-txt"><b>导入</b></span>
+              </button>
+            </div>
           </div>
           <button type="button" class="link-btn" id="tmplLink">下载导入模板 CSV</button>
         </div>

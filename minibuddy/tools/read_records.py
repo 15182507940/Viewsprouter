@@ -13,11 +13,29 @@ class ReadRecords(Tool):
         "path": {"type": "string", "description": "CSV 文件路径"},
     }
 
+    def __init__(self, default_path=None):
+        # 本次任务真实的数据文件。模型给的路径不存在时用它兜底——
+        # 否则模型一猜路径（如 workspace/watch_history.csv）就整单 fatal。
+        self.default_path = default_path
+
+    def _fallback(self):
+        d = self.default_path
+        return d if (d and os.path.exists(d)) else ""
+
     def run(self, path="", **_):
-        if not path:
-            return {"ok": False, "fatal": True, "summary": "未提供文件路径", "data": {}, "artifacts": []}
-        if not os.path.exists(path):
-            return {"ok": False, "fatal": True, "summary": f"文件不存在：{path}", "data": {}, "artifacts": []}
+        path = (path or "").strip()
+        note = ""
+        if not path or not os.path.exists(path):
+            fb = self._fallback()
+            if fb:
+                note = "（模型给的路径 %s 不存在，已改用本次数据源）" % (path or "空")
+                path = fb
+            elif not path:
+                return {"ok": False, "fatal": True, "summary": "未提供文件路径",
+                        "data": {}, "artifacts": []}
+            else:
+                return {"ok": False, "fatal": True, "summary": f"文件不存在：{path}",
+                        "data": {}, "artifacts": []}
         import csv
         try:
             with open(path, encoding="utf-8-sig") as f:
@@ -38,7 +56,7 @@ class ReadRecords(Tool):
             cats[r["category"]] = cats.get(r["category"], 0) + 1
         return {
             "ok": True,
-            "summary": f"读取 {len(rows)} 条记录，{len(cats)} 个品类，9 字段校验通过",
+            "summary": f"读取 {len(rows)} 条记录，{len(cats)} 个品类，9 字段校验通过{note}",
             "data": {"count": len(rows), "categories": cats, "path": path},
             "artifacts": [],
         }
