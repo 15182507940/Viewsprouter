@@ -271,7 +271,8 @@
       if (d.ok) {
         p.textContent = `获取成功！${d.username || ""}${d.history_count} 条浏览 + ${d.fav_count} 条收藏` +
           (d.span ? `，时间跨度 ${d.span}` : "") +
-          `。数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
+          (d.truncated ? `\n\n⚠️ 已经翻到接口能给的最深处，更早的记录 B站不再返回。` : "") +
+          `\n\n数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
         dataReady = true; updateStartState();
         el.statusText.textContent = "数据就绪";
       } else {
@@ -386,7 +387,7 @@
 
     if (live && live.ready) {
       const label = live.ready_label || "浏览器";
-      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据…`, true);
+      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据…（采完会自动切回本页，别关标签）`, true);
       let decided = false;
       try {
         const r = await fetch(API + "/api/douyin/live/collect", {
@@ -396,7 +397,18 @@
         const d = await r.json();
         p.classList.remove("typing");
         if (d.ok) {
-          p.textContent = `已从 ${label} 读到抖音数据，正在解析…`;
+          const stop = (d.stop || {}).history || {};
+          const why = {
+            end: "抖音只开放最近这些，接口自己说没有了",
+            empty: "翻到接口返回空列表",
+            dup: "翻页卡在同一页（平台限制）",
+            max_pages: "已翻到程序上限",
+            no_cursor: "游标不再推进",
+            error: "中途请求失败",
+          }[stop.stop] || "";
+          p.textContent = `已从 ${label} 读到抖音数据：${d.count} 条` +
+            (why ? `（${why}）` : "") +
+            `，正在解析…（浏览器已自动切回本页）`;
           applyImported(d, "抖音浏览器采集");
           return;
         }
@@ -895,25 +907,25 @@
     let g="",sp="",lb="";
     for (const r of [0.25,0.5,0.75,1]) g+=`<polygon points="${pts.map(([x,y])=>(cx+(x-cx)*r)+","+(cy+(y-cy)*r)).join(" ")}" fill="none" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`;
     sp=pts.map(([x,y])=>`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${good?"#d9e9e0":"#eee0cc"}" stroke-width="1"/>`).join("");
-    lb=healthValues(s).map((h,i)=>{const [x,y]=pts[i],lx=cx+(x-cx)*1.14,ly=cy+(y-cy)*1.14,an=lx<cx-6?"end":lx>cx+6?"start":"middle";return `<text x="${lx}" y="${ly}" font-size="9.5" fill="#6b7280" text-anchor="${an}" dominant-baseline="middle">${h[0]}</text>`;}).join("");
+    lb=healthValues(s).map((h,i)=>{const [x,y]=pts[i],lx=cx+(x-cx)*1.14,ly=cy+(y-cy)*1.14,an=lx<cx-6?"end":lx>cx+6?"start":"middle";return `<text x="${lx}" y="${ly}" font-size="9.5" fill="#4b5563" text-anchor="${an}" dominant-baseline="middle">${h[0]}</text>`;}).join("");
     const dp=healthValues(s).map((h,i)=>{const [x,y]=pts[i];return (cx+(x-cx)*h[1]*0.94)+","+(cy+(y-cy)*h[1]*0.94);}).join(" ");
     return `<svg viewBox="0 0 ${size} ${size+34}" style="width:${size-14}px"><polygon points="${dp}" fill="${fs}" stroke="${fill}" stroke-width="2"/>${g}${sp}${lb}</svg>`;
   }
   function renderMockReport(s) {
     const m=s.metrics, rows=healthValues(s).map(([l,v])=>`<tr><td>${l}</td><td class="bar-cell"><div class="bar ${v>0.5?"":"warn"}"><i style="width:${Math.round(v*100)}%"></i></div></td><td class="num">${Math.round(v*100)}%</td></tr>`).join("");
     const dist=Object.entries(s.category_dist).map(([k,v])=>`${k} ${Math.round(v*100)}%`).join(" · ");
-    const plan=s.plan.map(p=>`<li>${p}</li>`).join(""), res=s.resources.map(r=>`<li><b>${r.who}</b>：${r.what} <span style="color:#6b7280">(${r.why})</span></li>`).join("");
+    const plan=s.plan.map(p=>`<li>${p}</li>`).join(""), res=s.resources.map(r=>`<li><b>${r.who}</b>：${r.what} <span style="color:#4b5563">(${r.why})</span></li>`).join("");
     const sheet=document.createElement("div"); sheet.className="report-sheet";
     sheet.innerHTML=`<div class="sheet-head"><h3>信息茧房检测报告</h3><div class="sheet-meta"><span>${s.label}</span><span>${new Date().toLocaleString("zh-CN")}</span></div></div>
       <h4><span class="sec-no">1</span>信息营养雷达图</h4><div class="radar-wrap">${radarSVG(s)}</div>
-      <h4><span class="sec-no">2</span>数据画像</h4><table class="metrics">${rows}</table><p style="font-size:11.5px;color:#6b7280;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#6b7280;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
-      <h4><span class="sec-no">3</span>心理画像 <span style="font-size:9.5px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4><div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
-      <h4><span class="sec-no">4</span>破壁方案</h4><ul class="plan">${plan}</ul><p style="font-size:11px;color:#6b7280;margin:10px 0 4px">配套资源：</p><ul class="plan">${res}</ul>
+      <h4><span class="sec-no">2</span>数据画像</h4><table class="metrics">${rows}</table><p style="font-size:11.5px;color:#4b5563;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#4b5563;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
+      <h4><span class="sec-no">3</span>心理画像 <span style="font-size:9.5px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4><div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
+      <h4><span class="sec-no">4</span>破壁方案</h4><ul class="plan">${plan}</ul><p style="font-size:11px;color:#4b5563;margin:10px 0 4px">配套资源：</p><ul class="plan">${res}</ul>
       <div class="sheet-foot">MiniWorkBuddy · MOCK 演示数据</div>`;
     el.reportArea.innerHTML=""; el.reportArea.appendChild(sheet);
   }
   function downloadMockReport(s) {
-    const style=`body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}.sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h3{margin:0 0 6px;font-size:22px}.meta{font-size:12.5px;color:#6b7280;margin-bottom:20px}h4{font-size:14.5px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}table{width:100%;border-collapse:collapse;font-size:13.5px}td{padding:5px 6px;border-bottom:1px solid #e5e7eb}.bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}.bar>i{display:block;height:100%;border-radius:99px;background:#059669}.bar.warn>i{background:#d97706}.num{width:60px;text-align:right;font-weight:700}.insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.85}ul.plan{list-style:none;padding:0;margin:0}ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:14px;line-height:1.6;position:relative}ul.plan li:before{content:"";position:absolute;left:2px;top:13px;width:7px;height:7px;border-radius:50%;background:#059669}.tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}`;
+    const style=`body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}.sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}h3{margin:0 0 6px;font-size:22px}.meta{font-size:12.5px;color:#4b5563;margin-bottom:20px}h4{font-size:14.5px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}table{width:100%;border-collapse:collapse;font-size:13.5px}td{padding:5px 6px;border-bottom:1px solid #e5e7eb}.bar{height:8px;border-radius:99px;background:#e5e7eb;overflow:hidden}.bar>i{display:block;height:100%;border-radius:99px;background:#059669}.bar.warn>i{background:#d97706}.num{width:60px;text-align:right;font-weight:700}.insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.85}ul.plan{list-style:none;padding:0;margin:0}ul.plan li{padding:7px 0 7px 20px;border-bottom:1px solid #f1f5f9;font-size:14px;line-height:1.6;position:relative}ul.plan li:before{content:"";position:absolute;left:2px;top:13px;width:7px;height:7px;border-radius:50%;background:#059669}.tag{display:inline-block;background:#10b98133;color:#6ee7b7;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}`;
     const sheet = el.reportArea.querySelector(".report-sheet");
     const html=`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>${style}</style></head><body><div class="sheet">${sheet ? sheet.innerHTML : ""}</div></body></html>`;
     const blob=new Blob([html],{type:"text/html;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");

@@ -59,7 +59,9 @@ MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
 #             history.{bvid,business,oid}
 #   注意：is_finish 表示「剧集是否已完结」，不是「用户是否看完」，不能用于完播率。
 BILI_PS = 30
-BILI_MAX_PAGES = 30          # 最多 900 条：原先 6 页只够一天，历史记录被截断
+# 上限只是保险丝，不是目标：翻到接口说没有下一页就停。
+# 原来 30 页（900 条）会被截断——实测 863 条只覆盖 5 天，等于只分析了最近一周。
+BILI_MAX_PAGES = 200
 BILI_KEEP_BIZ = ("archive", "pgc")  # 只保留稿件视频与剧集；直播/专栏没有 duration
 BILI_CSV_COLS = ["title", "platform", "category", "duration_sec", "watched_sec",
                  "watched_at", "liked", "saved", "finished", "author",
@@ -195,12 +197,17 @@ def _bili_headers():
 
 
 def _fetch_bili_history(cookies, headers):
-    """游标翻页拉历史记录（深翻到 900 条）。返回 (records, last_resp)。"""
+    """游标翻页拉历史记录（翻到接口没有下一页为止）。
+
+    返回 (records, last_resp, truncated)；truncated=True 表示是被页数上限截断的，
+    还没翻到真正的历史尽头。
+    """
     import requests
     import time
     out, seen = [], set()
     max_cursor, view_at, business = 0, 0, ""
     last = None
+    truncated = False
 
     for page in range(BILI_MAX_PAGES):
         url = ("https://api.bilibili.com/x/web-interface/history/cursor"
@@ -249,20 +256,23 @@ def _fetch_bili_history(cookies, headers):
         c = data.get("cursor") or {}
         if not c.get("max") and not c.get("view_at"):
             break
+        if page == BILI_MAX_PAGES - 1:
+            truncated = True      # 还有下一页但撞到上限了
         max_cursor = c.get("max") or 0
         view_at = c.get("view_at") or 0
         business = c.get("business") or ""
-        time.sleep(0.18)   # 页间节流，避免 -352 风控
+        time.sleep(0.12)   # 页间节流，避免 -352 风控
 
     if out:
         ts = [r["view_at"] for r in out if r.get("view_at")]
         if ts:
             print(f"[B站] 共 {len(out)} 条，时间跨度 "
-                  f"{_fmt_ts(min(ts))[:10]} ~ {_fmt_ts(max(ts))[:10]}")
+                  f"{_fmt_ts(min(ts))[:10]} ~ {_fmt_ts(max(ts))[:10]}"
+                  f"{'（触到页数上限，可能还有更早的）' if truncated else '（已翻到历史尽头）'}")
     if not out and last is not None:
         print(f"[B站] 0 条诊断：code={last.get('code')} message={last.get('message')} "
               f"data_keys={list((last.get('data') or {}).keys())}")
-    return out, last
+    return out, last, truncated
 
 
 def _fetch_bili_favorites(cookies, headers):
@@ -828,7 +838,8 @@ def bilibili_data():
     path = _write_bili_csv(rows)
     span = _span_text(history)
     return jsonify({"ok": True, "count": len(rows), "path": path, "span": span,
-                    "history_count": len(history), "fav_count": len(favorites)})
+                    "history_count": len(history), "fav_count": len(favorites),
+                    "truncated": bool(data.get("truncated"))})
 
 
 @app.route("/api/bilibili-cookie", methods=["POST"])
@@ -862,7 +873,7 @@ def bilibili_cookie():
     except Exception as e:
         return jsonify({"ok": False, "error": f"验证失败：{e}"})
 
-    history, last = _fetch_bili_history(cookies, headers)
+    history, last, truncated = _fetch_bili_history(cookies, headers)
     favorites = _fetch_bili_favorites(cookies, headers)
 
     if not history:
@@ -886,7 +897,9 @@ def bilibili_cookie():
           f"（用户：{username}，跨度 {span or '未知'}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
                     "history_count": len(history), "fav_count": len(favorites),
-                    "span": span, "path": path})
+                    "span": span, "path": path, "truncated": truncated,
+                    "hint": ("已翻到页数上限，B站只放了这些给接口，更早的记录需要更长时间才能取全"
+                             if truncated else "")})
 
 
 IMPORT_REQUIRED = ["title", "platform", "category", "duration_sec", "watched_sec",

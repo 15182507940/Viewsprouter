@@ -10,6 +10,14 @@ echo.
 
 cd /d "%~dp0"
 
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [X] 未找到 Python。请安装 Python 3.9+ 并勾选 "Add Python to PATH"，
+    echo     然后重新运行本脚本。
+    pause
+    exit /b 1
+)
+
 if not exist "..\samples\demo_cocoon.csv" (
     echo [!] 样例数据不存在，正在生成...
     python ..\samples\gen_samples.py
@@ -41,7 +49,9 @@ if not exist ".env" (
 
 echo.
 echo 正在安装依赖...
-pip install -q -r requirements.txt
+rem 必须用 "python -m pip" 而不是裸 pip：裸 pip 可能属于另一个 Python 版本，
+rem 装到别处后 app.py 依旧 import 不到，脚本会误报"关键依赖缺失"。
+python -m pip install -q -r requirements.txt
 if errorlevel 1 (
     echo [X] 依赖安装失败，请手动执行: pip install -r requirements.txt
     echo     常见原因：pip 版本过旧 / 网络不通 / Python 未加入 PATH

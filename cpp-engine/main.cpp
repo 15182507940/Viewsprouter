@@ -96,12 +96,13 @@ int main() {
     // 统计
     map<string, int> catCount;      // 品类 → 记录数
     map<string, int> authorCount;   // 作者 → 记录数
-    int idx_title = -1, idx_author = -1, idx_duration = -1, idx_device = -1;
+    int idx_title = -1, idx_author = -1, idx_duration = -1, idx_device = -1, idx_source = -1;
     for (int i = 0; i < (int)header.size(); i++) {
         if (header[i] == "title") idx_title = i;
         else if (header[i] == "author") idx_author = i;
         else if (header[i] == "duration_sec") idx_duration = i;
         else if (header[i] == "device") idx_device = i;
+        else if (header[i] == "source") idx_source = i;
     }
     // 有 author 列（B站真实数据）就用它；没有则退回 title 的 '#' 前缀（样例数据）
     bool useAuthorCol = (idx_author >= 0);
@@ -111,7 +112,7 @@ int main() {
 
     // 原「看完率 / 收藏观看差」已删除：两者都依赖观看进度(progress)，
     // 而 B站/抖音的历史接口不保证给出可靠进度，算出来会失真（曾出现全 0%）。
-    int total = 0, nightCount = 0, saveCount = 0;
+    int total = 0, nightCount = 0, saveCount = 0, historyCount = 0;
     int idx_watched = -1;
     for (int i = 0; i < (int)header.size(); i++) if (header[i] == "watched_sec") idx_watched = i;
     (void)idx_watched;
@@ -132,9 +133,14 @@ int main() {
             authorCount[(h == string::npos) ? t : t.substr(0, h)]++;
         }
 
+        // 收藏夹条目只代表「兴趣」，不代表「看」：时段与收藏率只统计历史记录，
+        // 否则收藏夹一次性倒进来会把深夜占比和收藏率一起带偏。
+        bool isHistory = (idx_source < 0) || ((int)f.size() > idx_source && f[idx_source] != "fav");
+        if (isHistory) historyCount++;
+
         // 时段：watched_at 形如 "2026-09-01 22:05:13"，取第 11-12 位为小时
         const string& wt = f[idx_watched_at];
-        if (wt.size() >= 13) {
+        if (isHistory && wt.size() >= 13) {
             int hour = (wt[11] - '0') * 10 + (wt[12] - '0');
             if (hour >= 22 || hour <= 2) nightCount++;
         }
@@ -147,7 +153,7 @@ int main() {
             string name = deviceName(atoi(f[idx_device].c_str()));
             if (!name.empty()) deviceCount[name]++;
         }
-        if (f[idx_saved] == "1") saveCount++;
+        if (isHistory && f[idx_saved] == "1") saveCount++;
     }
 
     if (total == 0) {
@@ -182,13 +188,14 @@ int main() {
     for (int i = 0; i < 3 && i < (int)authorSorted.size(); i++) top3 += authorSorted[i].first;
     double repeatRate = (double)top3 / total;
 
-    // 4. 深夜占比
-    double nightRatio = (double)nightCount / total;
+    // 4. 深夜占比（分母是历史记录数，不含收藏夹条目）
+    double nightRatio = (historyCount > 0) ? (double)nightCount / historyCount : 0.0;
 
     // 5. 收藏率（收藏过的记录占比）
     //    原「看完率」已删除：B站/抖音的历史接口都不给可靠的观看进度，
     //    用 progress>=95% 判定看完会得出 0% 这种失真的结论，宁可不报。
-    double saveRate = (double)saveCount / total;
+    double saveRate = (historyCount > 0) ? (double)saveCount / historyCount : 0.0;
+    if (saveRate > 1.0) saveRate = 1.0;
 
     // 输出 JSON
     printf("{");
@@ -198,6 +205,7 @@ int main() {
     printf("\"night_ratio\":%.4f,", nightRatio);
     printf("\"save_rate\":%.4f,", saveRate);
     printf("\"total\":%d,", total);
+    printf("\"history_count\":%d,\"fav_count\":%d,", historyCount, total - historyCount);
     printf("\"author_count\":%d,", (int)authorCount.size());
 
     // 采集时间跨度（天）

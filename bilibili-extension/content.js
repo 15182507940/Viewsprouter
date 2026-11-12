@@ -14,8 +14,8 @@
     favItems: "https://api.bilibili.com/x/v3/fav/resource/list?media_id=",
   };
   const PS = 30;         // B站上限 30，传 50 会 -400
-  const MAX_PAGES = 60;  // 最多 1800 条；翻到没有下一页为止
-  const PAGE_DELAY = 180; // 每页之间稍等，避免触发风控
+  const MAX_PAGES = 200;  // 保险丝，不是目标：翻到没有下一页为止（原来 60 页会被截断）
+  const PAGE_DELAY = 150; // 每页之间稍等，避免触发风控
   const KEEP_BIZ = ["archive", "pgc"];  // 只留稿件视频与剧集，直播/专栏没有时长
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -65,6 +65,7 @@
   async function fetchHistory() {
     const records = [];
     const seen = new Set();
+    const state = { truncated: false };
     let max = 0, viewAt = 0, business = "";
     let lastCode = null, lastMsg = "";
 
@@ -72,14 +73,26 @@
       let url = API.history + "?max=" + max + "&view_at=" + viewAt + "&ps=" + PS;
       if (business) url += "&business=" + encodeURIComponent(business);
 
-      let j;
-      try {
-        const r = await fetch(url, { credentials: "include" });
-        j = await r.json();
-      } catch (e) {
-        log("history 请求异常: " + e);
+      let j = null, retry = 0;
+      while (retry <= 2) {
+        try {
+          const r = await fetch(url, { credentials: "include" });
+          j = await r.json();
+        } catch (e) {
+          log("history 请求异常: " + e);
+          j = null;
+          break;
+        }
+        // -352 风控 / -799 太频繁：退避后重试同一页，别把已经翻到的整段丢掉
+        if (j && (j.code === -352 || j.code === -799) && retry < 2) {
+          retry++;
+          log("触发风控 code=" + j.code + "，等 " + (1500 * retry) + "ms 重试第" + (page + 1) + "页");
+          await sleep(1500 * retry);
+          continue;
+        }
         break;
       }
+      if (!j) break;
       lastCode = j.code;
       lastMsg = j.message || "";
 
@@ -103,17 +116,20 @@
 
       const c = j.data.cursor || {};
       if (!c.max && !c.view_at) break;   // 没有下一页游标，结束
-      max = Number(c.max) || 0;
+      if (page === MAX_PAGES - 1) { state.truncated = true; break; }  // 撞到保险丝，后面还有      max = Number(c.max) || 0;
       viewAt = Number(c.view_at) || 0;
       business = c.business || "";
-      if (page % 5 === 4) log("已翻 " + (page + 1) + " 页，累计 " + records.length + " 条，继续…");
+      if (page % 10 === 9) log("已翻 " + (page + 1) + " 页，累计 " + records.length + " 条，继续…");
       await sleep(PAGE_DELAY);
     }
 
     if (!records.length) {
       log("history 最终 0 条；最后 code=" + lastCode + " message=" + lastMsg +
           "（-101 未登录 / -400 参数错误 / -352 风控）");
+    } else {
+      log("history 结束：" + records.length + " 条" + (state.truncated ? "（撞到页数上限，可能还有更早的）" : "（已翻到尽头）"));
     }
+    records.truncated = state.truncated;
     return records;
   }
 
@@ -202,6 +218,7 @@
     const data = {
       source: "bilibili", collected_at: new Date().toISOString(),
       history: history, favorites: favorites,
+      truncated: !!history.truncated,
       stats: { history_count: history.length, fav_count: favorites.length, span: spanTxt },
     };
 

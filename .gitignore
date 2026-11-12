@@ -12,3 +12,9 @@ minibuddy/workspace/
 cpp-engine/engine.exe
 cpp-engine/*.o
 cpp-engine/*.obj
+
+# 第三方工具（仅本地参考，含伪造签名实现，严禁进提交物与分发包）
+新增工具/
+
+# 工作区记忆（本地用，不属于源码）
+.workbuddy/

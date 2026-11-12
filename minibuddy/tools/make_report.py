@@ -97,7 +97,7 @@ class MakeReport(Tool):
         device_dist = m.get("device_dist") or {}
         device_line = ""
         if device_dist:
-            device_line = ("<p style=\"font-size:12.5px;color:#6b7280;margin-top:4px\">观看设备："
+            device_line = ("<p style=\"font-size:12.5px;color:#4b5563;margin-top:4px\">观看设备："
                            + " · ".join(f"{k} {v*100:.0f}%" for k, v in device_dist.items()) + "</p>")
 
         rows = ""
@@ -115,14 +115,14 @@ class MakeReport(Tool):
         plan_items = "".join(f"<li>{p}</li>" for p in plan)
         res_items = "".join(
             f"<li><b>{r.get('who','')}</b>：{r.get('what','')} "
-            f'<span style="color:#6b7280">({r.get("why","")})</span></li>'
+            f'<span style="color:#4b5563">({r.get("why","")})</span></li>'
             for r in resources
         )
 
         style = """
         body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}
         .sheet{max-width:680px;margin:0 auto;background:#fff;border-radius:12px;padding:36px 40px;box-shadow:0 10px 30px rgba(0,0,0,.08)}
-        h3{margin:0 0 6px;font-size:22px} .meta{font-size:12.5px;color:#6b7280;margin-bottom:20px}
+        h3{margin:0 0 6px;font-size:22px} .meta{font-size:12.5px;color:#4b5563;margin-bottom:20px}
         h4{font-size:15px;margin:22px 0 10px;border-left:3px solid #059669;padding-left:8px}
         table{width:100%;border-collapse:collapse;font-size:14px}
         td{padding:6px 6px;border-bottom:1px solid #e5e7eb}
@@ -131,17 +131,17 @@ class MakeReport(Tool):
         .bar.warn>i{background:#d97706}
         .num{width:60px;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
         .worst{display:inline-block;margin-left:6px;font-size:10px;color:#b45309;background:#fef3c7;border-radius:99em;padding:1px 7px;font-weight:400}
-        .src{font-size:11.5px;color:#9ca3af;margin-top:10px}
+        .src{font-size:12px;color:#5f6773;margin-top:10px}
         .self-note{margin:10px 0 4px;padding:10px 12px;background:#f6f8fb;border:1px solid #e4e8ef;border-left:3px solid #0f8f7e;border-radius:8px}
         .self-note b{font-size:12px;color:#1f2937}
         .self-note ul{margin:6px 0 0;padding-left:16px}
         .self-note li{font-size:12.5px;color:#4b5563;line-height:1.7}
         .insight{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
-        .tag{display:inline-block;background:#10b98122;color:#059669;font-size:10.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
+        .tag{display:inline-block;background:#10b98133;color:#6ee7b7;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
         ul.plan li{padding:8px 0 8px 20px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.6;position:relative}
         ul.plan li:before{content:"";position:absolute;left:2px;top:14px;width:7px;height:7px;border-radius:50%;background:#059669}
-        .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11px;color:#9ca3af}
+        .foot{margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:11.5px;color:#5f6773}
         .radar{display:flex;justify-content:center;margin:8px 0}"""
 
         ident_parts = [x.strip() for x in (identity or "").split("；") if x.strip()]
@@ -166,18 +166,18 @@ class MakeReport(Tool):
 
 <h4>二、数据画像（客观事实）</h4>
 <table>{rows}</table>
-<p style="font-size:12.5px;color:#6b7280;margin-top:8px">品类分布：{dist_str}</p>
+<p style="font-size:12.5px;color:#4b5563;margin-top:8px">品类分布：{dist_str}</p>
 {device_line}
-<p style="font-size:12.5px;color:#6b7280;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
-<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#6b7280"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
+<p style="font-size:12.5px;color:#4b5563;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
+<p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
 <p class="src">{src_line}</p>
 
-<h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#a78bfa;border:1px solid #a78bfa55;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
+<h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
 <div class="insight"><span class="tag">AI 推断</span>{psych}</div>
 
 <h4>四、破壁方案（可直接照做）</h4>
 <ul class="plan">{plan_items}</ul>
-<p style="font-size:12px;color:#6b7280;margin:10px 0 4px">配套资源推荐：</p>
+<p style="font-size:12px;color:#4b5563;margin:10px 0 4px">配套资源推荐：</p>
 <ul class="plan">{res_items}</ul>
 
 <div class="foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>

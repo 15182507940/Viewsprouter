@@ -19,6 +19,9 @@
 """
 import json
 import os
+import socket
+import threading
+import time
 import urllib.request
 
 import cdp
@@ -43,7 +46,12 @@ def find_browsers():
 
 
 def read_endpoint(profile_dir):
-    """读 profile 下的 DevToolsActivePort，返回 {'url','port'} 或 None。"""
+    """读 profile 下的 DevToolsActivePort，返回 {'url','port','browser'} 或 None。
+
+    注意：`edge://inspect` 授权出来的调试端口**不提供 /json/* 这些 HTTP 端点**
+    （一律 404），所以不能用 /json/version 判断是否可用——那样永远判定未开启。
+    这里只做端口连通性探测，路由格式由文件本身保证。
+    """
     path = os.path.join(profile_dir, "DevToolsActivePort")
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -52,16 +60,25 @@ def read_endpoint(profile_dir):
         route = lines[1].strip() if len(lines) > 1 else ""
     except Exception:
         return None
-    if not (0 < port < 65536) or not route.startswith("/devtools/browser"):
+    if not (0 < port < 65536):
         return None
+    if not route.startswith("/devtools/browser"):
+        return None
+    # 端口关闭 = 文件是上次的残留
     try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/json/version" % port, timeout=2) as r:
-            info = json.loads(r.read().decode())
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.8)
+        s.shutdown(socket.SHUT_RDWR)   # 立刻断，别占住这个一次性的调试端口
+        s.close()
+        alive = True
     except Exception:
-        return None       # 文件是上次的残留，端口已经不在了
+        alive = False
+    if not alive:
+        return None
+    # 这里不再请求 /json/version：该端点在这个授权端口上一律 404，而且每次
+    # 请求都会占住「一次只服务一条连接」的调试端口，白白拉长后续握手时间。
+    label = "Edge" if "Edge" in profile_dir else ("Chrome" if "Chrome" in profile_dir else "")
     return {"url": "ws://127.0.0.1:%d%s" % (port, route),
-            "port": port, "browser": info.get("Browser", "")}
-
+            "port": port, "browser": label}
 
 # ---------------------------------------------------------------- 页面内脚本
 # 在抖音页面主世界执行：签名由页面自己的 SDK 负责，这里只调它自己的接口。
@@ -71,58 +88,82 @@ _COLLECT_JS = r"""
   const api = async (u) => {
     const r = await fetch(u, { credentials: 'include' });
     const t = await r.text();
-    try { return JSON.parse(t); } catch (e) { return { __raw: String(t).slice(0, 120) }; }
+    try { return JSON.parse(t); } catch (e) { return { __raw: String(t).slice(0, 300) }; }
   };
   const num = v => (typeof v === 'number' && isFinite(v)) ? v : 0;
-
-  let me = null;
-  try {
-    const j = await api('https://www.douyin.com/aweme/v1/web/user/profile/self/?');
-    if (j && j.user && j.user.sec_uid) me = j.user;
-  } catch (e) {}
-  if (!me) return JSON.stringify({ need_login: true, url: location.href });
-
-  const pages = async (makeUrl, pickList, pickCursor, maxPages, label) => {
-    let out = [], cursor = 0;
-    for (let p = 0; p < maxPages; p++) {
-      let d;
-      try { d = await api(makeUrl(cursor)); } catch (e) { break; }
-      const list = pickList(d) || [];
-      out = out.concat(list);
-      if (!list.length || !d || !d.has_more) break;
-      const next = pickCursor(d);
-      if (!next || next === cursor) break;
-      cursor = next;
-      await sleep(380);
-    }
-    return out;
-  };
-
-  const history = await pages(
-    c => 'https://www.douyin.com/aweme/v1/web/history/read/?count=20&cursor=' + c,
-    d => d && d.aweme_list,
-    d => num(d.max_cursor) || num(d.cursor),
-    12);
-
-  const liked = await pages(
-    c => 'https://www-hj.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id=' +
-         encodeURIComponent(me.sec_uid) + '&count=18&max_cursor=' + c +
-         '&min_cursor=0&publish_video_strategy_type=2',
-    d => d && d.aweme_list,
-    d => num(d.max_cursor),
-    12);
-
-  const favorite = await pages(
-    c => 'https://www-hj.douyin.com/aweme/v1/web/aweme/listcollection/?count=10&cursor=' + c,
-    d => (d && d.aweme_list) || (d && d.collect_list),
-    d => num(d.cursor) || num(d.max_cursor),
-    8);
-
   const pick = (o, path, dflt) => {
     let v = o;
     for (const k of path.split('.')) { if (v == null) break; v = v[k]; }
     return (v === undefined || v === null || v === '') ? dflt : v;
   };
+
+  // 登录判定：这个接口的返回结构会改（user / user_info / 直接给 sec_uid 都见过），
+  // 不能因为它为空就直接判「未登录」。先尽力采集，最后由「一条都没采到」兜底。
+  let me = null, meRaw = '';
+  try {
+    const j = await api('https://www.douyin.com/aweme/v1/web/user/profile/self/?');
+    meRaw = JSON.stringify(j).slice(0, 160);
+    const u = (j && (j.user || j.user_info || j.data)) || null;
+    if (u && (u.sec_uid || u.sec_user_id || u.uid)) me = u;
+  } catch (e) { meRaw = String(e); }
+  let secUid = me ? String(me.sec_uid || me.sec_user_id || '') : '';
+  if (!secUid) {
+    // 个人资料接口经常回 status_code 8（用户未登录），但页面本身明明登录着。
+    // 从页面里的个人主页链接兜底拿 sec_uid，否则点赞列表永远采不到。
+    const m = (document.documentElement.innerHTML || '').match(/\/user\/(MS4wLjABAAAA[\w-]{10,})/);
+    if (m) secUid = m[1];
+  }
+
+  const diag = [];
+  const pages = async (makeUrl, pickList, pickCursor, maxPages, label) => {
+    let out = [], cursor = 0, lastFirst = '', stop = 'max_pages';
+    for (let p = 0; p < maxPages; p++) {
+      let d;
+      try { d = await api(makeUrl(cursor)); } catch (e) { stop = 'error'; diag.push({ label, page: p, err: String(e) }); break; }
+      const list = pickList(d) || [];
+      // 翻页参数不对时接口会反复返回第一页，识别出来立刻停，别空转几十次
+      const firstRaw = list.length ? (list[0].aweme_info || list[0]) : null;
+      const firstId = firstRaw ? String(pick(firstRaw, 'aweme_id', '')) : '';
+      diag.push({ label, page: p, cursor: cursor, got: list.length,
+                  more: d && d.has_more, code: d && d.status_code,
+                  dup: Boolean(firstId && firstId === lastFirst),
+                  date: d && d.aweme_date,
+                  raw: d && d.__raw ? String(d.__raw).slice(0, 260) : undefined,
+                  keys: d ? Object.keys(d).slice(0, 10) : [] });
+      if (firstId && firstId === lastFirst) { stop = 'dup'; break; }
+      lastFirst = firstId;
+      out = out.concat(list);
+      if (!list.length) { stop = 'empty'; break; }
+      if (!d || !d.has_more) { stop = 'end'; break; }   // 接口自己说没有了
+      const next = pickCursor(d);
+      if (!next || next === cursor) { stop = 'no_cursor'; break; }
+      cursor = next;
+      await sleep(260);
+    }
+    diag.push({ label: label, stop: stop, total: out.length });
+    return out;
+  };
+
+  const history = await pages(
+    // 注意是 max_cursor：写成 cursor 接口不认，永远只给第一页
+    c => 'https://www.douyin.com/aweme/v1/web/history/read/?count=20&max_cursor=' + c,
+    d => d && d.aweme_list,
+    d => num(d.max_cursor),
+    120, 'history');
+
+  const liked = secUid ? await pages(
+    c => 'https://www.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id=' +
+         encodeURIComponent(secUid) + '&count=18&max_cursor=' + c +
+         '&min_cursor=0&publish_video_strategy_type=2',
+    d => d && d.aweme_list,
+    d => num(d.max_cursor),
+    60, 'liked') : [];
+
+  const favorite = await pages(
+    c => 'https://www.douyin.com/aweme/v1/web/aweme/listcollection/?count=10&cursor=' + c,
+    d => (d && d.aweme_list) || (d && d.collect_list),
+    d => num(d.cursor) || num(d.max_cursor),
+    30, 'favorite');
 
   const conv = (it, source) => {
     const aw = (it && it.aweme_info) ? it.aweme_info : (it || {});
@@ -132,10 +173,15 @@ _COLLECT_JS = r"""
       const n = t && (t.hashtag_name || t.tag_name || t.tagName);
       if (n) topics.push(String(n).replace(/^#/, ''));
     }
+    // 观看时间：接口给的五花八门，都拿不到就留空。
+    // 绝不能拿 create_time（发布时间）冒充观看时间——那会把「今天看的 2020 年视频」
+    // 记成 2020 年看的，时间分布整段失真。
     let ts = Number(pick(it, 'watch_time', 0)) || Number(pick(it, 'view_time', 0)) ||
-             Number(pick(it, 'last_view_time', 0)) || Number(pick(aw, 'create_time', 0));
+             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0));
     if (ts > 1e12) ts = Math.floor(ts / 1000);
-    const dur = Math.round(Number(pick(aw, 'video.duration', 0)) || Number(pick(aw, 'duration', 0)) / 1000);
+    // 时长：抖音 aweme 的 video.duration 是**毫秒**，直接当秒用会得到 141067 秒这种数
+    const durRaw = Number(pick(aw, 'video.duration', 0)) || Number(pick(aw, 'duration', 0)) || 0;
+    const dur = durRaw > 1000 ? Math.round(durRaw / 1000) : Math.round(durRaw);
     const id = String(pick(aw, 'aweme_id', ''));
     const wc = pick(it, 'watch_completed', null);
     return {
@@ -175,6 +221,24 @@ _COLLECT_JS = r"""
   out.counts = { history: out.records.watch_history.length,
                  liked: out.records.liked_videos.length,
                  favorite: out.records.favorite_videos.length };
+  // 诊断信息：只用于排查接口改版，不影响入库
+  out.diag = diag;
+  out.profileProbe = meRaw;
+  out.secUid = secUid;
+  out.sampleKeys = history.length ? Object.keys(history[0]) : [];
+  out.sampleItem = history.length ? JSON.stringify(history[0]).slice(0, 900) : '';
+
+  // 一条都没采到，才回头看是不是没登录
+  if (!out.counts.history && !out.counts.liked && !out.counts.favorite) {
+    const hasLoginEntry = Array.from(document.querySelectorAll('button,div,span,a'))
+      .some(e => {
+        const t = (e.textContent || '').trim();
+        return (t === '登录' || t === '立即登录' || t === '登录/注册') && (e.offsetWidth || e.offsetHeight);
+      });
+    if (!me || hasLoginEntry) {
+      return JSON.stringify({ need_login: true, url: location.href, probe: meRaw, hasLoginEntry });
+    }
+  }
   return JSON.stringify(out);
 })()
 """
@@ -190,86 +254,206 @@ def _pick_douyin_target(client):
     return None
 
 
-def collect(browser_id=None, open_if_missing=True):
-    """连接用户浏览器并采集。返回 (payload, error, info)。
+# 采集跑在用户自己的浏览器里，结束后要主动把视线送回产品页面，
+# 否则用户会停在抖音页，不知道已经采完了。
+_APP_PAGE_HINTS = ("127.0.0.1:8000", "localhost:8000", "127.0.0.1:5000")
 
-    payload 是归一化后的记录（结构与文件导入一致），可直接喂给 _ingest。
-    """
+
+def _focus_app_page(client):
+    """把浏览器切回本产品页面。成功返回 True。"""
+    try:
+        targets = client.call("Target.getTargets", timeout=10).get("targetInfos", [])
+    except Exception:
+        return False
+    for t in targets:
+        if t.get("type") != "page":
+            continue
+        url = t.get("url") or ""
+        if "douyin.com" in url:
+            continue
+        if not any(h in url for h in _APP_PAGE_HINTS):
+            continue
+        sid = None
+        try:
+            sid = client.call("Target.attachToTarget",
+                              {"targetId": t["targetId"], "flatten": True},
+                              timeout=10)["sessionId"]
+            client.call("Page.bringToFront", {}, sid, timeout=10)
+            return True
+        except Exception:
+            continue
+        finally:
+            if sid:
+                try:
+                    client.call("Target.detachFromTarget", {"sessionId": sid}, timeout=8)
+                except Exception:
+                    pass
+    return False
+
+
+# ---------------------------------------------------------------- 连接复用
+# Chromium 每建立一条新的调试连接，浏览器都会弹一次「允许远程调试」提示。
+# 如果每次接口调用都新连一条，用户就会被弹窗淹没；所以进程内只保留一条连接，
+# 所有请求共用，只有真正断线时才重建。
+_SESSION = {"client": None, "url": "", "lock": threading.Lock()}
+
+
+def drop_session():
+    """丢弃当前连接（断线或状态不可信时调用）。"""
+    with _SESSION["lock"]:
+        client = _SESSION.get("client")
+        _SESSION["client"] = None
+        _SESSION["url"] = ""
+    if client:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _pick_endpoint(browser_id=None):
+    """挑选一个已开启调试的浏览器，返回 (browser, endpoint, error, info)。"""
     browsers = find_browsers()
     if not browsers:
-        return None, "没找到 Edge 或 Chrome", {}
-
+        return None, None, "没找到 Edge 或 Chrome", {"browsers": browsers}
     ready = [b for b in browsers if b["debugging"]]
     if browser_id:
         ready = [b for b in ready if b["id"] == browser_id] or ready
     if not ready:
-        return None, ("还没允许远程调试。请在浏览器里打开 "
-                      "edge://inspect/#remote-debugging 并勾选「允许远程调试」"), \
+        return None, None, ("还没允许远程调试。请在浏览器里打开 "
+                            "edge://inspect/#remote-debugging 并勾选「允许远程调试」"), \
                {"browsers": browsers, "need_debugging": True}
-
-    last_err = ""
     for b in ready:
         ep = read_endpoint(b["dir"])
-        if not ep:
-            continue
+        if ep:
+            return b, ep, None, {}
+    return None, None, "调试端口已失效，请在浏览器里重新勾选「允许远程调试」", {"browsers": browsers}
+
+
+def get_client(browser_id=None):
+    """拿到可用的 CDP 连接（能复用就复用）。返回 (client, browser, endpoint, error, info)。"""
+    b, ep, err, info = _pick_endpoint(browser_id)
+    if err:
+        return None, None, None, err, info
+
+    with _SESSION["lock"]:
+        client = _SESSION.get("client")
+        if client and _SESSION.get("url") == ep["url"]:
+            try:
+                client.call("Browser.getVersion", timeout=6)     # 轻量探活
+                return client, b, ep, None, info
+            except Exception:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                _SESSION["client"] = None
+                _SESSION["url"] = ""
         try:
             client = cdp.CDP(ep["url"])
         except Exception as e:
-            last_err = "连接失败：%s" % e
-            continue
+            return None, None, None, (
+                "浏览器结束了这次调试会话（后端重启、浏览器关闭或手动取消都会这样）。"
+                "请打开 edge://inspect/#remote-debugging 重新勾选「允许远程调试」，"
+                "再点一次「抖音」。原始错误：%s" % e), info
+        _SESSION["client"] = client
+        _SESSION["url"] = ep["url"]
+        return client, b, ep, None, info
 
-        try:
-            target = _pick_douyin_target(client)
-            if not target and not open_if_missing:
-                return None, "浏览器里没有打开抖音页面", {"browser": b["label"]}
-            if not target:
-                created = client.call("Target.createTarget", {"url": _DOUYIN_HOME})
-                tid = created["targetId"]
-                session = client.call("Target.attachToTarget",
-                                      {"targetId": tid, "flatten": True})["sessionId"]
-                client.call("Page.enable", {}, session)
-                # 等首屏与风控组件跑完
-                import time as _t
-                for _ in range(20):
-                    _t.sleep(0.7)
-                    try:
-                        href = client.eval("location.href", session)
-                    except Exception:
-                        continue
-                    if href and "douyin.com" in href:
-                        break
-                _t.sleep(3)
-            else:
-                session = client.call("Target.attachToTarget",
-                                      {"targetId": target["targetId"],
-                                       "flatten": True})["sessionId"]
-                client.call("Page.enable", {}, session)
+
+def _diag_summary(diag):
+    """把逐页诊断压缩成「每个列表为什么停」。用于判断是平台到底了还是我们没抓全。"""
+    out = {}
+    for x in diag or []:
+        if isinstance(x, dict) and x.get("stop"):
+            out[str(x.get("label"))] = {"stop": x["stop"], "total": x.get("total", 0)}
+    return out
+
+
+def collect(browser_id=None, open_if_missing=True):
+    """连接用户浏览器并采集。返回 (payload, error, info)。
+
+    payload 是归一化后的记录（结构与文件导入一致），可直接喂给 _ingest。
+    全程复用同一条 CDP 连接，用完只 detach 会话、不关连接——关掉再连会再弹一次授权。
+    """
+    client, b, ep, err, info = get_client(browser_id)
+    if err:
+        return None, err, info
+
+    session = None
+    created_tid = None          # 由我们新开的抖音标签页，采完要关掉
+    keep_open = False           # 需要用户继续在抖音页操作（登录）时不关
+    dropped = False             # 连接已丢弃时不要再碰它
+    try:
+        target = _pick_douyin_target(client)
+        if not target and not open_if_missing:
+            return None, "浏览器里没有打开抖音页面", {"browser": b["label"]}
+        if not target:
+            created = client.call("Target.createTarget", {"url": _DOUYIN_HOME})
+            tid = created["targetId"]
+            created_tid = tid
+            session = client.call("Target.attachToTarget",
+                                  {"targetId": tid, "flatten": True})["sessionId"]
+            client.call("Page.enable", {}, session)
+            # 等首屏与风控组件跑完
+            for _ in range(20):
+                time.sleep(0.7)
                 try:
-                    client.call("Page.bringToFront", {}, session)
+                    href = client.eval("location.href", session)
                 except Exception:
-                    pass
-
-            raw = client.eval(_COLLECT_JS, session, await_promise=True, timeout=180)
-            data = json.loads(raw) if isinstance(raw, str) else (raw or {})
-
-            if data.get("need_login"):
-                return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
-                       {"browser": b["label"], "need_login": True,
-                        "url": data.get("url", "")}
-
-            counts = data.get("counts") or {}
-            total = sum(int(counts.get(k) or 0) for k in counts)
-            if not total:
-                return None, ("接口没有返回记录。可能账号里没有观看历史，"
-                              "或页面被风控，可改用「导入记录」"), \
-                       {"browser": b["label"], "counts": counts}
-            return data, None, {"browser": b["label"], "counts": counts, "port": ep["port"]}
-        except Exception as e:
-            last_err = "%s 采集出错：%s" % (b["label"], e)
-        finally:
+                    continue
+                if href and "douyin.com" in href:
+                    break
+            time.sleep(3)
+        else:
+            session = client.call("Target.attachToTarget",
+                                  {"targetId": target["targetId"],
+                                   "flatten": True})["sessionId"]
+            client.call("Page.enable", {}, session)
             try:
-                client.close()
+                client.call("Page.bringToFront", {}, session)
             except Exception:
                 pass
 
-    return None, last_err or "连接浏览器失败", {"browsers": browsers}
+        raw = client.eval(_COLLECT_JS, session, await_promise=True, timeout=180)
+        data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+
+        if data.get("need_login"):
+            keep_open = True      # 让用户留在抖音页扫码登录
+            return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
+                   {"browser": b["label"], "need_login": True,
+                    "url": data.get("url", "")}
+
+        counts = data.get("counts") or {}
+        total = sum(int(counts.get(k) or 0) for k in counts)
+        if not total:
+            return None, ("接口没有返回记录。可能账号里没有观看历史，"
+                          "或页面被风控，可改用「导入记录」"), \
+                   {"browser": b["label"], "counts": counts}
+        return data, None, {"browser": b["label"], "counts": counts, "port": ep["port"],
+                            "diag": data.get("diag"), "profile": data.get("profileProbe"),
+                            "stop": _diag_summary(data.get("diag")),
+                            "sampleKeys": data.get("sampleKeys"),
+                            "sampleItem": data.get("sampleItem"),
+                            "secUid": data.get("secUid", "")}
+    except Exception as e:
+        dropped = True
+        drop_session()          # 连接状态已不可信，丢掉，下次重连
+        return None, "%s 采集出错：%s" % (b["label"], e), {"browser": b["label"]}
+    finally:
+        if session:
+            try:
+                client.call("Target.detachFromTarget", {"sessionId": session}, timeout=15)
+            except Exception:
+                pass
+        if not dropped:
+            # 采完把浏览器还回产品页：自己开的抖音标签页顺手关掉，
+            # 用户原本就有的页面一律不关，只把视线切回产品页。
+            if created_tid and not keep_open:
+                try:
+                    client.call("Target.closeTarget", {"targetId": created_tid},
+                                timeout=10)
+                except Exception:
+                    pass
+            if not keep_open:
+                _focus_app_page(client)
