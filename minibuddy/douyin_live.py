@@ -82,9 +82,44 @@ def read_endpoint(profile_dir):
 
 # ---------------------------------------------------------------- 页面内脚本
 # 在抖音页面主世界执行：签名由页面自己的 SDK 负责，这里只调它自己的接口。
-_COLLECT_JS = r"""
+# 拆成三段执行（而不是一个大脚本跑到底），后端才能在每页之间更新进度条：
+#   _META_JS     身份探测（登录判定 + sec_uid），秒级
+#   _PAGE_JS     拉一页某个列表，把结果累积在 window.__MW_RAW 里，返回极小的摘要
+#   _FINALIZE_JS 读累积结果做转换/去重/登录判定，返回最终 payload
+
+_META_JS = r"""
 (async () => {
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const api = async (u) => {
+    const r = await fetch(u, { credentials: 'include' });
+    const t = await r.text();
+    try { return JSON.parse(t); } catch (e) { return { __raw: String(t).slice(0, 300) }; }
+  };
+  // 登录判定：这个接口的返回结构会改（user / user_info / 直接给 sec_uid 都见过），
+  // 不能因为它为空就直接判「未登录」，还要靠页面里的个人主页链接兜底。
+  let me = null, meRaw = '';
+  try {
+    const j = await api('https://www.douyin.com/aweme/v1/web/user/profile/self/?');
+    meRaw = JSON.stringify(j).slice(0, 160);
+    const u = (j && (j.user || j.user_info || j.data)) || null;
+    if (u && (u.sec_uid || u.sec_user_id || u.uid)) me = u;
+  } catch (e) { meRaw = String(e); }
+  let secUid = me ? String(me.sec_uid || me.sec_user_id || '') : '';
+  if (!secUid) {
+    const m = (document.documentElement.innerHTML || '').match(/\/user\/(MS4wLjABAAAA[\w-]{10,})/);
+    if (m) secUid = m[1];
+  }
+  const hasLoginEntry = Array.from(document.querySelectorAll('button,div,span,a')).some(e => {
+    const t = (e.textContent || '').trim();
+    return (t === '登录' || t === '立即登录' || t === '登录/注册') && (e.offsetWidth || e.offsetHeight);
+  });
+  return JSON.stringify({ meFound: Boolean(me), secUid: secUid,
+                          hasLoginEntry: hasLoginEntry, probe: meRaw });
+})()
+"""
+
+_PAGE_JS = r"""
+(async () => {
+  const S = __STATE__;
   const api = async (u) => {
     const r = await fetch(u, { credentials: 'include' });
     const t = await r.text();
@@ -96,75 +131,92 @@ _COLLECT_JS = r"""
     for (const k of path.split('.')) { if (v == null) break; v = v[k]; }
     return (v === undefined || v === null || v === '') ? dflt : v;
   };
-
-  // 登录判定：这个接口的返回结构会改（user / user_info / 直接给 sec_uid 都见过），
-  // 不能因为它为空就直接判「未登录」。先尽力采集，最后由「一条都没采到」兜底。
-  let me = null, meRaw = '';
-  try {
-    const j = await api('https://www.douyin.com/aweme/v1/web/user/profile/self/?');
-    meRaw = JSON.stringify(j).slice(0, 160);
-    const u = (j && (j.user || j.user_info || j.data)) || null;
-    if (u && (u.sec_uid || u.sec_user_id || u.uid)) me = u;
-  } catch (e) { meRaw = String(e); }
-  let secUid = me ? String(me.sec_uid || me.sec_user_id || '') : '';
-  if (!secUid) {
-    // 个人资料接口经常回 status_code 8（用户未登录），但页面本身明明登录着。
-    // 从页面里的个人主页链接兜底拿 sec_uid，否则点赞列表永远采不到。
-    const m = (document.documentElement.innerHTML || '').match(/\/user\/(MS4wLjABAAAA[\w-]{10,})/);
-    if (m) secUid = m[1];
-  }
-
-  const diag = [];
-  const pages = async (makeUrl, pickList, pickCursor, maxPages, label) => {
-    let out = [], cursor = 0, lastFirst = '', stop = 'max_pages';
-    for (let p = 0; p < maxPages; p++) {
-      let d;
-      try { d = await api(makeUrl(cursor)); } catch (e) { stop = 'error'; diag.push({ label, page: p, err: String(e) }); break; }
-      const list = pickList(d) || [];
-      // 翻页参数不对时接口会反复返回第一页，识别出来立刻停，别空转几十次
-      const firstRaw = list.length ? (list[0].aweme_info || list[0]) : null;
-      const firstId = firstRaw ? String(pick(firstRaw, 'aweme_id', '')) : '';
-      diag.push({ label, page: p, cursor: cursor, got: list.length,
-                  more: d && d.has_more, code: d && d.status_code,
-                  dup: Boolean(firstId && firstId === lastFirst),
-                  date: d && d.aweme_date,
-                  raw: d && d.__raw ? String(d.__raw).slice(0, 260) : undefined,
-                  keys: d ? Object.keys(d).slice(0, 10) : [] });
-      if (firstId && firstId === lastFirst) { stop = 'dup'; break; }
-      lastFirst = firstId;
-      out = out.concat(list);
-      if (!list.length) { stop = 'empty'; break; }
-      if (!d || !d.has_more) { stop = 'end'; break; }   // 接口自己说没有了
-      const next = pickCursor(d);
-      if (!next || next === cursor) { stop = 'no_cursor'; break; }
-      cursor = next;
-      await sleep(260);
-    }
-    diag.push({ label: label, stop: stop, total: out.length });
-    return out;
+  const itemTs = (it) => {
+    let ts = Number(pick(it, 'watch_time', 0)) || Number(pick(it, 'view_time', 0)) ||
+             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0));
+    if (ts > 1e12) ts = Math.floor(ts / 1000);
+    return ts;
   };
+  // 抖音 web 接口 2024 起要求完整公共参数，只传 count/max_cursor 会回 code 4
+  const BASE = 'device_platform=webapp&aid=6383&channel=channel_pc_web' +
+               '&os_method=1&os_platform=WIN&version_code=170400&version_name=17.4.0';
 
-  const history = await pages(
-    // 注意是 max_cursor：写成 cursor 接口不认，永远只给第一页
-    c => 'https://www.douyin.com/aweme/v1/web/history/read/?count=20&max_cursor=' + c,
-    d => d && d.aweme_list,
-    d => num(d.max_cursor),
-    120, 'history');
+  const src = S.source;
+  const url = src === 'history'
+    ? 'https://www.douyin.com/aweme/v1/web/history/read/?' + BASE +
+      '&count=20&max_cursor=' + S.cursor
+    : src === 'liked'
+    ? 'https://www.douyin.com/aweme/v1/web/aweme/favorite/?' + BASE +
+      '&sec_user_id=' + encodeURIComponent(S.secUid || '') + '&count=18&max_cursor=' + S.cursor +
+      '&min_cursor=0&publish_video_strategy_type=2'
+    : 'https://www.douyin.com/aweme/v1/web/aweme/listcollection/?' + BASE +
+      '&count=10&cursor=' + S.cursor;
 
-  const liked = secUid ? await pages(
-    c => 'https://www.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id=' +
-         encodeURIComponent(secUid) + '&count=18&max_cursor=' + c +
-         '&min_cursor=0&publish_video_strategy_type=2',
-    d => d && d.aweme_list,
-    d => num(d.max_cursor),
-    60, 'liked') : [];
+  window.__MW_RAW = window.__MW_RAW || { history: [], liked: [], favorite: [], diag: [] };
 
-  const favorite = await pages(
-    c => 'https://www.douyin.com/aweme/v1/web/aweme/listcollection/?count=10&cursor=' + c,
-    d => (d && d.aweme_list) || (d && d.collect_list),
-    d => num(d.cursor) || num(d.max_cursor),
-    30, 'favorite');
+  let d;
+  try { d = await api(url); }
+  catch (e) {
+    window.__MW_RAW.diag.push({ label: src, page: S.page, err: String(e) });
+    return JSON.stringify({ stop: 'error', err: String(e) });
+  }
+  const list = src === 'favorite'
+    ? ((d && d.aweme_list) || (d && d.collect_list)) || []
+    : (d && d.aweme_list) || [];
+  const firstRaw = list.length ? (list[0].aweme_info || list[0]) : null;
+  const firstId = firstRaw ? String(pick(firstRaw, 'aweme_id', '')) : '';
 
+  // cutoff 只对「按观看时间倒序返回」的列表安全（观看历史）；点赞/收藏的时间
+  // 不可靠（可能是视频发布时间），所以那两类不做时间过滤。
+  const cutoff = (src === 'history') ? (S.cutoff || 0) : 0;
+  let kept = [], pageMinTs = Infinity;
+  if (cutoff) {
+    for (const it of list) {
+      const ts = itemTs(it);
+      if (ts && ts < cutoff) continue;
+      if (ts && ts < pageMinTs) pageMinTs = ts;
+      kept.push(it);
+    }
+  } else { kept = list; }
+
+  // 停止条件的判定顺序与旧版单脚本一致：
+  // dup（翻页参数不对接口会反复给第一页）→ empty → end → cutoff → no_cursor。
+  let stop = '';
+  if (firstId && firstId === S.lastFirstId) stop = 'dup';
+  else if (!list.length) stop = 'empty';
+  else if (!d || !d.has_more) stop = 'end';
+  else if (cutoff && isFinite(pageMinTs) && pageMinTs < cutoff) stop = 'cutoff';
+
+  const nextCursor = src === 'favorite'
+    ? (num(d && d.cursor) || num(d && d.max_cursor))
+    : num(d && d.max_cursor);
+  if (!stop && (!nextCursor || nextCursor === S.cursor)) stop = 'no_cursor';
+
+  // dup/error 这两页的数据不可信不收；其余（含 end/cutoff/no_cursor）都收
+  if (stop !== 'dup' && stop !== 'error') {
+    window.__MW_RAW[src] = window.__MW_RAW[src].concat(kept);
+  }
+  window.__MW_RAW.diag.push({ label: src, page: S.page, cursor: S.cursor,
+    got: list.length, kept: kept.length, more: d && d.has_more,
+    code: d && d.status_code, msg: d && d.status_msg,
+    dup: Boolean(firstId && firstId === S.lastFirstId),
+    raw: d && d.__raw ? String(d.__raw).slice(0, 260) : undefined });
+
+  return JSON.stringify({ stop: stop, firstId: firstId, nextCursor: nextCursor,
+                          got: list.length, kept: kept.length,
+                          pageMinTs: isFinite(pageMinTs) ? pageMinTs : 0 });
+})()
+"""
+
+_FINALIZE_JS = r"""
+(() => {
+  const RAW = window.__MW_RAW || { history: [], liked: [], favorite: [], diag: [] };
+  const META = __META__;
+  const pick = (o, path, dflt) => {
+    let v = o;
+    for (const k of path.split('.')) { if (v == null) break; v = v[k]; }
+    return (v === undefined || v === null || v === '') ? dflt : v;
+  };
   const conv = (it, source) => {
     const aw = (it && it.aweme_info) ? it.aweme_info : (it || {});
     const st = aw.statistics || {};
@@ -215,31 +267,35 @@ _COLLECT_JS = r"""
       out.records[key].push(r);
     }
   };
-  add('watch_history', 'history', history);
-  add('liked_videos', 'like', liked);
-  add('favorite_videos', 'favorite', favorite);
+  add('watch_history', 'history', RAW.history);
+  add('liked_videos', 'like', RAW.liked);
+  add('favorite_videos', 'favorite', RAW.favorite);
   out.counts = { history: out.records.watch_history.length,
                  liked: out.records.liked_videos.length,
                  favorite: out.records.favorite_videos.length };
-  // 诊断信息：只用于排查接口改版，不影响入库
-  out.diag = diag;
-  out.profileProbe = meRaw;
-  out.secUid = secUid;
-  out.sampleKeys = history.length ? Object.keys(history[0]) : [];
-  out.sampleItem = history.length ? JSON.stringify(history[0]).slice(0, 900) : '';
+  out.diag = RAW.diag;
+  out.profileProbe = META.probe;
+  out.secUid = META.secUid;
+  out.sampleKeys = RAW.history.length ? Object.keys(RAW.history[0]) : [];
+  out.sampleItem = RAW.history.length ? JSON.stringify(RAW.history[0]).slice(0, 900) : '';
 
-  // 一条都没采到，才回头看是不是没登录
+  // 一条都没采到：先分清「真没登录」还是「登录了但接口没给数据」
   if (!out.counts.history && !out.counts.liked && !out.counts.favorite) {
-    const hasLoginEntry = Array.from(document.querySelectorAll('button,div,span,a'))
-      .some(e => {
-        const t = (e.textContent || '').trim();
-        return (t === '登录' || t === '立即登录' || t === '登录/注册') && (e.offsetWidth || e.offsetHeight);
-      });
-    if (!me || hasLoginEntry) {
-      return JSON.stringify({ need_login: true, url: location.href, probe: meRaw, hasLoginEntry });
+    const dbg = { meFound: META.meFound, secUidFound: Boolean(META.secUid),
+                  hasLoginEntry: META.hasLoginEntry, probe: META.probe,
+                  href: location.href, diag: RAW.diag };
+    if (!META.meFound && !META.secUid) {
+      if (META.hasLoginEntry) {
+        return JSON.stringify({ need_login: true, url: location.href,
+                                probe: META.probe, hasLoginEntry: META.hasLoginEntry });
+      }
+      return JSON.stringify({ collect_empty: true, url: location.href, dbg });
     }
+    return JSON.stringify({ collect_empty: true, url: location.href, dbg });
   }
-  return JSON.stringify(out);
+  const res = JSON.stringify(out);
+  try { delete window.__MW_RAW; } catch (e) { window.__MW_RAW = undefined; }
+  return res;
 })()
 """
 
@@ -297,6 +353,18 @@ def _focus_app_page(client):
 # 所有请求共用，只有真正断线时才重建。
 _SESSION = {"client": None, "url": "", "lock": threading.Lock()}
 
+# 一条 CDP 连接同一时刻只能跑一个请求：连点按钮 / 前端重发会让两个采集共用同一条
+# socket，第二个必然报 WinError 10038（在非套接字上操作）或「连接已关闭」。
+# 用一把采集锁把并发请求排队，而不是让它们互相踩。
+_COLLECT_LOCK = threading.Lock()
+
+# 这些错误说明「连接坏了」而不是「数据/权限不对」，值得丢掉连接重连一次再试
+_CONN_ERR_HINTS = (
+    "10038", "10054", "10053", "10060", "非套接字", "连接已关闭",
+    "broken pipe", "connection aborted", "connection reset", "connectionrefused",
+    "websocket", "handshake", "connection is closed", "socket",
+)
+
 
 def drop_session():
     """丢弃当前连接（断线或状态不可信时调用）。"""
@@ -309,6 +377,32 @@ def drop_session():
             client.close()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------- 采集进度
+# 采集要十几秒到一分钟，界面靠轮询这个状态给用户画进度条。
+# B站 Cookie 方式的翻页（app.py）也写同一个状态，前端只认这一个接口。
+_PROGRESS = {"pct": 0, "stage": "", "detail": "", "ts": 0.0, "active": False}
+_PROGRESS_LOCK = threading.Lock()
+
+
+def set_progress(pct, stage, detail=""):
+    with _PROGRESS_LOCK:
+        _PROGRESS.update({"pct": max(0, min(100, int(pct))), "stage": stage,
+                          "detail": detail, "ts": time.time(), "active": True})
+
+
+def finish_progress(ok=True, detail=""):
+    with _PROGRESS_LOCK:
+        _PROGRESS.update({"pct": 100 if ok else _PROGRESS.get("pct", 0),
+                          "stage": "done" if ok else "error",
+                          "detail": detail, "ts": time.time(),
+                          "active": False})
+
+
+def get_progress():
+    with _PROGRESS_LOCK:
+        return dict(_PROGRESS)
 
 
 def _pick_endpoint(browser_id=None):
@@ -370,23 +464,61 @@ def _diag_summary(diag):
     return out
 
 
-def collect(browser_id=None, open_if_missing=True):
+def collect(browser_id=None, open_if_missing=True, days=0):
+    """连接用户浏览器并采集（对外入口：串行执行 + 连接失效自动重连重试）。
+
+    浏览器那条调试连接会被 Edge 在闲置/切页/内存回收时悄悄关掉，此时旧 socket
+    还握在手里，第一次调用必然报 WinError 10038 或「连接已关闭」。以前这种错误
+    直接抛给界面，用户看到的就是「失败 → 弹授权引导」的循环。现在先丢掉坏连接、
+    重连一次再试，绝大多数情况用户完全无感。
+    """
+    if not _COLLECT_LOCK.acquire(timeout=300):
+        return None, "上一次采集还在进行，请等它结束（或几秒后再点一次）", {"busy": True}
+    try:
+        last = (None, "", {})
+        for attempt in (1, 2):
+            payload, err, info = _collect_once(browser_id, open_if_missing, days)
+            if not err:
+                return payload, None, info
+            last = (payload, err, info)
+            low = str(err).lower()
+            if attempt == 1 and any(h in low for h in _CONN_ERR_HINTS):
+                print(f"[抖音·实时] 连接已失效（{err}），丢弃连接重连后重试")
+                drop_session()
+                time.sleep(0.8)
+                continue
+            break
+        return last
+    finally:
+        _COLLECT_LOCK.release()
+
+
+def _collect_once(browser_id=None, open_if_missing=True, days=0):
     """连接用户浏览器并采集。返回 (payload, error, info)。
 
     payload 是归一化后的记录（结构与文件导入一致），可直接喂给 _ingest。
+    days>0 时只采最近 N 天的观看历史（按时间倒序提前终止翻页）。
     全程复用同一条 CDP 连接，用完只 detach 会话、不关连接——关掉再连会再弹一次授权。
     """
     client, b, ep, err, info = get_client(browser_id)
     if err:
         return None, err, info
 
+    try:
+        days_i = int(days or 0)
+    except (TypeError, ValueError):
+        days_i = 0
+    cutoff_ts = int(time.time()) - days_i * 86400 if days_i > 0 else 0
+
     session = None
     created_tid = None          # 由我们新开的抖音标签页，采完要关掉
     keep_open = False           # 需要用户继续在抖音页操作（登录）时不关
     dropped = False             # 连接已丢弃时不要再碰它
     try:
+        set_progress(3, "connect", "正在连接 %s…" % b["label"])
         target = _pick_douyin_target(client)
         if not target and not open_if_missing:
+            finish_progress(False, "浏览器里没有打开抖音页面")
             return None, "浏览器里没有打开抖音页面", {"browser": b["label"]}
         if not target:
             created = client.call("Target.createTarget", {"url": _DOUYIN_HOME})
@@ -396,6 +528,7 @@ def collect(browser_id=None, open_if_missing=True):
                                   {"targetId": tid, "flatten": True})["sessionId"]
             client.call("Page.enable", {}, session)
             # 等首屏与风控组件跑完
+            set_progress(6, "connect", "已打开抖音页面，等它加载…")
             for _ in range(20):
                 time.sleep(0.7)
                 try:
@@ -414,23 +547,104 @@ def collect(browser_id=None, open_if_missing=True):
                 client.call("Page.bringToFront", {}, session)
             except Exception:
                 pass
+        set_progress(9, "connect", "已连上抖音页面")
 
-        raw = client.eval(_COLLECT_JS, session, await_promise=True, timeout=180)
+        # —— 阶段一：身份探测（登录判定 + sec_uid）——
+        set_progress(11, "identity", "正在确认登录状态…")
+        meta = json.loads(client.eval(_META_JS, session, await_promise=True, timeout=30))
+        sec_uid = meta.get("secUid") or ""
+        me_found = bool(meta.get("meFound"))
+        has_login_entry = bool(meta.get("hasLoginEntry"))
+        if not me_found and not sec_uid and has_login_entry:
+            keep_open = True      # 让用户留在抖音页扫码登录
+            finish_progress(False, "抖音还没登录")
+            print(f"[抖音·实时] 判定未登录：probe={str(meta.get('probe'))[:200]} "
+                  f"hasLoginEntry={has_login_entry}")
+            return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
+                   {"browser": b["label"], "need_login": True}
+
+        # —— 阶段二：逐页拉取三个列表（每页更新一次进度）——
+        # exp_pages 是给进度条用的预期页数（抖音 history 接口实测只放行约 490 条≈25 页，
+        # liked 每 18 条一页）。翻超了进度就停在段尾等收尾，不会倒退。
+        client.eval("window.__MW_RAW = undefined; 'ok'", session)
+        SOURCES = [
+            ("history", 120, 25, 13, 55),
+            ("liked",   60, 62, 55, 76),
+            ("favorite", 30, 25, 76, 79),
+        ]
+        labels = {"history": "观看历史", "liked": "喜欢的视频", "favorite": "收藏"}
+        diag_summary = []
+        for src, max_pages, exp_pages, p0, p1 in SOURCES:
+            if src == "liked" and not sec_uid:
+                continue
+            cursor, last_first, page, kept_total = 0, "", 0, 0
+            stop_reason = "max_pages"
+            while page < max_pages:
+                state = {"source": src, "cursor": cursor, "lastFirstId": last_first,
+                         "cutoff": cutoff_ts, "secUid": sec_uid, "page": page}
+                js = _PAGE_JS.replace("__STATE__", json.dumps(state), 1)
+                r = json.loads(client.eval(js, session, await_promise=True, timeout=30))
+                page += 1
+                stop = r.get("stop") or ""
+                if stop == "error":
+                    stop_reason = "error"
+                    break
+                if stop == "dup":
+                    stop_reason = "dup"
+                    break
+                last_first = r.get("firstId") or last_first
+                kept_total += int(r.get("kept") or 0)
+                frac = min(1.0, page / float(exp_pages))
+                set_progress(p0 + (p1 - p0) * frac, src,
+                             "正在读取%s：%d 页 / 约 %d 条" % (labels[src], page, kept_total))
+                if stop:
+                    stop_reason = stop
+                    break
+                cursor = int(r.get("nextCursor") or 0)
+                time.sleep(0.26)   # 与旧版页面内 sleep 等价的礼貌间隔
+            diag_summary.append({"label": src, "stop": stop_reason, "total": kept_total})
+            set_progress(p1, src, "%s读取完成：%d 条" % (labels[src], kept_total))
+
+        # —— 阶段三：转换 / 去重 / 无数据时的登录判定 ——
+        set_progress(82, "convert", "正在整理与去重…")
+        meta_json = json.dumps({"meFound": me_found, "secUid": sec_uid,
+                                "hasLoginEntry": has_login_entry,
+                                "probe": meta.get("probe", "")}, ensure_ascii=False)
+        raw = client.eval(_FINALIZE_JS.replace("__META__", meta_json, 1), session,
+                          await_promise=True, timeout=90)
         data = json.loads(raw) if isinstance(raw, str) else (raw or {})
 
         if data.get("need_login"):
             keep_open = True      # 让用户留在抖音页扫码登录
+            finish_progress(False, "抖音还没登录")
+            print(f"[抖音·实时] 判定未登录：probe={str(data.get('probe'))[:200]} "
+                  f"hasLoginEntry={data.get('hasLoginEntry')}")
             return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
                    {"browser": b["label"], "need_login": True,
                     "url": data.get("url", "")}
 
+        if data.get("collect_empty"):
+            dbg = data.get("dbg") or {}
+            finish_progress(False, "已确认登录但接口一条记录都没返回")
+            print(f"[抖音·实时] 已确认登录但采到 0 条（接口/风控问题）："
+                  f"{json.dumps(dbg, ensure_ascii=False)[:600]}")
+            return None, ("抖音确认你已登录，但接口一条记录都没返回——多半是风控临时拦了接口。"
+                          "可以先在抖音页随便刷几个视频再回来重试；还不行就改用「导入记录」。"), \
+                   {"browser": b["label"], "collect_empty": True, "dbg": dbg}
+
+        # 把逐页诊断合并进 data（接口/页面结构与旧版单脚本保持一致）
+        data["diag"] = list(data.get("diag") or []) + diag_summary
+
         counts = data.get("counts") or {}
         total = sum(int(counts.get(k) or 0) for k in counts)
         if not total:
+            finish_progress(False, "接口没有返回记录")
             return None, ("接口没有返回记录。可能账号里没有观看历史，"
                           "或页面被风控，可改用「导入记录」"), \
                    {"browser": b["label"], "counts": counts}
+        set_progress(90, "ingest", "共 %d 条，正在入库…" % total)
         return data, None, {"browser": b["label"], "counts": counts, "port": ep["port"],
+                            "days": days_i, "cutoff": cutoff_ts,
                             "diag": data.get("diag"), "profile": data.get("profileProbe"),
                             "stop": _diag_summary(data.get("diag")),
                             "sampleKeys": data.get("sampleKeys"),
@@ -439,8 +653,14 @@ def collect(browser_id=None, open_if_missing=True):
     except Exception as e:
         dropped = True
         drop_session()          # 连接状态已不可信，丢掉，下次重连
+        finish_progress(False, str(e)[:120])
         return None, "%s 采集出错：%s" % (b["label"], e), {"browser": b["label"]}
     finally:
+        if session and not dropped:
+            try:
+                client.eval("window.__MW_RAW = undefined", session)
+            except Exception:
+                pass
         if session:
             try:
                 client.call("Target.detachFromTarget", {"sessionId": session}, timeout=15)

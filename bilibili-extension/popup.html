@@ -23,6 +23,15 @@ button.ghost:hover { background: #e8eaed; }
 <body>
 <h3>📺 MiniWorkBuddy B站助手</h3>
 <div id="status" class="status idle">检查中...</div>
+<div style="margin-bottom:10px">
+  <label style="font-size:12px;color:#5f6368;display:block;margin-bottom:4px">采集时间范围</label>
+  <select id="rangeSel" style="width:100%;padding:8px;border:1px solid #dadce0;border-radius:8px;font-size:13px;background:#fff">
+    <option value="7">最近 7 天（最快）</option>
+    <option value="30" selected>最近 30 天（推荐）</option>
+    <option value="90">最近 90 天</option>
+    <option value="0">全部历史（最慢）</option>
+  </select>
+</div>
 <button id="actionBtn">打开B站并采集</button>
 <button id="diagBtn" class="ghost">🔍 测试后端连接</button>
 <div class="info" id="info"></div>

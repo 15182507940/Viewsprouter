@@ -4,6 +4,15 @@ const info = document.getElementById("info");
 const logBox = document.getElementById("logBox");
 const diagBtn = document.getElementById("diagBtn");
 const diagBox = document.getElementById("diag");
+const rangeSel = document.getElementById("rangeSel");
+
+/* 读取/保存采集范围设置 */
+chrome.storage.local.get(["biliDays"], (s) => {
+  if (s.biliDays !== undefined) rangeSel.value = String(s.biliDays);
+});
+rangeSel.addEventListener("change", () => {
+  chrome.storage.local.set({ biliDays: parseInt(rangeSel.value, 10) || 0 });
+});
 
 diagBtn.addEventListener("click", () => {
   diagBox.style.display = "block";

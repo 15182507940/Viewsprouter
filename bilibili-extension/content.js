@@ -62,7 +62,7 @@
     };
   }
 
-  async function fetchHistory() {
+  async function fetchHistory(cutoffTs) {
     const records = [];
     const seen = new Set();
     const state = { truncated: false };
@@ -102,10 +102,13 @@
       if (j.code !== 0 || !list.length) break;
 
       let added = 0;
+      let pageOldest = Infinity;   // 本页所有记录（含被范围过滤掉的）中最旧的查看时间
       for (const it of list) {
         const n = normItem(it);
         if (n.business && KEEP_BIZ.indexOf(n.business) === -1) continue;  // 跳过直播/专栏
         if (!n.title) continue;
+        if (n.view_at && n.view_at < pageOldest) pageOldest = n.view_at;
+        if (cutoffTs && n.view_at && n.view_at < cutoffTs) continue;      // 超出时间范围，丢弃
         const key = n.bvid || (n.title + "@" + n.view_at);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -113,10 +116,16 @@
         added++;
       }
       if (!added) break;
+      // 提前终止：历史按时间倒序返回，本页最旧的记录（含被过滤的）已越过范围，下一页只会更旧
+      if (cutoffTs && pageOldest < cutoffTs) {
+        log("已到达所选时间范围边界，提前结束翻页");
+        break;
+      }
 
       const c = j.data.cursor || {};
       if (!c.max && !c.view_at) break;   // 没有下一页游标，结束
-      if (page === MAX_PAGES - 1) { state.truncated = true; break; }  // 撞到保险丝，后面还有      max = Number(c.max) || 0;
+      if (page === MAX_PAGES - 1) { state.truncated = true; break; }  // 撞到保险丝，后面还有
+      max = Number(c.max) || 0;
       viewAt = Number(c.view_at) || 0;
       business = c.business || "";
       if (page % 10 === 9) log("已翻 " + (page + 1) + " 页，累计 " + records.length + " 条，继续…");
@@ -134,7 +143,7 @@
   }
 
   /* 收藏夹：所有文件夹 + 逐页翻到底（原来只取前 3 个夹的第一页，最多 60 条） */
-  async function fetchFavorites() {
+  async function fetchFavorites(cutoffTs) {
     const items = [];
     const PER_FOLDER = 300;
     try {
@@ -153,6 +162,7 @@
             if (j2.code === 0 && j2.data && j2.data.medias && j2.data.medias.length) {
               ok = true;
               for (const m of j2.data.medias) {
+                if (cutoffTs && (Number(m.fav_time) || 0) && Number(m.fav_time) < cutoffTs) continue;
                 items.push({
                   title: m.title || "",
                   bvid: m.bvid || "",
@@ -178,8 +188,11 @@
     return items;
   }
 
-  async function collect() {
-    const tip = showTip("MiniWorkBuddy 正在检查登录状态...", "#1a73e8");
+  async function collect(days) {
+    days = Number(days) || 0;
+    const cutoffTs = days > 0 ? Math.floor(Date.now() / 1000) - days * 86400 : 0;
+    const rangeTxt = days > 0 ? "最近 " + days + " 天" : "全部历史";
+    const tip = showTip("MiniWorkBuddy 正在检查登录状态...（范围：" + rangeTxt + "）", "#1a73e8");
     const { loggedIn, username, error } = await checkLogin();
     if (!loggedIn) {
       tip.textContent = "还没登录B站。请先登录，登录后刷新本页会自动重新采集。" + (error ? "(" + error + ")" : "");
@@ -192,7 +205,7 @@
     tip.textContent = "已登录：" + username + "，正在采集浏览记录...";
     log("已登录: " + username);
 
-    const history = await fetchHistory();
+    const history = await fetchHistory(cutoffTs);
     const times = history.map((r) => r.view_at).filter((t) => t > 0);
     let spanTxt = "";
     if (times.length) {
@@ -210,7 +223,7 @@
     }
 
     tip.textContent = "浏览记录 " + history.length + " 条，正在获取收藏夹...";
-    const favorites = await fetchFavorites();
+    const favorites = await fetchFavorites(cutoffTs);
     log("收藏夹: " + favorites.length + " 条");
     tip.textContent = "采集完成：" + history.length + " 条浏览 + " + favorites.length + " 条收藏" +
       (spanTxt ? "（" + spanTxt + "）" : "") + "，正在发送给 MiniWorkBuddy...";
@@ -258,7 +271,7 @@
 
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (msg.type === "START_COLLECT") {
-      collect();
+      collect(msg.days);
       sendResponse({ ok: true });
     }
     if (msg.type === "PING") {
@@ -268,13 +281,16 @@
 
   chrome.runtime.sendMessage({ type: "PAGE_READY" });
 
-  /* 自动采集：从 MiniWorkBuddy 点「哔哩哔哩 → 插件方式」跳过来时带 ?minibuddy=auto，
+  /* 自动采集：从 MiniWorkBuddy 点「哔哩哔哩 → 插件方式」跳过来时带 ?minibuddy=auto&days=N，
      进来就自己采集，不需要用户再去点浏览器右上角的插件图标。
+     时间范围 days 从 URL 读取（7/30/90/0=全部），没有参数时默认最近 30 天。
      用 sessionStorage 打标记：采成功后刷新页面不会重复采集；未登录失败则不标记，登录后刷新可自动重试。 */
   try {
     if ((location.search || "").indexOf("minibuddy") >= 0 && sessionStorage.getItem("mw_auto_done") !== "1") {
-      log("检测到自动采集参数，1.2 秒后开始");
-      setTimeout(function () { collect(); }, 1200);
+      var autoDays = parseInt(new URLSearchParams(location.search).get("days"), 10);
+      if (isNaN(autoDays)) autoDays = 30;   // 没带参数按最近 30 天，避免全量采集太慢
+      log("检测到自动采集参数（范围：" + (autoDays > 0 ? "最近 " + autoDays + " 天" : "全部") + "），1.2 秒后开始");
+      setTimeout(function () { collect(autoDays); }, 1200);
     }
   } catch (e) {}
 })();

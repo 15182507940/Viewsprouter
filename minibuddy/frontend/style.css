@@ -213,6 +213,21 @@ body {
 .source-txt b { font-size: 14px; font-weight: 700; color: var(--text); letter-spacing: 0.2px; }
 .source-txt em { font-style: normal; font-size: 11.5px; color: var(--faint); margin-top: 1px; }
 
+/* 采集时间范围下拉（放在哔哩哔哩按钮内，阻止点击冒泡触发采集） */
+#biliRange {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+#biliRange:hover { border-color: var(--accent); }
+
 .link-btn {
   margin-top: 8px;
   padding: 0;
@@ -690,6 +705,36 @@ body {
 .modal-btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
 .modal-btn.primary:hover { background: var(--accent-hover); }
 
+/* B站采集：时间范围选择弹窗 */
+.bili-modal-body { white-space: normal; }
+.bili-lead { margin: 0 0 12px; font-size: 13px; color: var(--muted); line-height: 1.7; }
+.bili-lead b { color: var(--text); }
+.range-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.range-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 12px 14px; border: 1.5px solid var(--line-strong); border-radius: 10px;
+  background: #fff; cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.range-card b { font-size: 14px; font-weight: 700; color: var(--text); }
+.range-card em { font-style: normal; font-size: 11.5px; color: var(--faint); }
+.range-card:hover { border-color: var(--accent); }
+.range-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, #fff);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.range-card.active::after {
+  content: "✓ 已选";
+  font-size: 11px; font-weight: 600; color: var(--accent); margin-top: 2px;
+}
+.bili-actions { justify-content: space-between; align-items: center; }
+.bili-methods { display: flex; gap: 10px; }
+@media (max-width: 560px) {
+  .range-grid { grid-template-columns: 1fr; }
+  .bili-actions { flex-direction: column; align-items: stretch; gap: 10px; }
+  .bili-methods { flex-direction: column; }
+}
+
 /* 抖音弹窗里的「不装插件」备用路径 */
 .dy-alt {
   margin-top: 10px;
@@ -854,3 +899,21 @@ ul.plan li::before {
 .badge { color: var(--muted); }
 
 .msg-body p.typing { color: var(--muted); }
+
+/* ---------- 采集进度条 ---------- */
+.prog-track {
+  display: block; height: 8px; border-radius: 99px;
+  background: rgba(0, 0, 0, 0.08); overflow: hidden; margin: 6px 0 4px;
+}
+.prog-fill {
+  display: block; height: 100%; width: 0%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent), #46b39a);
+  transition: width 0.5s ease;
+}
+.prog-meta {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  font-size: 12px; color: var(--faint);
+}
+.prog-pct { font-weight: 700; color: var(--accent); flex: none; }
+.prog-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

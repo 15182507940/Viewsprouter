@@ -129,16 +129,46 @@
 
   var num = function (v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; };
 
-  function fetchPages(url, pickList, pickCursor, maxPages, label) {
+  // 采集时间范围（天）：0 = 全部。MiniWorkBuddy 页面复制脚本时会把所选范围写进 __MW_DAYS__。
+  var DAYS = (typeof window.__MW_DAYS__ === 'number' && window.__MW_DAYS__ > 0) ? window.__MW_DAYS__ : 0;
+  var CUTOFF_TS = DAYS > 0 ? Math.floor(Date.now() / 1000) - DAYS * 86400 : 0;
+  if (DAYS > 0) log('只采集最近 ' + DAYS + ' 天的观看历史');
+
+  // 观看时间的取法和归一化保持一致（update_time 是兜底，liked/favorite 不用它过滤）
+  function itemTs(it) {
+    var ts = Number(pick(it, ['watch_time'], 0)) || Number(pick(it, ['view_time'], 0)) ||
+             Number(pick(it, ['last_view_time'], 0)) || Number(pick(it, ['update_time'], 0));
+    if (ts > 1e12) ts = Math.floor(ts / 1000);
+    return ts;
+  }
+
+  function fetchPages(url, pickList, pickCursor, maxPages, label, cutoff) {
     var out = [], cursor = 0, p = 0;
     function step() {
       if (p++ >= maxPages) return Promise.resolve(out);
       var u = url(cursor);
       return apiJson(u).then(function (d) {
         var list = pickList(d) || [];
+        // 时间范围过滤 + 提前终止（观看历史按时间倒序返回，本页最旧的都已越界就停）
+        var pageMinTs = Infinity;
+        if (cutoff) {
+          var kept = [];
+          for (var i = 0; i < list.length; i++) {
+            var ts = itemTs(list[i]);
+            if (ts && ts < cutoff) continue;
+            if (ts && ts < pageMinTs) pageMinTs = ts;
+            kept.push(list[i]);
+          }
+          list = kept;
+        }
         out = out.concat(list);
         if (list.length) log(label + ' ' + out.length + ' 条');
+        if (cutoff && list.length === 0) return out;   // 整页都越界了，后面只会更旧
         if (!list.length || !d || !d.has_more) return out;
+        if (cutoff && isFinite(pageMinTs) && pageMinTs < cutoff) {
+          log(label + ' 已到达时间范围边界，提前结束');
+          return out;
+        }
         var next = pickCursor(d);
         if (!next || next === cursor) return out;
         cursor = next;
@@ -153,17 +183,21 @@
 
   function collect(secUid) {
     var result = { history: [], liked: [], favorite: [] };
+    // 2024 起抖音 web 接口要求完整公共参数，只传 count/cursor 会回 code 4
+    var BASE = 'device_platform=webapp&aid=6383&channel=channel_pc_web' +
+               '&os_method=1&os_platform=WIN&version_code=170400&version_name=17.4.0';
     return fetchPages(
-      function (c) { return 'https://www.douyin.com/aweme/v1/web/history/read/?count=20&cursor=' + c; },
+      function (c) { return 'https://www.douyin.com/aweme/v1/web/history/read/?' + BASE +
+                            '&count=20&max_cursor=' + c; },
       function (d) { return d && d.aweme_list; },
       function (d) { return num(d.max_cursor) || num(d.cursor); },
-      12, '观看历史'
+      12, '观看历史', CUTOFF_TS
     ).then(function (h) {
       result.history = h;
       return fetchPages(
         function (c) {
-          return 'https://www-hj.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id=' +
-                 encodeURIComponent(secUid) + '&count=18&max_cursor=' + c +
+          return 'https://www.douyin.com/aweme/v1/web/aweme/favorite/?' + BASE +
+                 '&sec_user_id=' + encodeURIComponent(secUid) + '&count=18&max_cursor=' + c +
                  '&min_cursor=0&publish_video_strategy_type=2';
         },
         function (d) { return d && d.aweme_list; },
@@ -173,7 +207,8 @@
     }).then(function (l) {
       result.liked = l;
       return fetchPages(
-        function (c) { return 'https://www-hj.douyin.com/aweme/v1/web/aweme/listcollection/?count=10&cursor=' + c; },
+        function (c) { return 'https://www.douyin.com/aweme/v1/web/aweme/listcollection/?' + BASE +
+                              '&count=10&cursor=' + c; },
         function (d) { return (d && d.aweme_list) || (d && d.collect_list); },
         function (d) { return num(d.cursor) || num(d.max_cursor); },
         8, '收藏'

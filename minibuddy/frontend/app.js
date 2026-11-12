@@ -216,27 +216,87 @@
     return ok;
   }
 
-  biliBtn.addEventListener("click", async () => {
-    if (!checkPrivacy()) return;
-    currentSample = "bilibili";
-    biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
-    const method = confirm(
-      "选择获取方式：\n\n" +
-      "「确定」= 浏览器插件（推荐，更安全）\n" +
-      "  数据在浏览器本地处理，不传凭证\n\n" +
-      "「取消」= Cookie 方式（快捷，有风险）\n" +
-      "  需粘贴 SESSDATA，仅供个人使用"
-    );
-    if (method) {
-      window.open("https://www.bilibili.com/?minibuddy=auto", "_blank");
-      pushMsg("agent",
-        "已打开 B站，页面会自动开始采集（约 5~15 秒，历史越多越久），采完自动跳回来，不用再点插件图标。\n\n" +
-        "如果 B站页面没有任何反应，依次检查：\n" +
-        "1️⃣ 是否已登录 B站（未登录会提示登录）\n" +
-        "2️⃣ 插件是否装了 1.2 版（点「🔧 安装插件」看步骤）\n" +
-        "3️⃣ 关掉旧 B站标签页，重新点本按钮");
-      return;
-    }
+  /* ---------- 采集时间范围选择弹窗（B站 / 抖音共用） ---------- */
+  const biliMask = $("biliMask"), biliRangeGrid = $("biliRangeGrid");
+  const biliGoPlugin = $("biliGoPlugin"), biliGoCookie = $("biliGoCookie"), biliCancel = $("biliCancel");
+  const biliGoDy = $("biliGoDy");
+  let biliDays = 30;        // 弹窗里当前选中的范围
+  let rangeSource = "bili"; // 当前弹窗为谁服务："bili" | "dy"
+
+  function biliDaysLabel() {
+    return biliDays > 0 ? "最近 " + biliDays + " 天" : "全部历史";
+  }
+  function openRangeModal(source) {
+    rangeSource = source;
+    const isDy = source === "dy";
+    $("biliTitle").textContent = isDy ? "采集抖音观看记录" : "采集 B站观看记录";
+    $("biliLead").innerHTML = isDy
+      ? "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快。"
+      : "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。";
+    biliGoPlugin.hidden = isDy;
+    biliGoCookie.hidden = isDy;
+    biliGoDy.hidden = !isDy;
+    biliMask.hidden = false;
+    // 每次打开都回到推荐档位，避免上次的选择被忽略
+    biliDays = 30;
+    biliRangeGrid.querySelectorAll(".range-card").forEach(c =>
+      c.classList.toggle("active", c.dataset.days === "30"));
+  }
+  function closeBiliModal() { biliMask.hidden = true; }
+
+  biliRangeGrid.addEventListener("click", (e) => {
+    const card = e.target.closest(".range-card");
+    if (!card) return;
+    biliDays = parseInt(card.dataset.days, 10) || 0;
+    biliRangeGrid.querySelectorAll(".range-card").forEach(c => c.classList.remove("active"));
+    card.classList.add("active");
+  });
+  biliCancel.addEventListener("click", closeBiliModal);
+  biliMask.addEventListener("click", (e) => { if (e.target === biliMask) closeBiliModal(); });
+
+  biliGoPlugin.addEventListener("click", () => {
+    closeBiliModal();
+    $("biliRangeHint").textContent = "采集" + biliDaysLabel();
+    window.open("https://www.bilibili.com/?minibuddy=auto&days=" + biliDays, "_blank");
+    pushMsg("agent",
+      "已打开 B站，开始采集「" + biliDaysLabel() + "」的观看记录（范围越小越快，通常几秒到十几秒），采完自动跳回来，不用再点插件图标。\n\n" +
+      "如果 B站页面没有任何反应，依次检查：\n" +
+      "1️⃣ 是否已登录 B站（未登录会提示登录）\n" +
+      "2️⃣ 插件是否装了 1.2 版（点「🔧 安装插件」看步骤）\n" +
+      "3️⃣ 关掉旧 B站标签页，重新点本按钮");
+  });
+
+  /* ---------- 采集进度条 ----------
+     后端在采集过程中持续更新 /api/collect/progress（连接→登录→逐页拉取→整理→入库），
+     这里在等待消息里画一条真实进度，每 0.7s 轮询一次。返回停止函数。 */
+  function startProgress(p) {
+    p.classList.remove("typing");
+    p.innerHTML =
+      '<span class="prog-track"><span class="prog-fill"></span></span>' +
+      '<span class="prog-meta"><span class="prog-pct">0%</span>' +
+      '<span class="prog-detail">准备采集…</span></span>';
+    const fill = p.querySelector(".prog-fill");
+    const pctEl = p.querySelector(".prog-pct");
+    const detEl = p.querySelector(".prog-detail");
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (stopped) return;
+      try {
+        const d = await fetch(API + "/api/collect/progress", { cache: "no-store" }).then((r) => r.json());
+        if (stopped) return;
+        const pct = Math.max(0, Math.min(100, d.pct || 0));
+        fill.style.width = pct + "%";
+        pctEl.textContent = pct + "%";
+        detEl.textContent = d.detail || "";
+      } catch (e) { /* 轮询失败不打扰采集 */ }
+    }, 700);
+    return () => { stopped = true; clearInterval(timer); };
+  }
+
+  biliGoCookie.addEventListener("click", async () => {
+    closeBiliModal();
+    $("biliRangeHint").textContent = "采集" + biliDaysLabel();
+    const days = biliDays;
     const sessdata = prompt(
       "⚠️ 仅供个人分析使用，风险自担，用完建议换密码\n\n" +
       "方法A（推荐）：从开发者工具获取\n" +
@@ -252,16 +312,18 @@
       "  2. 刷新页面，点任意请求\n" +
       "  3.「标头」→ Request Headers → cookie\n" +
       "  4. 复制整行 cookie 值粘贴到下方\n\n" +
+      "采集范围：" + (days > 0 ? "最近 " + days + " 天" : "全部历史") + "\n\n" +
       "粘贴 SESSDATA 值 或 完整 Cookie 均可：",
       ""
     );
     if (!sessdata) return;
     pushMsg("user", "获取B站数据（Cookie方式）");
     const p = pushMsg("agent", "正在获取你的 B站数据...", true);
+    const stopProg = startProgress(p);
     try {
       const r = await fetch(API + "/api/bilibili-cookie", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessdata }),
+        body: JSON.stringify({ sessdata, days }),
       });
       if (!r.ok) { p.classList.remove("typing"); p.textContent = "后端错误(" + r.status + ")，请确认已重启 run.bat"; return; }
       const ct = r.headers.get("Content-Type") || "";
@@ -281,8 +343,17 @@
     } catch (e) {
       p.classList.remove("typing");
       p.textContent = `请求失败：${e}`;
+    } finally {
+      stopProg();
     }
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
+  });
+
+  biliBtn.addEventListener("click", () => {
+    if (!checkPrivacy()) return;
+    currentSample = "bilibili";
+    biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
+    openRangeModal("bili");
   });
   /* ---------- 抖音扫码采集（浏览器插件协作） ---------- */
   const dyMask = $("dyMask"), dyQr = $("dyQr"), dyQrPh = $("dyQrPh");
@@ -374,8 +445,14 @@
 
   /* 主路径：优先连用户自己已登录的浏览器（它有你真实的登录态，抖音不当它是机器人）。
      连不上才退回弹窗里的授权指引 / 粘贴脚本 / 导入文件。 */
-  douyinBtn.addEventListener("click", async () => {
+  let dyBusy = false;   // 采集进行中，避免连点造成两条采集抢同一条调试连接
+
+  async function douyinStart(days) {
     if (!checkPrivacy()) return;
+    if (dyBusy) {
+      pushMsg("agent", "上一次采集还在跑，等它结束就好（通常十几秒）。");
+      return;
+    }
     dyDone = false;
     dySecs = 0;
     dyAltOpened = false;
@@ -387,12 +464,15 @@
 
     if (live && live.ready) {
       const label = live.ready_label || "浏览器";
-      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据…（采完会自动切回本页，别关标签）`, true);
+      const rangeTxt = days > 0 ? "「最近 " + days + " 天」" : "「全部历史」";
+      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据（范围：${rangeTxt}）…（采完会自动切回本页，别关标签）`, true);
       let decided = false;
+      dyBusy = true;
+      const stopProg = startProgress(p);
       try {
         const r = await fetch(API + "/api/douyin/live/collect", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ browser: live.ready_id || "" }),
+          body: JSON.stringify({ browser: live.ready_id || "", days }),
         });
         const d = await r.json();
         p.classList.remove("typing");
@@ -412,15 +492,26 @@
           applyImported(d, "抖音浏览器采集");
           return;
         }
+        const emsg = String(d.error || "未知原因");
         if (d.need_login) {
           p.textContent = `抖音还没登录。已经在 ${label} 里打开抖音页面了，登录完再点一次「抖音」就行 —— 之后都不用再登录。`;
           return;
         }
-        p.textContent = "自动读取没成功：" + (d.error || "未知原因") +
+        // 连接层临时故障（调试连接被浏览器闲置关掉、重连后仍失败）：不弹授权引导，
+        // 只让用户再点一次——这类错误重连一次基本就好了，弹引导反而把人吓住。
+        if (/非套接字|连接已关闭|10038|10054|10053|10060|连接断开|socket|handshake|还在进行/i.test(emsg)) {
+          p.textContent = "读取时和浏览器的连接断了（程序已自动重连重试过）。\n\n" +
+            "再点一次「抖音」就好，不用重新授权、也不用换浏览器。\n\n原始提示：" + emsg;
+          return;
+        }
+        p.textContent = "自动读取没成功：" + emsg +
           "\n\n下面给你两条备用路径，随便选一条都能拿到数据。";
       } catch (e) {
         p.classList.remove("typing");
         p.textContent = "连接浏览器失败：" + e + "\n下面给你备用路径。";
+      } finally {
+        dyBusy = false;
+        stopProg();
       }
       if (!decided) { /* 继续走兜底 */ }
     }
@@ -452,6 +543,19 @@
       "② 勾上「允许远程调试」\n" +
       "③ 回来再点一次「抖音」\n\n" +
       "之后每次都是点一下就自动读数据。如果不想授权，弹窗下方有「复制采集脚本」，粘一次也行。");
+  }
+
+  douyinBtn.addEventListener("click", () => {
+    if (!checkPrivacy()) return;
+    douyinBtn.classList.add("active"); biliBtn.classList.remove("active");
+    openRangeModal("dy");
+  });
+
+  biliGoDy.addEventListener("click", () => {
+    closeBiliModal();
+    const days = biliDays;
+    $("dyRangeHint").textContent = "采集" + biliDaysLabel();
+    douyinStart(days);
   });
 
   if (dyCancel) {
@@ -486,7 +590,8 @@
       try {
         const r = await fetch((ONLINE ? API : "") + "/douyin_console.js", { cache: "no-store" });
         if (!r.ok) throw new Error("HTTP " + r.status);
-        const text = await r.text();
+        // 把弹窗里选的时间范围写进脚本：控制台脚本读 window.__MW_DAYS__
+        const text = "window.__MW_DAYS__ = " + biliDays + ";\n" + (await r.text());
         let copied = false;
         try {
           await navigator.clipboard.writeText(text);
@@ -681,7 +786,7 @@
   function pushMsg(who, text, typing) {
     const wrap = document.createElement("div");
     wrap.className = "msg " + who;
-    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "信息茧房检测 Agent"}</div><p></p></div>`;
+    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "MiniWorkBuddy"}</div><p></p></div>`;
     const pEl = wrap.querySelector("p");
     pEl.textContent = typing ? "思考中" : text;
     if (typing) pEl.classList.add("typing");
@@ -718,14 +823,25 @@
   }
 
   const TOOL_NAMES = {
+    planner: ["任务拆解", "Agent 自主规划步骤概览"],
     read_records: ["读取观看记录", "解析 CSV 并校验字段"],
     compute_metrics: ["计算五维指标", "调 C++ 引擎批量计算"],
     profile_psych: ["心理画像推断", "结合指标与自述推断心理模式"],
     search_resources: ["检索破壁资源", "匹配 UP 主/关键词/时长"],
     make_chart: ["生成雷达图", "五维健康分 SVG"],
     make_report: ["组装报告", "拼装单文件 HTML"],
+    write_document: ["生成文档", "落盘文档类成品"],
+    create_summary: ["生成摘要", "基于检测结果生成结构化文档"],
+    answer_user: ["回复用户", "直接用文字回答，不生成文件"],
+    ask_user: ["向用户追问", "缺少关键信息，等待用户确认"],
     finish: ["完成", ""],
   };
+
+  /* 把检测前对话里用户说过的话压成任务原话，交给主循环自行理解 */
+  function buildTaskText() {
+    const said = intakeHistory.filter((m) => m.role === "user").map((m) => m.content);
+    return said.slice(-3).join("；");
+  }
 
   /* 把检测前的对话压成一句「用户自述」，写进报告与画像 */
   function buildIdentity() {
@@ -756,7 +872,7 @@
     try {
       resp = await fetch(API + "/api/task", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identity, sample: currentSample }),
+        body: JSON.stringify({ identity, task: buildTaskText(), sample: currentSample }),
       });
     } catch (e) {
       pushMsg("agent", "后端连接失败，切换到 MOCK 模式演示。");

@@ -10,11 +10,15 @@ def plan(llm, task, identity):
         return ["读取记录", "计算六维指标", "心理画像推断", "破壁资源检索", "生成雷达图", "组装报告"]
     try:
         msg = [
-            {"role": "system", "content": "你是信息茧房检测分析师。把用户任务拆成 4-6 个可执行步骤，每步一行，只返回步骤名。"},
+            {"role": "system", "content": (
+                "你是通用任务规划助手。根据用户任务给出 3-6 步执行概览，每步一行，只写步骤名。"
+                "需要产出文件的任务（数据分析/报告/图表/文档）按数据处理到成品交付的顺序规划；"
+                "纯问答类任务直接给「理解需求 → 直接答复用户」即可。不要假设任务一定是某一类。"
+            )},
             {"role": "user", "content": f"身份：{identity}\n任务：{task}"},
         ]
         resp = llm.chat(msg)
         steps = [s.strip().lstrip("0123456789.-) ") for s in resp["content"].split("\n") if s.strip()]
-        return steps or ["读取记录", "计算指标", "心理画像", "破壁检索", "生成报告"]
+        return steps or ["理解需求", "调用工具执行", "交付结果"]
     except Exception:
         return ["读取记录", "计算指标", "心理画像", "破壁检索", "生成报告"]

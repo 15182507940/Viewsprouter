@@ -47,9 +47,9 @@ async function postToBackend(payload) {
   return { ok: false, error: "连不上本地后端（" + lastErr + "）。请确认 run.bat 窗口还开着，且地址栏是 127.0.0.1:8000" };
 }
 
-/* 给 B站标签页发指令；content script 不在就注入后重试一次 */
-function triggerCollect(tabId) {
-  chrome.tabs.sendMessage(tabId, { type: "START_COLLECT" }, function () {
+/* 给 B站标签页发指令；content script 不在就注入后重试一次。days：采集时间范围天数（0=全部） */
+function triggerCollect(tabId, days) {
+  chrome.tabs.sendMessage(tabId, { type: "START_COLLECT", days: days || 0 }, function () {
     if (!chrome.runtime.lastError) return;
     log("页面里没有采集脚本（可能扩展刚更新），正在注入…");
     chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["content.js"] }, function () {
@@ -59,7 +59,7 @@ function triggerCollect(tabId) {
         return;
       }
       setTimeout(function () {
-        chrome.tabs.sendMessage(tabId, { type: "START_COLLECT" }, function () {
+        chrome.tabs.sendMessage(tabId, { type: "START_COLLECT", days: days || 0 }, function () {
           if (chrome.runtime.lastError) log("重试发送失败: " + chrome.runtime.lastError.message);
         });
       }, 600);
@@ -140,11 +140,11 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
 
   if (msg.type === "PAGE_READY") {
     log("B站页面已就绪");
-    chrome.storage.local.get(["biliPending"], function (s) {
+    chrome.storage.local.get(["biliPending", "biliDays"], function (s) {
       if (s.biliPending) {
         chrome.storage.local.remove("biliPending");
         chrome.storage.local.set({ biliStatus: "collecting" });
-        triggerCollect(sender.tab.id);
+        triggerCollect(sender.tab.id, s.biliDays);
       }
     });
     sendResponse({ ok: true });
@@ -218,15 +218,19 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     logs = [];
     log("开始采集...");
     chrome.storage.local.set({ biliStatus: "collecting" });
-    chrome.tabs.query({ url: "*://*.bilibili.com/*" }, function (tabs) {
-      if (tabs.length > 0) {
-        log("找到B站标签页，发送采集指令");
-        triggerCollect(tabs[0].id);
-      } else {
-        log("没有B站标签页，打开并自动采集");
-        chrome.storage.local.set({ biliPending: true });
-        chrome.tabs.create({ url: BILI_AUTO_URL });
-      }
+    chrome.storage.local.get(["biliDays"], function (s) {
+      var days = (s && s.biliDays) || 0;
+      log("采集范围：" + (days > 0 ? "最近 " + days + " 天" : "全部历史"));
+      chrome.tabs.query({ url: "*://*.bilibili.com/*" }, function (tabs) {
+        if (tabs.length > 0) {
+          log("找到B站标签页，发送采集指令");
+          triggerCollect(tabs[0].id, days);
+        } else {
+          log("没有B站标签页，打开并自动采集");
+          chrome.storage.local.set({ biliPending: true });
+          chrome.tabs.create({ url: BILI_AUTO_URL + "&days=" + days });
+        }
+      });
     });
     sendResponse({ ok: true });
   }

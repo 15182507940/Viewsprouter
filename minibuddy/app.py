@@ -41,6 +41,7 @@ from tools.search_resources import SearchResources
 from tools.make_chart import MakeChart
 from tools.make_report import MakeReport
 from tools.office import WriteDocument, CreateSummary
+from tools.answer import AnswerUser, AskUser
 
 SAMPLES = {
     "cocoon": os.path.abspath(os.path.join(HERE, "..", "samples", "demo_cocoon.csv")),
@@ -196,8 +197,12 @@ def _bili_headers():
     }
 
 
-def _fetch_bili_history(cookies, headers):
+def _fetch_bili_history(cookies, headers, cutoff_ts=0):
     """游标翻页拉历史记录（翻到接口没有下一页为止）。
+
+    cutoff_ts：最早允许的查看时间戳（Unix 秒）。0 表示不限制（全量）。
+    B站历史按时间倒序返回，所以一页里最旧的记录都早于 cutoff 时即可提前终止，
+    页数大幅减少——这是"时间范围"提速的关键。
 
     返回 (records, last_resp, truncated)；truncated=True 表示是被页数上限截断的，
     还没翻到真正的历史尽头。
@@ -228,11 +233,17 @@ def _fetch_bili_history(cookies, headers):
             break
 
         added = 0
+        page_oldest = None   # 本页所有记录（含被范围过滤掉的）中最旧的查看时间
         for it in lst:
             h = it.get("history") or {}
             key = h.get("bvid") or (it.get("title", "") + "@" + str(it.get("view_at", "")))
             if key in seen:
                 continue
+            view_ts = it.get("view_at", 0) or 0
+            if view_ts and (page_oldest is None or view_ts < page_oldest):
+                page_oldest = view_ts
+            if cutoff_ts and view_ts and view_ts < cutoff_ts:
+                continue     # 超出时间范围，丢弃（后面的只会更旧）
             seen.add(key)
             out.append({
                 "title": it.get("title", ""),
@@ -244,13 +255,22 @@ def _fetch_bili_history(cookies, headers):
                 "author_mid": it.get("author_mid", 0),
                 "duration": it.get("duration", 0),
                 "progress": it.get("progress", 0),
-                "view_at": it.get("view_at", 0),
+                "view_at": view_ts,
                 "is_fav": it.get("is_fav", 0),
                 "device": h.get("dt", 0),
                 "videos": it.get("videos", 0),
             })
             added += 1
+        # 逐页进度：预期 25 页（30 条/页 ≈ 750 条），翻超就停在段尾
+        frac = min(1.0, (page + 1) / 25.0)
+        douyin_live.set_progress(12 + 40 * frac, "bili_history",
+                                 f"正在读取B站观看历史：{page + 1} 页 / {len(out)} 条")
         if not added:
+            break
+        # 提前终止：列表按时间倒序，本页最旧的记录（含被过滤的）已越过时间范围，
+        # 下一页只会更旧，再翻没有意义
+        if cutoff_ts and page_oldest and page_oldest < cutoff_ts:
+            print(f"[B站] 已到达所选时间范围边界，提前结束翻页（共 {len(out)} 条）")
             break
 
         c = data.get("cursor") or {}
@@ -275,8 +295,11 @@ def _fetch_bili_history(cookies, headers):
     return out, last, truncated
 
 
-def _fetch_bili_favorites(cookies, headers):
-    """抓全部收藏夹的全部条目（原来只取前 3 个夹的第 1 页，最多 60 条）。"""
+def _fetch_bili_favorites(cookies, headers, cutoff_ts=0):
+    """抓全部收藏夹的全部条目（原来只取前 3 个夹的第 1 页，最多 60 条）。
+
+    cutoff_ts：只保留收藏时间不早于该时间戳的条目（与浏览记录口径一致）。
+    """
     import requests
     import time
     items = []
@@ -289,7 +312,7 @@ def _fetch_bili_favorites(cookies, headers):
             return items
         folders = r3["data"]["list"]
         print(f"[B站] 收藏夹数量: {len(folders)}")
-        for folder in folders:
+        for fi, folder in enumerate(folders):
             got = 0
             for pn in range(1, PER_FOLDER // 20 + 1):
                 try:
@@ -303,6 +326,8 @@ def _fetch_bili_favorites(cookies, headers):
                 if r4.get("code") != 0 or not medias:
                     break
                 for m in medias:
+                    if cutoff_ts and (m.get("fav_time", 0) or 0) and m.get("fav_time", 0) < cutoff_ts:
+                        continue     # 超出时间范围的收藏不计入口径
                     items.append({
                         "title": m.get("title", ""),
                         "bvid": m.get("bvid", ""),
@@ -314,6 +339,9 @@ def _fetch_bili_favorites(cookies, headers):
                         "folder": folder.get("title", ""),
                     })
                     got += 1
+                douyin_live.set_progress(55 + 17 * min(1.0, (fi + pn / 15) / max(1, len(folders))),
+                                         "bili_fav",
+                                         f"正在读取收藏夹「{folder.get('title', '')}」：{len(items)} 条")
                 time.sleep(0.12)
             if got:
                 print(f"[B站] 收藏夹「{folder.get('title','')}」{got} 条")
@@ -326,6 +354,7 @@ def _fetch_bili_favorites(cookies, headers):
 app = Flask(__name__, static_folder="frontend", static_url_path="")
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
+LAST_RUN = {"task": "", "summary": ""}  # 跨轮记忆：上一轮任务与结果摘要（多轮上下文）
 PENDING_CONFIRMS = {}  # confirm_id -> {"event": Event, "allow": bool, "message": str}
 CHAT_PENDING = {}      # confirm_id -> {"tool": Tool, "args": dict}（对话里的危险操作）
 CONFIRM_TIMEOUT = 120  # 秒；超时按「取消」处理
@@ -444,6 +473,8 @@ def build_tools(llm):
         "make_report": MakeReport(workspace=WORKSPACE),
         "write_document": WriteDocument(workspace=WORKSPACE),
         "create_summary": CreateSummary(workspace=WORKSPACE),
+        "answer_user": AnswerUser(),
+        "ask_user": AskUser(),
     }
 
 
@@ -480,12 +511,35 @@ def _brief_args(args, limit=200):
     return txt[:limit]
 
 
-def run_agent(task_id, identity, sample, q):
-    """后台线程：跑主循环，事件推入 queue。"""
+def run_agent(task_id, user_task, identity, sample, q):
+    """后台线程：跑主循环，事件推入 queue。
+
+    user_task：用户原话（前端传入）。为空时回落到默认检测任务。
+    """
     path = SAMPLES.get(sample, SAMPLES["cocoon"])
     llm = build_llm()
     tools = build_tools(llm)
     exe = Executor(tools)
+
+    # 任务文本：用户原话优先；带上一轮结果摘要（多轮上下文记忆）
+    base_task = (user_task or "").strip() or f"分析观看记录 {path}"
+    if LAST_RUN["summary"]:
+        task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
+                     f"本轮用户任务：{base_task}")
+    else:
+        task_text = base_task
+
+    # 【规划】先调 planner 生成步骤概览，作为第一条步骤推给前端（仅展示，不锁定执行顺序）
+    try:
+        overview = plan(llm, task_text, identity)
+        q.put(("step_end", {
+            "index": -1, "tool": "planner",
+            "args": _brief_args({"task": base_task}),
+            "summary": " → ".join(overview[:6]),
+            "ok": True, "duration_ms": 0, "data": {"steps": overview},
+        }))
+    except Exception:
+        pass
 
     if getattr(llm, "mock", False):
         try:
@@ -523,29 +577,37 @@ def run_agent(task_id, identity, sample, q):
             chat_contexts[report_id] = dict(ctx)
             q.put(("done", {"summary": summary, "steps": steps, "report_id": report_id}))
         else:
-            # 没有报告就不算完成，让前端明确看到失败原因
-            q.put(("failed", {"message": summary or "流程结束但没有生成报告"}))
+            # 对话类任务（answer_user）没有报告，也正常完成：前端只展示文字结果
+            q.put(("done", {"summary": summary, "steps": steps}))
+        LAST_RUN["task"] = base_task
+        LAST_RUN["summary"] = (summary or "")[:300]
 
     try:
         result = loop_run(
-            task=f"分析观看记录 {path}", identity=identity,
+            task=task_text, identity=identity,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
             on_confirm=lambda msg: _ask_confirm(
                 msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
             ),
         )
-        # 致命错误（数据不可用/步数用尽）或压根没产出报告 → 当作失败，不要发 done
-        if result.get("fatal") or not report_id:
-            q.put(("failed", {"message": result.get("summary") or "任务未完成，未生成报告"}))
+        # 致命错误（数据不可用/步数用尽）→ 当作失败；对话类任务正常结束
+        if result.get("fatal"):
+            q.put(("failed", {"message": result.get("summary") or "任务未完成"}))
             return
-        for m in reversed(result.get("context", [])):
-            d = m.get("content", "")
-            if "report_path" in d:
-                try:
-                    report_id = d.split("report_id")[1].split("'")[1]
-                except Exception:
-                    pass
-                break
+        # 兜底：报告 id 没随 on_step 带出来时，从上下文里找回并补发 done
+        if not report_id:
+            for m in reversed(result.get("context", [])):
+                d = m.get("content", "")
+                if "report_id" in d:
+                    try:
+                        report_id = d.split("report_id")[1].split("'")[1]
+                    except Exception:
+                        continue
+                    if report_id:
+                        chat_contexts[report_id] = dict(ctx)
+                        q.put(("done", {"summary": result.get("summary") or "任务完成",
+                                        "steps": result.get("steps", 0), "report_id": report_id}))
+                    break
     except Exception as e:
         msg = str(e)
         low = msg.lower()
@@ -620,13 +682,14 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
 def create_task():
     data = request.get_json(force=True)
     identity = data.get("identity", "")
+    task = data.get("task", "")          # 用户原话，允许为空
     sample = data.get("sample", "cocoon")
     if sample not in SAMPLES:
         return jsonify({"error": "未知数据源"}), 400
     task_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     q = queue.Queue()
     tasks[task_id] = q
-    threading.Thread(target=run_agent, args=(task_id, identity, sample, q), daemon=True).start()
+    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q), daemon=True).start()
     return jsonify({"task_id": task_id})
 
 
@@ -691,32 +754,42 @@ def chat():
         step = int(page_state.get("step") or 1)
         sys_prompt = (
             f"{project_ctx}\n\n"
-            "现在处于「检测前的了解阶段」，目标是让用户说清楚两件事："
+            "现在处于「检测前的了解阶段」，最终目标是让用户说清两件事："
             "（1）他对自己现在刷视频/信息摄入状态的自我评价；（2）他希望这个产品帮他达成什么。\n"
-            f"用户刚回答了第 {step} 个问题。请先用一句自然的话回应他（可以引用他自己的原话），"
-            + ("然后追问第 2 个问题：他更想要「少刷一点」还是「刷到的东西真能用上」，给两个选项帮他表达；"
-               "并用半句话说明「不方便答也可以直接开始检测」。"
-               if step < 2 else
-               "然后告诉他情况已经了解，可以挑一个数据来源、点「开始检测」。")
-            + "\n要求：口语化，像朋友聊天，2-3 句、总共不超过 90 字；不要提指标、不要提报告、不要列要点、不要用感叹号堆情绪。"
+            f"用户目前已回答到第 {step} 个问题。\n"
+            "对话规则（重要）：\n"
+            "- 用户说什么就先自然回应什么。他问编程就聊编程，问生活就聊生活，先接住他的话题，"
+            "不要打断、不要每句都把话题拉回检测。\n"
+            "- 只有当他的话题自然告一段落、且两个信息还没收集齐时，才用一句话轻轻把话题带回"
+            "（比如顺便问问他的情况）；已经收集齐了就不要再追问，提示可以点「开始检测」即可。\n"
+            "- 判断标准：连续两次回复都不该提「检测」「报告」「数据来源」，除非用户自己在问。\n"
+            "要求：口语化，像朋友聊天，2-3 句；不要提指标、不要提报告细节、不要列要点。"
         )
     elif ctx:
         m = ctx["metrics"]
         sys_prompt = (
             f"{project_ctx}\n\n"
             f"{page_status}\n"
+            "以下是之前一次检测留存的资料（仅作背景，不要主动挂在嘴边）：\n"
             f"用户身份：{ctx['identity']}\n"
             f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
             f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
             f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
             f"心理画像：{ctx['psych']}\n"
             f"破壁方案：{'; '.join(ctx['plan'])}\n"
-            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}"
+            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
+            "对话规则（重要）：\n"
+            "- 用户问什么就答什么。他问编程、学习、生活、闲聊，就正常聊，绝不硬扯回检测报告。\n"
+            "- 只有用户主动问到检测相关（指标、画像、报告、建议、自己的观看数据）时，才引用上面的资料，"
+            "并且答得具体、引用真实数字。\n"
+            "- 不要在每次回复结尾都加「要不要看看你的检测报告」这类推销话术。"
         )
     else:
         sys_prompt = (
             f"{project_ctx}\n\n"
-            f"{page_status}可以引导他点「开始检测」。"
+            f"{page_status}\n"
+            "用户还没做过检测。正常聊天即可；只有当他流露出对自己的刷视频习惯、"
+            "信息摄入或专注力好奇时，才顺口提一句「可以选个数据来源点开始检测」。"
         )
     messages = [{"role": "system", "content": sys_prompt}]
     for h in history[-10:]:
@@ -864,6 +937,7 @@ def bilibili_cookie():
 
     headers = _bili_headers()
 
+    douyin_live.set_progress(4, "bili_nav", "正在验证 Cookie…")
     try:
         nav = requests.get("https://api.bilibili.com/x/web-interface/nav", cookies=cookies, headers=headers, timeout=10).json()
         print(f"[B站] nav 返回: code={nav.get('code')}, isLogin={nav.get('data', {}).get('isLogin')}")
@@ -873,8 +947,21 @@ def bilibili_cookie():
     except Exception as e:
         return jsonify({"ok": False, "error": f"验证失败：{e}"})
 
-    history, last, truncated = _fetch_bili_history(cookies, headers)
-    favorites = _fetch_bili_favorites(cookies, headers)
+    # 采集时间范围：days>0 时只取最近 N 天（0 = 全部）
+    try:
+        days = int(data.get("days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    cutoff_ts = (int(datetime.datetime.now().timestamp()) - days * 86400) if days > 0 else 0
+    if days > 0:
+        print(f"[B站] 时间范围：最近 {days} 天（早于 "
+              f"{datetime.datetime.fromtimestamp(cutoff_ts):%Y-%m-%d} 的记录不采集）")
+
+    douyin_live.set_progress(10, "bili_history", "开始读取B站观看历史…")
+    history, last, truncated = _fetch_bili_history(cookies, headers, cutoff_ts=cutoff_ts)
+    douyin_live.set_progress(54, "bili_fav", "开始读取收藏夹…")
+    favorites = _fetch_bili_favorites(cookies, headers, cutoff_ts=cutoff_ts)
+    douyin_live.set_progress(74, "convert", "正在整理数据…")
 
     if not history:
         code = (last or {}).get("code")
@@ -893,6 +980,7 @@ def bilibili_cookie():
     rows = _bili_rows(history, favorites)
     path = _write_bili_csv(rows)
     span = _span_text(history)
+    douyin_live.finish_progress(True, f"采集完成：{len(history)} 条浏览 + {len(favorites)} 条收藏")
     print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行"
           f"（用户：{username}，跨度 {span or '未知'}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
@@ -1156,15 +1244,28 @@ def douyin_live_collect():
     """
     d = request.get_json(force=True) or {}
     browser_id = _clean_text(d.get("browser") or "", 20) or None
-    payload, err, info = douyin_live.collect(browser_id)
+    try:
+        days = max(0, int(d.get("days") or 0))
+    except (TypeError, ValueError):
+        days = 0
+    payload, err, info = douyin_live.collect(browser_id, days=days)
     if err:
         print(f"[抖音·实时] 失败：{err}")
         return jsonify({"ok": False, "error": err, **info})
+    douyin_live.set_progress(93, "ingest", "共 %d 条，正在解析入库…" % (info.get("counts") or {}).get("history", 0))
     stats_rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False), "抖音浏览器采集")
     if err2:
+        douyin_live.finish_progress(False, str(err2)[:120])
         return jsonify({"ok": False, "error": err2, **info})
+    douyin_live.finish_progress(True, "采集完成：%d 条" % stats.get("count", 0))
     print(f"[抖音·实时] {info.get('browser')}：{stats.get('count')} 条入队")
     return jsonify({"ok": True, **info, **stats})
+
+
+@app.route("/api/collect/progress")
+def collect_progress():
+    """采集进度：前端在等待采集返回期间轮询这个接口画进度条。"""
+    return jsonify(douyin_live.get_progress())
 
 
 @app.route("/api/auto-discover", methods=["POST"])
@@ -1238,7 +1339,29 @@ def index():
     return send_from_directory("frontend", "index.html")
 
 
+def _port_in_use(port):
+    """探测本机端口是否已有服务在听（防止双开）。
+
+    Windows 允许两个进程先后绑定同一端口而不报错（Werkzeug 未设独占标志），
+    两个 MiniWorkBuddy 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
+    「时好时坏、改了没生效」。启动前先探一下，直接拒绝双开。
+    """
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.6)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
+    if _port_in_use(port):
+        print(f"⚠️  端口 {port} 已有一个 MiniWorkBuddy 在运行，本次启动取消。")
+        print("    如果页面打不开，先关掉旧的 run.bat 窗口（或结束旧 python 进程）再启动。")
+        try:
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{port}")   # 已有实例能用就直接打开页面
+        except Exception:
+            pass
+        raise SystemExit(0)
     print(f"MiniWorkBuddy 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
     app.run(host="127.0.0.1", port=port, threaded=True)

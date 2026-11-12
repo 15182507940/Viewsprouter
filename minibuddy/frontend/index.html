@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MiniWorkBuddy · 信息茧房检测</title>
-  <link rel="stylesheet" href="style.css?v=20261022f">
+  <link rel="stylesheet" href="style.css?v=20261024f">
 </head>
 <body>
   <div class="app" data-phase="intake">
@@ -21,7 +21,7 @@
         </div>
         <div class="brand-text">
           <h1>MiniWorkBuddy</h1>
-          <p>信息茧房检测 Agent · 先说说你的情况，再出检测报告</p>
+          <p>能干活的学习与效率助手 · 擅长信息摄入分析</p>
         </div>
       </div>
       <div class="topbar-right">
@@ -41,13 +41,13 @@
         <div class="side-block">
           <div class="side-label">1 · 选择数据来源</div>
           <div class="source-list">
-            <button type="button" class="source-item" id="biliBtn">
+            <div class="source-item" id="biliBtn" role="button" tabindex="0">
               <span class="source-ico">📺</span>
-              <span class="source-txt"><b>哔哩哔哩</b><em>自动采集最近记录</em></span>
-            </button>
+              <span class="source-txt"><b>哔哩哔哩</b><em id="biliRangeHint">点击选择时间范围</em></span>
+            </div>
             <button type="button" class="source-item" id="douyinBtn">
               <span class="source-ico">🎵</span>
-              <span class="source-txt"><b>抖音</b><em>连接浏览器，自动采集</em></span>
+              <span class="source-txt"><b>抖音</b><em id="dyRangeHint">点击选择时间范围</em></span>
             </button>
             <button type="button" class="source-item" id="sampleBtn">
               <span class="source-ico">🧪</span>
@@ -167,6 +167,37 @@
     </div>
   </div>
 
+  <div class="modal-mask" id="biliMask" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="biliTitle">
+      <div class="modal-title" id="biliTitle">采集 B站观看记录</div>
+      <div class="modal-body bili-modal-body">
+        <p class="bili-lead" id="biliLead">先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。</p>
+        <div class="range-grid" id="biliRangeGrid">
+          <button type="button" class="range-card" data-days="7">
+            <b>近 7 天</b><em>最快 · 记录较少</em>
+          </button>
+          <button type="button" class="range-card active" data-days="30">
+            <b>近 30 天</b><em>推荐 · 速度与数据兼顾</em>
+          </button>
+          <button type="button" class="range-card" data-days="90">
+            <b>近 90 天</b><em>较慢 · 覆盖更全</em>
+          </button>
+          <button type="button" class="range-card" data-days="0">
+            <b>全部历史</b><em>最慢 · 记录很多时耗时明显</em>
+          </button>
+        </div>
+      </div>
+      <div class="modal-actions bili-actions">
+        <div class="bili-methods">
+          <button type="button" class="modal-btn primary" id="biliGoPlugin">用浏览器插件采集（推荐）</button>
+          <button type="button" class="modal-btn ghost" id="biliGoCookie">用 Cookie 方式</button>
+          <button type="button" class="modal-btn primary" id="biliGoDy" hidden>开始采集（连接浏览器）</button>
+        </div>
+        <button type="button" class="modal-btn ghost" id="biliCancel">取消</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-mask" id="confirmMask" hidden>
     <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-title" id="confirmTitle">需要你确认</div>
@@ -178,6 +209,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261022f"></script>
+  <script src="app.js?v=20261024f"></script>
 </body>
 </html>
