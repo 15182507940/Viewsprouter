@@ -60,6 +60,8 @@
     reportCol: $("reportCol"), quickReplies: $("quickReplies"), skipIntake: $("skipIntake"),
     importBtn: $("importBtn"), importInput: $("importInput"), tmplLink: $("tmplLink"),
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
+    cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
+    cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
   };
   let pendingFiles = [];
 
@@ -254,10 +256,15 @@
   biliCancel.addEventListener("click", closeBiliModal);
   biliMask.addEventListener("click", (e) => { if (e.target === biliMask) closeBiliModal(); });
 
-  biliGoPlugin.addEventListener("click", () => {
+  biliGoPlugin.addEventListener("click", async () => {
     closeBiliModal();
     $("biliRangeHint").textContent = "采集" + biliDaysLabel();
-    window.open("https://www.bilibili.com/?minibuddy=auto&days=" + biliDays, "_blank");
+    // 先记下「当前入库序号」，再开页面；数据一到手序号就变，前端据此立刻切回来
+    let baseSeq = null;
+    try { baseSeq = (await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json())).seq; }
+    catch (e) { /* 后端不可达就让插件自己跳回 */ }
+    const win = window.open("https://www.bilibili.com/?minibuddy=auto&days=" + biliDays, "_blank");
+    watchBiliReturn(win, baseSeq);
     pushMsg("agent",
       "已打开 B站，开始采集「" + biliDaysLabel() + "」的观看记录（范围越小越快，通常几秒到十几秒），采完自动跳回来，不用再点插件图标。\n\n" +
       "如果 B站页面没有任何反应，依次检查：\n" +
@@ -266,31 +273,203 @@
       "3️⃣ 关掉旧 B站标签页，重新点本按钮");
   });
 
-  /* ---------- 采集进度条 ----------
-     后端在采集过程中持续更新 /api/collect/progress（连接→登录→逐页拉取→整理→入库），
-     这里在等待消息里画一条真实进度，每 0.7s 轮询一次。返回停止函数。 */
+  /* ---------- 大号进度条（画在「执行过程」框里） ----------
+     采集时由后端 /api/collect/progress 给真实百分比（连接→登录→逐页拉取→整理→入库），
+     这里每 0.7s 轮询一次推进；检测阶段由 SSE 的步骤数推进。
+     对话里只留一行文字，不再把进度条塞进气泡。 */
+  const CP = { last: -1, hideTimer: null, polling: false, phaseSwitched: false };
+
+  const CP_STAGE = {
+    connect: "正在连接浏览器",
+    identity: "正在确认登录状态",
+    convert: "正在整理与去重",
+    ingest: "正在写入数据",
+  };
+
+  /* 采集发生在「还在地盘页」的阶段，那时执行过程框是收起来的（intake 阶段 display:none），
+     大进度条会看不见。所以一开采集就把它展开；采完没在检测的话再收回去。 */
+  function cprogRestorePhase() {
+    if (!CP.phaseSwitched) return;
+    CP.phaseSwitched = false;
+    if (running) return;
+    setPhase(analyzed ? "done" : "intake");
+  }
+
+  function cprogShow(title, detail) {
+    if (!el.cprog) return;
+    clearTimeout(CP.hideTimer);
+    el.cprog.hidden = false;
+    el.cprog.classList.remove("is-done", "is-error", "is-wait");
+    if (title) el.cprogTitle.textContent = title;
+    CP.last = -1;
+    el.cprogFill.style.width = "0%";
+    el.cprogPct.innerHTML = "0<i>%</i>";
+    el.cprogDetail.textContent = detail || "准备中…";
+    if (appEl && appEl.getAttribute("data-phase") === "intake") {
+      setPhase("running");
+      CP.phaseSwitched = true;
+    }
+  }
+
+  function cprogSet(pct, detail, title) {
+    if (!el.cprog || el.cprog.hidden) return;
+    if (title) el.cprogTitle.textContent = title;
+    if (typeof pct === "number" && isFinite(pct)) {
+      const n = Math.max(0, Math.min(100, Math.round(pct)));
+      if (n > CP.last) CP.last = n;          // 只进不退，避免接口抖动时来回跳
+      el.cprogFill.style.width = CP.last + "%";
+      el.cprogPct.innerHTML = CP.last + "<i>%</i>";
+    }
+    if (detail) el.cprogDetail.textContent = detail;
+  }
+
+  /* 不知道总时长时（例：等用户在自己浏览器里操作）：跑马灯条纹，别假装有百分比 */
+  function cprogWait(title, detail) {
+    if (!el.cprog) return;
+    clearTimeout(CP.hideTimer);
+    el.cprog.hidden = false;
+    el.cprog.classList.remove("is-done", "is-error");
+    el.cprog.classList.add("is-wait");
+    if (title) el.cprogTitle.textContent = title;
+    el.cprogPct.innerHTML = "…";
+    if (detail) el.cprogDetail.textContent = detail;
+    if (appEl && appEl.getAttribute("data-phase") === "intake") {
+      setPhase("running");
+      CP.phaseSwitched = true;
+    }
+  }
+
+  function cprogDone(title, detail) {
+    if (!el.cprog) return;
+    el.cprog.hidden = false;
+    el.cprog.classList.remove("is-wait", "is-error");
+    el.cprog.classList.add("is-done");
+    if (title) el.cprogTitle.textContent = title;
+    CP.last = 100;
+    el.cprogFill.style.width = "100%";
+    el.cprogPct.innerHTML = "100<i>%</i>";
+    if (detail) el.cprogDetail.textContent = detail;
+    clearTimeout(CP.hideTimer);
+    CP.hideTimer = setTimeout(() => {
+      el.cprog.hidden = true;
+      cprogRestorePhase();
+    }, 3200);
+  }
+
+  function cprogError(title, detail) {
+    if (!el.cprog) return;
+    el.cprog.hidden = false;
+    el.cprog.classList.remove("is-wait", "is-done");
+    el.cprog.classList.add("is-error");
+    if (title) el.cprogTitle.textContent = title;
+    el.cprogPct.innerHTML = "!";
+    el.cprogDetail.textContent = detail || "出错了";
+    clearTimeout(CP.hideTimer);
+    CP.hideTimer = setTimeout(() => {
+      el.cprog.hidden = true;
+      cprogRestorePhase();
+    }, 6000);
+  }
+
   function startProgress(p) {
-    p.classList.remove("typing");
-    p.innerHTML =
-      '<span class="prog-track"><span class="prog-fill"></span></span>' +
-      '<span class="prog-meta"><span class="prog-pct">0%</span>' +
-      '<span class="prog-detail">准备采集…</span></span>';
-    const fill = p.querySelector(".prog-fill");
-    const pctEl = p.querySelector(".prog-pct");
-    const detEl = p.querySelector(".prog-detail");
+    if (p) p.classList.remove("typing");
+    cprogShow("正在采集", "正在连接浏览器…");
+    CP.polling = true;
     let stopped = false;
     const timer = setInterval(async () => {
       if (stopped) return;
       try {
         const d = await fetch(API + "/api/collect/progress", { cache: "no-store" }).then((r) => r.json());
         if (stopped) return;
+        if (d.stage === "done") { cprogDone("采集完成", d.detail || ""); return; }
+        if (d.stage === "error") { cprogError("采集没成功", d.detail || ""); return; }
         const pct = Math.max(0, Math.min(100, d.pct || 0));
-        fill.style.width = pct + "%";
-        pctEl.textContent = pct + "%";
-        detEl.textContent = d.detail || "";
+        const title = CP_STAGE[d.stage] || "正在采集";
+        // 后面还有「整理入库」两段，别让界面停在 100% 等着
+        cprogSet(Math.min(96, pct), d.detail || "", title);
       } catch (e) { /* 轮询失败不打扰采集 */ }
     }, 700);
-    return () => { stopped = true; clearInterval(timer); };
+    return function stopProgress() {
+      stopped = true; CP.polling = false;
+      clearInterval(timer);
+      if (!el.cprog || el.cprog.hidden) return;
+      const finished = el.cprog.classList.contains("is-done") || el.cprog.classList.contains("is-error");
+      if (!finished) {
+        clearTimeout(CP.hideTimer);
+        CP.hideTimer = setTimeout(() => {
+          el.cprog.hidden = true;
+          cprogRestorePhase();
+        }, 1500);
+      }
+    };
+  }
+
+  /* ---------- 采完立刻把浏览器还回本页 ----------
+     抖音会在你浏览器里另开标签页、B站插件在它自己的标签页里采集。
+     跳到那边没问题，但不能把人扔在那儿：活干完（或干不成）马上切回来。 */
+  let returningAt = 0;
+  async function returnToApp(retry) {
+    const now = Date.now();
+    if (now - returningAt < 800) return false;    // 防抖：连着调也只跳一次
+    returningAt = now;
+    try { window.focus(); } catch (e) {}
+    if (!ONLINE) return false;
+    try {
+      const d = await fetch(API + "/api/focus", { method: "POST", cache: "no-store" }).then((r) => r.json());
+      if (d && d.ok) return true;
+    } catch (e) { /* 下面还有一次兜底 */ }
+    // 后端切不回来（浏览器没开调试授权）时，隔一下再用 window.focus 试一次
+    if (retry !== false) {
+      setTimeout(() => { try { window.focus(); } catch (e) {} }, 500);
+    }
+    return false;
+  }
+
+  /* B站插件那条路：数据是从另一个标签页 POST 给后端的，本页看不到那个请求，
+     所以盯住 /api/activity 的序号——序号一变就说明数据到了，立刻切回本页。 */
+  let biliWatch = null;
+  function watchBiliReturn(win, baseSeq) {
+    if (!ONLINE) return;
+    if (biliWatch) { clearInterval(biliWatch); biliWatch = null; }
+    let base = (typeof baseSeq === "number") ? baseSeq : null;
+    let ticks = 0;
+    const LIMIT = 40;                        // 40 拍 × 1.5s ≈ 1 分钟，到点无论如何收工
+    cprogWait("正在 B站采集", "已打开 B站页面，采完会自动切回本页…");
+    const timer = setInterval(async () => {
+      ticks++;
+      if (ticks > LIMIT) {
+        clearInterval(timer); biliWatch = null;
+        // 采不到也必须收场：关掉那个标签页、回到本页、把原因说清楚
+        try { if (win && !win.closed) win.close(); } catch (e) {}
+        cprogError("B站采集没完成", "1 分钟内没收到数据，已关掉 B站标签页并切回本页");
+        pushMsg("agent",
+          "等了 1 分钟没收到 B站数据，我已经把 B站标签页关掉、切回本页了。\n\n" +
+          "最可能的原因：\n" +
+          "1️⃣ B站没登录（登录后才能读历史记录）\n" +
+          "2️⃣ 采集插件没装或版本太旧（点「🔧 安装B站采集插件」重新装一次）\n\n" +
+          "也可以直接用「用 Cookie 方式」——粘一次 SESSDATA，全程不离开本站。");
+        returnToApp();
+        return;
+      }
+      let d = null;
+      try { d = await fetch(API + "/api/activity", { cache: "no-store" }).then((r) => r.json()); }
+      catch (e) { return; }
+      if (!d) return;
+      if (base === null) { base = d.seq; return; }   // 第一拍先对齐基线
+      if (d.seq === base) return;
+      clearInterval(timer); biliWatch = null;
+      cprogDone("B站采集完成", (d.count ? d.count + " 条记录已收到" : "数据已收到") + "，已切回本页");
+      // 数据已入库 → 这次是真的可以检测了，别让按钮还是灰的
+      currentSample = "bilibili"; dataReady = true; analyzed = false;
+      biliBtn.classList.add("active");
+      el.statusText.textContent = "数据就绪";
+      updateStartState();
+      pushMsg("agent", "B站数据已经采到了" + (d.count ? `（${d.count} 条）` : "") +
+        "，已切回本页，「开始检测」可以点了。");
+      try { if (win && !win.closed) win.close(); } catch (e) {}
+      returnToApp();
+    }, 1500);
+    biliWatch = timer;
   }
 
   biliGoCookie.addEventListener("click", async () => {
@@ -337,12 +516,15 @@
           `\n\n数据仅用于本地分析，检测完自动删除。现在点「开始检测」🎉`;
         dataReady = true; updateStartState();
         el.statusText.textContent = "数据就绪";
+        cprogDone("B站数据就绪", `${d.history_count} 条浏览 + ${d.fav_count} 条收藏，可以开始检测了`);
       } else {
         p.textContent = `获取失败：${d.error}`;
+        cprogError("B站采集没成功", String(d.error || "").slice(0, 90));
       }
     } catch (e) {
       p.classList.remove("typing");
       p.textContent = `请求失败：${e}`;
+      cprogError("B站采集没成功", String(e).slice(0, 90));
     } finally {
       stopProg();
     }
@@ -465,7 +647,7 @@
     if (live && live.ready) {
       const label = live.ready_label || "浏览器";
       const rangeTxt = days > 0 ? "「最近 " + days + " 天」" : "「全部历史」";
-      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据（范围：${rangeTxt}）…（采完会自动切回本页，别关标签）`, true);
+      const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据（范围：${rangeTxt}）…\n（抖音标签页一跑起来就会自动切回本页，剩下的读取在后台继续，不用盯着它）`, true);
       let decided = false;
       dyBusy = true;
       const stopProg = startProgress(p);
@@ -489,26 +671,35 @@
           p.textContent = `已从 ${label} 读到抖音数据：${d.count} 条` +
             (why ? `（${why}）` : "") +
             `，正在解析…（浏览器已自动切回本页）`;
+          cprogDone("抖音采集完成", `共 ${d.count} 条记录，已切回本页`);
+          returnToApp();
           applyImported(d, "抖音浏览器采集");
           return;
         }
         const emsg = String(d.error || "未知原因");
         if (d.need_login) {
           p.textContent = `抖音还没登录。已经在 ${label} 里打开抖音页面了，登录完再点一次「抖音」就行 —— 之后都不用再登录。`;
+          cprogError("抖音还没登录", "在抖音页面扫码登录后，回到本页再点一次「抖音」");
           return;
         }
         // 连接层临时故障（调试连接被浏览器闲置关掉、重连后仍失败）：不弹授权引导，
         // 只让用户再点一次——这类错误重连一次基本就好了，弹引导反而把人吓住。
-        if (/非套接字|连接已关闭|10038|10054|10053|10060|连接断开|socket|handshake|还在进行/i.test(emsg)) {
-          p.textContent = "读取时和浏览器的连接断了（程序已自动重连重试过）。\n\n" +
+        if (/非套接字|连接已关闭|10038|10054|10053|10060|连接断开|socket|handshake|还在进行|超时|timeout/i.test(emsg)) {
+          p.textContent = "读取时和浏览器的通信卡住了（多半是抖音页面刚打开还没醒，程序已自动重试过一次）。\n\n" +
             "再点一次「抖音」就好，不用重新授权、也不用换浏览器。\n\n原始提示：" + emsg;
+          cprogError("浏览器响应超时", "再点一次「抖音」即可，不用重新授权");
+          returnToApp();
           return;
         }
         p.textContent = "自动读取没成功：" + emsg +
           "\n\n下面给你两条备用路径，随便选一条都能拿到数据。";
+        cprogError("自动读取没成功", emsg.slice(0, 90));
+        returnToApp();
       } catch (e) {
         p.classList.remove("typing");
         p.textContent = "连接浏览器失败：" + e + "\n下面给你备用路径。";
+        cprogError("连接浏览器失败", String(e).slice(0, 90));
+        returnToApp();
       } finally {
         dyBusy = false;
         stopProg();
@@ -754,6 +945,16 @@
       `B 站数据采集完成！${n ? n + " 条记录" : ""}${span ? "，时间跨度 " + span : ""}。` +
       `「开始检测」已点亮，点它出报告 🎉`);
     history.replaceState(null, "", location.pathname);
+  } else if (params.get("bili_ready") === "2") {
+    // 插件采集中途失败（未登录 / 0 条 / 接口拦了）：插件已把页面切回来，这里把原因说清楚
+    const err = params.get("err") || "未知原因";
+    dataReady = false;
+    el.startBtn.disabled = true;
+    pushMsg("agent",
+      "B站这次没采到数据：" + err + "\n\n" +
+      "最常见的原因是没登录 B站（登录后才能读历史记录）。已经帮你切回本页了，处理完再点一次「📺 哔哩哔哩」。\n" +
+      "不想折腾插件的话，用「用 Cookie 方式」粘一次 SESSDATA 也行，全程不离开本站。");
+    history.replaceState(null, "", location.pathname);
   } else if (params.get("bili_ready") === "0") {
     const err = params.get("err") || "未知错误";
     dataReady = false;
@@ -864,6 +1065,7 @@
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
+    cprogShow("正在执行任务", "任务已提交，等第一步结果…");
     const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: "导入的记录", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
     pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
     el.startHint.textContent = "检测进行中…";
@@ -893,6 +1095,7 @@
       if (d.args) s.addData("参数 " + d.args, "args");   // 任务书要求：调用了什么
       if (d.summary) s.addData(d.summary);
       el.stepCount.textContent = stepCount + " 步";
+      cprogSet(Math.min(93, 8 + stepCount * 14), name + " · " + (d.tool || ""), "正在执行任务");
     });
 
     // 危险操作：Agent 停下来等用户点同意/取消
@@ -919,6 +1122,7 @@
       foot.textContent = `✅ 完成：${stepCount} 步 · ${elapsed}s · ${d.summary || ""}`;
       el.timeline.appendChild(foot);
       pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
+      cprogDone("检测完成", `${stepCount} 步 · ${elapsed}s，报告已生成`);
       analyzed = true; el.sendBtn.disabled = false;
       if (d.report_id) {
         lastReportId = d.report_id;
@@ -962,6 +1166,7 @@
       let msg = "检测未完成";
       try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
       pushMsg("agent", "检测终止：" + msg);
+      cprogError("检测未完成", msg);
       el.reportArea.innerHTML = `<div class="report-empty"><p style="color:#c2740a">未生成报告：${msg}</p></div>`;
       el.statusText.textContent = "已终止";
       setRunning(false);
@@ -970,7 +1175,7 @@
 
     es.addEventListener("error", () => {
       es.close();
-      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); setRunning(false); }
+      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); cprogError("连接中断", "已返回已有结果，可重试"); setRunning(false); }
     });
   }
 

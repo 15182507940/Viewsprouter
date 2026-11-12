@@ -369,9 +369,13 @@
         setTitle('正在写入 MiniWorkBuddy…');
         return post('/api/douyin/collect', payload).then(function (r) {
           if (r && r.ok) {
-            setTitle('搞定，可以回到 MiniWorkBuddy 了');
+            setTitle('搞定，正在跳回 MiniWorkBuddy…');
             log('✓ 已入库 ' + r.count + ' 条，' + (r.categories || '?') + ' 个分类');
-            log('回到页面点「开始检测」就会出报告');
+            log('1 秒后自动跳回 MiniWorkBuddy 页面');
+            // 采集完直接把当前标签页带回产品页，别让用户自己找回去
+            setTimeout(function () {
+              try { location.href = API + '/'; } catch (e) {}
+            }, 1200);
           } else {
             fail((r && r.error) || '写入失败');
             download(payload);

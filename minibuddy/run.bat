@@ -79,6 +79,7 @@ echo   按 Ctrl+C 停止
 echo ============================================
 echo.
 
+set PYTHONUNBUFFERED=1
 python app.py
 
 pause

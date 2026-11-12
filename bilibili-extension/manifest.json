@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MiniWorkBuddy 数据采集助手",
-  "version": "2.1",
+  "version": "2.2",
   "description": "采集B站与抖音的本人观看记录，发送到 MiniWorkBuddy 做信息茧房检测（本地运行，数据不上传）",
   "permissions": [
     "storage",

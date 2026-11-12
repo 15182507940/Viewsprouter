@@ -12,6 +12,7 @@
 import os
 import sys
 import json
+import time
 import uuid
 import queue
 import threading
@@ -50,6 +51,18 @@ SAMPLES = {
 WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
 MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
+
+# 「最近一次数据落到本机」的记号：B站插件/粘贴脚本在自己那一步把数据 POST 进来，
+# 产品页看不到那个请求，只能靠这个计数器变化判断「采完了」，好立刻把视线切回来。
+_ACTIVITY = {"seq": 0, "source": "", "count": 0, "ts": 0.0}
+_ACTIVITY_LOCK = threading.Lock()
+
+
+def _mark_activity(source, count):
+    """数据入库成功时打一个记号，供前端 /api/activity 轮询。"""
+    with _ACTIVITY_LOCK:
+        _ACTIVITY.update({"seq": _ACTIVITY["seq"] + 1, "source": str(source or ""),
+                          "count": int(count or 0), "ts": time.time()})
 
 # B站历史记录接口规范（官方 bilibili-API-collect）：
 #   GET /x/web-interface/history/cursor?max=&view_at=&business=&ps=
@@ -910,6 +923,7 @@ def bilibili_data():
         })
     path = _write_bili_csv(rows)
     span = _span_text(history)
+    _mark_activity("B站插件", len(rows))
     return jsonify({"ok": True, "count": len(rows), "path": path, "span": span,
                     "history_count": len(history), "fav_count": len(favorites),
                     "truncated": bool(data.get("truncated"))})
@@ -981,6 +995,7 @@ def bilibili_cookie():
     path = _write_bili_csv(rows)
     span = _span_text(history)
     douyin_live.finish_progress(True, f"采集完成：{len(history)} 条浏览 + {len(favorites)} 条收藏")
+    _mark_activity("B站Cookie", len(rows))
     print(f"B站Cookie方式获取成功：history={len(history)} favorites={len(favorites)} → {len(rows)} 行"
           f"（用户：{username}，跨度 {span or '未知'}）")
     return jsonify({"ok": True, "count": len(rows), "username": username,
@@ -1147,6 +1162,7 @@ def _ingest(text, label):
         payload["parts"] = meta.get("parts") or {}
         payload["skipped"] = meta.get("skipped") or {}
         payload["warnings"] = meta.get("warnings") or []
+    _mark_activity(label, len(rows))
     return payload, None, payload
 
 
@@ -1266,6 +1282,34 @@ def douyin_live_collect():
 def collect_progress():
     """采集进度：前端在等待采集返回期间轮询这个接口画进度条。"""
     return jsonify(douyin_live.get_progress())
+
+
+@app.route("/api/focus", methods=["POST"])
+def focus_app_page():
+    """把用户浏览器切回本产品页。
+
+    抖音采集会另开一个标签页、B站插件在自己的标签页里跑，采完如果不管，
+    用户会停在抖音/B站页，以为程序卡住了。前端采完就调这个接口把视线送回来。
+    连不上浏览器时返回 ok=false，但采集结果不受影响。
+    """
+    try:
+        ok, detail = douyin_live.focus_app(port=int(os.getenv("PORT", 8000)))
+    except Exception as e:
+        print(f"[切回本页] 异常：{e}")
+        return jsonify({"ok": False, "error": str(e)[:120]})
+    print(f"[切回本页] {detail}")
+    return jsonify({"ok": bool(ok), "detail": detail})
+
+
+@app.route("/api/activity")
+def activity():
+    """最近一次「数据落到本机」的记号。
+
+    前端用它判断另一条采集路径（B站插件、粘贴脚本）有没有把数据送达：
+    seq 一变，就说明采完了，可以立刻把视线切回本页。
+    """
+    with _ACTIVITY_LOCK:
+        return jsonify(dict(_ACTIVITY))
 
 
 @app.route("/api/auto-discover", methods=["POST"])

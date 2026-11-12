@@ -917,3 +917,100 @@ ul.plan li::before {
 }
 .prog-pct { font-weight: 700; color: var(--accent); flex: none; }
 .prog-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ============================================================
+   大号进度条（放在「执行过程」框里面，不再挤进对话气泡）
+   ============================================================ */
+.cprog {
+  flex: none;
+  margin: 0 14px 10px;
+  padding: 14px 16px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(180deg, #f8fbfb, #f1f7f6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), var(--shadow-sm);
+  transition: border-color 0.25s ease, background 0.25s ease;
+}
+.cprog[hidden] { display: none; }
+
+.cprog-head { display: flex; align-items: center; gap: 10px; }
+.cprog-dot {
+  flex: none; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent);
+  animation: cprogPulse 1.2s ease-in-out infinite;
+}
+.cprog-title {
+  font-size: 14px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cprog-pct {
+  margin-left: auto; flex: none;
+  font-family: var(--mono); font-size: 32px; font-weight: 800; line-height: 1;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+  letter-spacing: -0.5px;
+}
+.cprog-pct i { font-style: normal; font-size: 15px; font-weight: 600; margin-left: 2px; opacity: 0.8; }
+
+.cprog-track {
+  position: relative; height: 18px; margin: 12px 0 10px;
+  border-radius: 99px; background: #e2e8ef; overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(23, 32, 51, 0.1);
+}
+.cprog-fill {
+  display: block; position: relative; height: 100%; width: 0%;
+  border-radius: 99px; overflow: hidden;
+  background: linear-gradient(90deg, #0f8f7e, #2fbfa2 62%, #5fd9ba);
+  box-shadow: 0 0 12px rgba(15, 143, 126, 0.35);
+  transition: width 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.cprog-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background-image: linear-gradient(115deg, rgba(255,255,255,0) 28%, rgba(255,255,255,0.6) 50%, rgba(255,255,255,0) 72%);
+  background-size: 220% 100%;
+  animation: cprogShine 1.5s linear infinite;
+}
+.cprog-detail {
+  font-size: 12.5px; font-weight: 500; color: var(--muted); line-height: 1.5;
+  min-height: 18px;
+}
+
+/* 完成 / 失败 / 未知时长（等待外部页面）三种状态 */
+.cprog.is-done { background: linear-gradient(180deg, #f5fbf9, #edf8f4); border-color: #c9e8df; }
+.cprog.is-done .cprog-dot { animation: none; }
+.cprog.is-done .cprog-fill::after { animation: none; opacity: 0; }
+.cprog.is-error { background: linear-gradient(180deg, #fdf8f7, #fdecea); border-color: #f1c8c3; }
+.cprog.is-error .cprog-dot { background: var(--danger); animation: none; }
+.cprog.is-error .cprog-pct { color: var(--danger); }
+.cprog.is-error .cprog-fill {
+  background: linear-gradient(90deg, #d8453b, #e8736a);
+  box-shadow: none;
+}
+.cprog.is-error .cprog-fill::after { animation: none; opacity: 0; }
+.cprog.is-wait .cprog-fill {
+  width: 100% !important;
+  background-image: repeating-linear-gradient(115deg, #cbe8e0 0 14px, #e9f6f2 14px 28px);
+  background-size: 28px 100%;
+  box-shadow: none;
+  animation: cprogStripe 0.9s linear infinite;
+}
+.cprog.is-wait .cprog-fill::after { opacity: 0; animation: none; }
+
+@keyframes cprogPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.68); opacity: 0.5; }
+}
+@keyframes cprogShine {
+  0% { background-position: 130% 0; }
+  100% { background-position: -130% 0; }
+}
+@keyframes cprogStripe {
+  to { background-position: 28px 0; }
+}
+
+@media (max-width: 900px) {
+  .cprog-pct { font-size: 26px; }
+  .cprog-track { height: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cprog-dot, .cprog-fill, .cprog-fill::after { animation: none !important; }
+}

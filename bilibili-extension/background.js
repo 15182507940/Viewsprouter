@@ -153,7 +153,12 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
   if (msg.type === "COLLECT_FAILED") {
     log("采集失败: " + msg.text);
     chrome.storage.local.set({ biliStatus: "error", biliError: msg.text });
+    // 采集失败也要把人送回去，不能把用户扔在 B站 页上。
+    // bili_ready=2 表示「采集中途失败」，产品页会显示具体原因。
+    jumpBack("bili_ready=2&err=" + encodeURIComponent(msg.text || "未知原因"),
+             sender.tab ? sender.tab.id : null, false);
     sendResponse({ ok: true });
+    return true;
   }
 
   if (msg.type === "DATA_COLLECTED") {

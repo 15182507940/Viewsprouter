@@ -151,7 +151,7 @@ for line in c.get("/api/stream/" + tid).data.decode("utf-8").split("\n"):
         if j.get("report_id"):
             rid = j["report_id"]
 check("流程跑到 done", "done" in events, events[-3:])
-check("6 个工具全部执行", len(tools) == 6, tools)
+check("7 步全部执行（任务拆解 + 6 个工具）", len(tools) == 7, tools)
 check("报告文件已生成", bool(rid) and os.path.exists(os.path.join(A.WORKSPACE, rid + ".html")), rid)
 if rid:
     html = io.open(os.path.join(A.WORKSPACE, rid + ".html"), encoding="utf-8").read()

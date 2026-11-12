@@ -81,7 +81,7 @@ for line in c.get("/api/stream/" + tid).data.decode("utf-8").split("\n"):
             rid = j["report_id"]
 print("   事件:", events[-2:], "| 步数:", len(tools), "| 报告:", rid)
 assert "done" in events
-assert len(tools) == 6, f"应跑 6 步，实际 {tools}"
+assert len(tools) == 7, f"应跑 7 步（任务拆解 + 6 个工具），实际 {tools}"
 assert rid and os.path.exists(os.path.join(A.WORKSPACE, rid + ".html"))
 
 html = open(os.path.join(A.WORKSPACE, rid + ".html"), encoding="utf-8").read()

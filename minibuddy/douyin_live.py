@@ -315,24 +315,34 @@ def _pick_douyin_target(client):
 _APP_PAGE_HINTS = ("127.0.0.1:8000", "localhost:8000", "127.0.0.1:5000")
 
 
+def _is_app_url(url):
+    """是不是本产品的页面。端口换成 8011/8020 之类也要认出来，所以按 host 判。"""
+    if not url:
+        return False
+    if url.startswith("file://"):
+        return "index.html" in url and "minibuddy" in url
+    if any(h in url for h in _APP_PAGE_HINTS):
+        return True
+    return (url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")
+            or url.startswith("http://[::1]:"))
+
+
 def _focus_app_page(client):
-    """把浏览器切回本产品页面。成功返回 True。"""
+    """把浏览器切回本产品页面。成功返回 True。
+
+    只动「已经是产品页」的标签页——用户自己开着的抖音/B站页一律不导航、不关闭。
+    """
     try:
         targets = client.call("Target.getTargets", timeout=10).get("targetInfos", [])
     except Exception:
         return False
-    for t in targets:
-        if t.get("type") != "page":
-            continue
-        url = t.get("url") or ""
-        if "douyin.com" in url:
-            continue
-        if not any(h in url for h in _APP_PAGE_HINTS):
-            continue
+    pages = [t for t in targets if t.get("type") == "page"]
+    app_tabs = [t for t in pages if _is_app_url(t.get("url") or "")]
+    for tab in app_tabs:
         sid = None
         try:
             sid = client.call("Target.attachToTarget",
-                              {"targetId": t["targetId"], "flatten": True},
+                              {"targetId": tab["targetId"], "flatten": True},
                               timeout=10)["sessionId"]
             client.call("Page.bringToFront", {}, sid, timeout=10)
             return True
@@ -345,6 +355,42 @@ def _focus_app_page(client):
                 except Exception:
                     pass
     return False
+
+
+def _show_tab(client, session):
+    """把某个标签页切到前台。
+
+    只有「必须用户亲自操作」（比如扫码登录）时才调——采集过程一律在后台跑，
+    不抢用户正在看的页面。
+    """
+    try:
+        client.call("Page.bringToFront", {}, session, timeout=10)
+        return True
+    except Exception:
+        return False
+
+
+def focus_app(port=8000):
+    """对外接口：采集结束后由后端调用，把用户浏览器切回本产品页。
+
+    返回 (ok, detail)。连不上浏览器时静默失败——采集本身已经成功了，
+    不能因为「切不回来」把结果也一起丢掉。
+    """
+    client, b, ep, err, info = get_client(None)
+    if err:
+        return False, err
+    try:
+        ok = _focus_app_page(client)
+    except Exception as ex:
+        return False, str(ex)[:120]
+    if ok:
+        return True, "已切回本产品页面"
+    # 一条标签页都没有：开一个新的，别让用户对着抖音页发呆
+    try:
+        client.call("Target.createTarget", {"url": "http://127.0.0.1:%d/" % int(port or 8000)})
+        return True, "已重新打开本产品页面"
+    except Exception as ex:
+        return False, str(ex)[:120]
 
 
 # ---------------------------------------------------------------- 连接复用
@@ -521,6 +567,7 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
             finish_progress(False, "浏览器里没有打开抖音页面")
             return None, "浏览器里没有打开抖音页面", {"browser": b["label"]}
         if not target:
+            # 新开的抖音标签页会到前台（用户能看到它在干活），采完立刻切回产品页
             created = client.call("Target.createTarget", {"url": _DOUYIN_HOME})
             tid = created["targetId"]
             created_tid = tid
@@ -543,25 +590,51 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
                                   {"targetId": target["targetId"],
                                    "flatten": True})["sessionId"]
             client.call("Page.enable", {}, session)
-            try:
-                client.call("Page.bringToFront", {}, session)
-            except Exception:
-                pass
+            # 不 bringToFront：用户自己开着的抖音标签页，采集时也不把视线抢过去
         set_progress(9, "connect", "已连上抖音页面")
 
         # —— 阶段一：身份探测（登录判定 + sec_uid）——
+        # 这一步必须在标签页还醒着的时候做：页面刚加载完或标签页被浏览器节流时，
+        # 一次 Runtime.evaluate 可能 30 秒都等不到结果（用户看到的就是 timeout）。
+        # 所以：先等页面 readyState 完成，超时就把标签页唤醒重试一次，再继续。
         set_progress(11, "identity", "正在确认登录状态…")
-        meta = json.loads(client.eval(_META_JS, session, await_promise=True, timeout=30))
+        try:
+            for _ in range(12):
+                if client.eval("document.readyState", session, timeout=5) == "complete":
+                    break
+                time.sleep(0.8)
+        except Exception:
+            pass
+
+        meta = None
+        for attempt in (1, 2):
+            try:
+                meta = json.loads(client.eval(_META_JS, session, await_promise=True, timeout=45))
+                break
+            except TimeoutError as te:
+                if attempt == 2:
+                    raise
+                print(f"[抖音·实时] 身份探测超时，唤醒标签页后重试：{te}")
+                set_progress(12, "identity", "页面响应慢，正在重试一次…")
+                _show_tab(client, session)      # 可见标签页的脚本不会被节流
+                time.sleep(1.2)
+
         sec_uid = meta.get("secUid") or ""
         me_found = bool(meta.get("meFound"))
         has_login_entry = bool(meta.get("hasLoginEntry"))
         if not me_found and not sec_uid and has_login_entry:
-            keep_open = True      # 让用户留在抖音页扫码登录
-            finish_progress(False, "抖音还没登录")
+            keep_open = True      # 只有这种情况才把抖音推到前台：需要用户扫码
+            _show_tab(client, session)
+            finish_progress(False, "抖音还没登录，请在打开的页面里扫码")
             print(f"[抖音·实时] 判定未登录：probe={str(meta.get('probe'))[:200]} "
                   f"hasLoginEntry={has_login_entry}")
             return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
                    {"browser": b["label"], "need_login": True}
+
+        # 登录状态已经确认（该看的都看完了），现在把视线送回产品页：
+        # 剩下的逐页拉取在这个后台标签页里跑，用户不用盯着抖音。
+        if _focus_app_page(client):
+            set_progress(13, "identity", "已切回本页，正在后台读取抖音数据…")
 
         # —— 阶段二：逐页拉取三个列表（每页更新一次进度）——
         # exp_pages 是给进度条用的预期页数（抖音 history 接口实测只放行约 490 条≈25 页，
@@ -610,13 +683,22 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
         meta_json = json.dumps({"meFound": me_found, "secUid": sec_uid,
                                 "hasLoginEntry": has_login_entry,
                                 "probe": meta.get("probe", "")}, ensure_ascii=False)
-        raw = client.eval(_FINALIZE_JS.replace("__META__", meta_json, 1), session,
-                          await_promise=True, timeout=90)
+        finalize_js = _FINALIZE_JS.replace("__META__", meta_json, 1)
+        try:
+            raw = client.eval(finalize_js, session, await_promise=True, timeout=90)
+        except TimeoutError as te:
+            # 后台标签页被节流时这一步也可能超时：唤醒重来一次（读操作，重复跑无副作用）
+            print(f"[抖音·实时] 收尾整理超时，唤醒标签页后重试：{te}")
+            set_progress(83, "convert", "页面响应慢，正在重试收尾…")
+            _show_tab(client, session)
+            time.sleep(1.2)
+            raw = client.eval(finalize_js, session, await_promise=True, timeout=90)
         data = json.loads(raw) if isinstance(raw, str) else (raw or {})
 
         if data.get("need_login"):
-            keep_open = True      # 让用户留在抖音页扫码登录
-            finish_progress(False, "抖音还没登录")
+            keep_open = True      # 只有这种情况才把抖音推到前台：需要用户扫码
+            _show_tab(client, session)
+            finish_progress(False, "抖音还没登录，请在打开的页面里扫码")
             print(f"[抖音·实时] 判定未登录：probe={str(data.get('probe'))[:200]} "
                   f"hasLoginEntry={data.get('hasLoginEntry')}")
             return None, "浏览器里的抖音还没登录，请在打开的页面里登录后重试", \
@@ -666,14 +748,18 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
                 client.call("Target.detachFromTarget", {"sessionId": session}, timeout=15)
             except Exception:
                 pass
-        if not dropped:
-            # 采完把浏览器还回产品页：自己开的抖音标签页顺手关掉，
-            # 用户原本就有的页面一律不关，只把视线切回产品页。
-            if created_tid and not keep_open:
+        # 采完立刻把浏览器还回产品页：自己开的抖音标签页顺手关掉，
+        # 用户原本就有的页面一律不关，只把视线切回产品页。
+        # 出错（dropped）也要切——采集失败更不能把人扔在抖音页上。
+        # 只有 keep_open（需要用户扫码登录）才让人留在抖音页。
+        if not keep_open:
+            if created_tid and not dropped:
                 try:
                     client.call("Target.closeTarget", {"targetId": created_tid},
                                 timeout=10)
                 except Exception:
                     pass
-            if not keep_open:
+            try:
                 _focus_app_page(client)
+            except Exception:
+                pass

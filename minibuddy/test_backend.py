@@ -36,7 +36,7 @@ for sample in ["cocoon", "balanced"]:
     print(f"[{sample}] SSE 事件:", events)
     print(f"[{sample}] 工具链:", " → ".join(tools_used))
     assert "done" in events, f"{sample} 应有 done 事件"
-    assert len(tools_used) == 6, f"{sample} 应跑 6 步工具"
+    assert len(tools_used) == 7, f"{sample} 应跑 7 步（任务拆解 + 6 个工具），实际 {tools_used}"
     # 任务书要求「执行过程可见：调用了什么」→ 每步都要带参数
     assert all(args_seen), f"{sample} 每步都应推送调用参数，实际: {args_seen}"
     assert any("path" in a for a in args_seen), "参数里应能看到实际读取的文件路径"
