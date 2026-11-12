@@ -17,6 +17,119 @@ from .base import Tool
 from .make_chart import radar_svg, health_values, DIMS
 from . import evidence as ev_mod
 
+# 卡片流光脚本（跟手高光 + 松手弹簧回正）。
+# 必须是普通字符串：页尾模板是 f-string，脚本里的花括号不能直接写进去。
+# 物理：拖动时指数平滑跟手；松手后欠阻尼弹簧（K=180 / C=12，ζ≈0.45）
+# 回到原位，带一次轻微回弹——「松手带 spring 阻尼回正」就是这段积分。
+FX_JS = """
+(function(){
+"use strict";
+if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+// 报告里所有「一块一块」的东西都上：资源卡、簇卡、收藏夹、资源池、
+// 方法卡、技术注、自述、深色结论、热点块、资源舱。嵌套的小块（.res-v）不加，
+// 否则一层卡片套一层光，看起来像糊了。
+var SEL = ".res-card,.cl-card,.favbox,.pool-g,.method,.tech-note,.self-note,"
+        + ".insight,.hot,.slot-box";
+var MAX = 8, K = 180, C = 12;            // 最大倾角 / 弹簧刚度 / 阻尼系数
+var map = new Map();
+function init(el){
+  var s = map.get(el);
+  if (!s){
+    el.classList.add("fx");
+    s = {el:el, rx:0, ry:0, vx:0, vy:0, gx:50, gy:50, gvx:0, gvy:0,
+         tx:0, ty:0, tgx:50, tgy:50, hold:false, raf:0};
+    map.set(el, s);
+  }
+  return s;
+}
+function paint(s){
+  var e = s.el.style;
+  e.setProperty("--rx", s.rx.toFixed(2) + "deg");
+  e.setProperty("--ry", s.ry.toFixed(2) + "deg");
+  e.setProperty("--gx", s.gx.toFixed(1) + "%");
+  e.setProperty("--gy", s.gy.toFixed(1) + "%");
+  // 流光的斜向光带始终垂直于「光源→手指」方向：像玻璃面上那道反射
+  e.setProperty("--sa", (Math.atan2(s.gy - 50, s.gx - 50) * 180 / Math.PI + 90).toFixed(0) + "deg");
+}
+function loop(s){
+  if (s.raf) return;
+  var last = performance.now();
+  function step(now){
+    var dt = Math.min(.032, (now - last) / 1e3); last = now;
+    if (s.hold){                       // 按住/悬停：平滑跟手
+      var a = 1 - Math.exp(-dt * 20);
+      s.rx += (s.tx - s.rx) * a;  s.ry += (s.ty - s.ry) * a;
+      s.gx += (s.tgx - s.gx) * a; s.gy += (s.tgy - s.gy) * a;
+    } else {                           // 松手：弹簧阻尼积分回正（欠阻尼 → 有回弹）
+      s.vx  += (-K * s.rx      - C * s.vx)  * dt;  s.rx += s.vx  * dt;
+      s.vy  += (-K * s.ry      - C * s.vy)  * dt;  s.ry += s.vy  * dt;
+      s.gvx += (-K * (s.gx-50) - C * s.gvx) * dt;  s.gx += s.gvx * dt;
+      s.gvy += (-K * (s.gy-50) - C * s.gvy) * dt;  s.gy += s.gvy * dt;
+    }
+    paint(s);
+    var settled = !s.hold &&
+      Math.abs(s.rx) < .02 && Math.abs(s.ry) < .02 &&
+      Math.abs(s.vx) < .05 && Math.abs(s.vy) < .05 &&
+      Math.abs(s.gx - 50) < .1 && Math.abs(s.gy - 50) < .1;
+    if (settled){
+      s.rx = s.ry = 0; s.gx = s.gy = 50;
+      s.vx = s.vy = s.gvx = s.gvy = 0;
+      paint(s); s.raf = 0; return;
+    }
+    s.raf = requestAnimationFrame(step);
+  }
+  s.raf = requestAnimationFrame(step);
+}
+function pick(t){
+  var el = t && t.closest ? t.closest(SEL) : null;
+  return el ? init(el) : null;
+}
+function aim(s, e){
+  var r = s.el.getBoundingClientRect();
+  var px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+  s.tgx = Math.max(-20, Math.min(120, px * 100));
+  s.tgy = Math.max(-20, Math.min(120, py * 100));
+  s.tx = Math.max(-MAX, Math.min(MAX, (0.5 - py) * 2 * MAX));
+  s.ty = Math.max(-MAX, Math.min(MAX, (px - 0.5) * 2 * MAX));
+}
+function release(s){
+  if (!s) return;
+  s.hold = false; s.tx = 0; s.ty = 0; s.tgx = 50; s.tgy = 50;
+  s.el.classList.remove("on");
+  loop(s);
+}
+document.addEventListener("pointerdown", function(e){
+  var s = pick(e.target); if (!s) return;
+  s.hold = true;
+  aim(s, e);
+  s.el.classList.add("on"); paint(s); loop(s);
+}, {passive:true});
+document.addEventListener("pointermove", function(e){
+  var s = pick(e.target); if (!s) return;
+  if (e.pointerType === "touch" && !s.hold) return;   // 触摸必须按住才动，不干扰滚动
+  var r = s.el.getBoundingClientRect();
+  var px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+  if (px < -.25 || px > 1.25 || py < -.25 || py > 1.25) return;
+  s.hold = true;
+  aim(s, e);
+  s.el.classList.add("on"); paint(s); loop(s);
+}, {passive:true});
+document.addEventListener("pointerup",     function(e){ release(pick(e.target)); }, {passive:true});
+document.addEventListener("pointercancel", function(e){ release(pick(e.target)); }, {passive:true});
+// 静态报告里卡片是现成的，载入即挂类；不挂的话第一次触碰才有反应，
+// 用户第一眼看上去就是「没有任何效果」。
+var allCards = document.querySelectorAll(SEL);
+for (var ci = 0; ci < allCards.length; ci++) init(allCards[ci]);
+document.addEventListener("pointerout", function(e){   // 鼠标划出卡片 → 弹回
+  if (e.pointerType === "touch") return;
+  var s = pick(e.target); if (!s) return;
+  var to = e.relatedTarget;
+  if (!to || !s.el.contains(to)) release(s);
+}, {passive:true});
+})();
+"""
+
+
 
 def parse_psych(text):
     """把 TYPE: / FINDING: / COST: / MISMATCH: / TURN: 解析成 dict。
@@ -154,15 +267,20 @@ class MakeReport(Tool):
             span_txt = (f'{span} 天里有 <b>{days}</b> 天出现' if span and days
                         else f'分布在 <b>{days}</b> 天')
             titles = "".join(f"<li>{_esc(_quote(t))}</li>" for t in (c.get("titles") or [])[:3])
+            has_items = bool(c.get("items"))
+            # 可点的簇卡用 <a href="#cl-N">，详情页靠 CSS :target 打开：
+            # 预览面板 / 内嵌 iframe 常常不执行脚本，脚本方案点了没反应，
+            # 纯 CSS 走到哪里都能开。
             cards.append(
-                '<div class="cl-card">'
+                '<a class="cl-card' + (' cl-open" href="#cl-%d"' % i if has_items else '"') + ">"
                 f'<div class="cl-h"><span class="cl-no">{i}</span>'
                 f'<b class="cl-name">{_esc(c["name"])}</b>'
                 f'<span class="cl-n">{c["n"]} 条 · {c["share"] * 100:.0f}%</span>'
                 f'<span class="cl-d">{span_txt}</span></div>'
                 f'<ul class="cl-t">{titles}</ul>'
                 + (f'<div class="cl-a">{who}</div>' if who else "")
-                + "</div>"
+                + ('<div class="cl-more">点开看这 %d 条 →</div>' % c["n"] if has_items else "")
+                + "</a>"
             )
         cover = sum(c["n"] for c in clusters[:3])
 
@@ -213,6 +331,112 @@ class MakeReport(Tool):
                 + no_cluster
                 + slot_html
                 + close_html)
+
+    # ---------- 簇卡详情页：点开一簇，看这一簇的全部记录 ----------
+    @staticmethod
+    def _cl_modal_html(ev):
+        """第三节主题簇卡的「详情页」。
+
+        用户的需求原话：卡片上只放 3 条标题认方向，点开要看他自己看过的
+        全部视频。明细不裁不拼——重复看的同一条也照列，因为「看了 N 遍」
+        本身就是茧的证据。
+
+        实现用 CSS :target 而不是脚本：簇卡是 <a href="#cl-N">，这里输出
+        三个 id=cl-N 的固定层，`:target` 命中哪个就显示哪个。预览面板 /
+        内嵌 iframe 经常不执行 JS，脚本方案点了没反应；纯 CSS 到处能开，
+        连离线单文件也不需要任何依赖。
+        """
+        if not ev:
+            return ""
+        clusters = [c for c in (ev.get("topic_clusters") or [])
+                    if c.get("share", 0) >= 0.05 and c.get("items")]
+        out = []
+        for i, c in enumerate(clusters[:3], 1):
+            items = sorted(c["items"], key=lambda x: x.get("d") or "", reverse=True)
+            rows = []
+            for it in items:
+                meta = " · ".join(_esc(x) for x in
+                                  (it.get("a"), it.get("d"), it.get("c")) if x)
+                rows.append('<li><div class="cl-mt">' + _esc(it.get("t")) + "</div>"
+                            + (f'<div class="cl-mm">{meta}</div>' if meta else "")
+                            + "</li>")
+            stats = (f'{c["n"]} 条观看 · 占 {c["share"] * 100:.0f}%'
+                     + (f' · 来自 {c["author_n"]} 个人' if c.get("author_n") else "")
+                     + (f' · 分布在 {c["days"]} 天里' if c.get("days") else ""))
+            out.append(
+                f'<div class="cl-modal" id="cl-{i}">'
+                '<a class="cl-mask" href="#_" aria-label="关闭"></a>'
+                '<div class="cl-panel">'
+                '<div class="cl-mh"><div class="cl-mh-l">'
+                f'<div class="cl-mname"><span class="cl-no">{i}</span>'
+                f'<b>{_esc(c["name"])}</b></div>'
+                f'<div class="cl-mstats">{stats}</div></div>'
+                '<a class="cl-x" href="#_" aria-label="关闭">✕</a></div>'
+                '<ul class="cl-mlist">' + "".join(rows) + "</ul>"
+                "</div></div>")
+        return "".join(out)
+
+    # ---------- 收藏夹：他自己写的书单 ----------
+    @staticmethod
+    def _fav_html(ev):
+        """收藏是整份数据里唯一一个「他自己按下的按钮」。
+
+        观看记录里混着算法塞的、深夜滑的、手带过去的；收藏是明确的「这个我要」。
+        所以这一块能说一件别的地方说不了的话：**你说过要看，但没看。**
+        它比任何「我们觉得你该看什么」都难反驳——素材是他自己挑的。
+        """
+        fv = (ev or {}).get("fav_layer") or {}
+        n = fv.get("n") or 0
+        if n < 3:
+            return ""
+        uw = fv.get("unwatched_n", 0)
+        if uw == 0:
+            lead = (f'你存了 <b>{n}</b> 条，都看过了——这份收藏夹更像书签，'
+                    f'不是「以后要看」的清单。')
+        elif uw >= n:
+            lead = f'你存了 <b>{n}</b> 条，一条都没进过观看记录。'
+        else:
+            lead = f'你存了 <b>{n}</b> 条，其中 <b>{uw}</b> 条从没进过观看记录。'
+        items = []
+
+        # ① 品类差集：收藏里多、观看里没有的方向——他想要，但没走过去
+        for g in (fv.get("cat_gap") or [])[:2]:
+            items.append(f'收藏里 <b>{_esc(g[0])}</b> 占 <b>{g[1] * 100:.0f}%</b>，'
+                         f'你的观看记录里是 <b>{g[2] * 100:.0f}%</b>')
+
+        # ② 存了却一次没点开的人：这是最便宜的破茧入口，也是这一块最扎的一句
+        na = fv.get("new_authors") or []
+        if na:
+            bits = []
+            for a in na[:3]:
+                name, mid, title = a[0], a[1], a[2]
+                who = (f'<a class="fav-a" href="https://space.bilibili.com/{mid}" '
+                       f'target="_blank" rel="noopener">{_esc(name)}</a>' if mid
+                       else _esc(name))
+                bits.append(f'{who}《{_esc(title)}》')
+            more = (f'，还有 {fv["new_author_n"] - 3} 位'
+                    if fv.get("new_author_n", 0) > 3 else '')
+            items.append(f'存了但一次没点开的人 <b>{fv.get("new_author_n", 0)}</b> 位：'
+                         + "、".join(bits) + more)
+
+        # ③ 时长落差：想深看 vs 只看浅的
+        fd, hd = fv.get("dur_p50_min") or 0, fv.get("watch_dur_p50_min") or 0
+        if fd and hd and fd >= 10 and fd >= hd * 2:
+            items.append(f'你收藏的时长中位数是 <b>{fd}</b> 分钟，'
+                         f'你实际看的是 <b>{hd}</b> 分钟')
+
+        # ④ 最久没兑现的一条
+        od = fv.get("oldest") or {}
+        if od.get("days", 0) >= 30 and od.get("title"):
+            items.append(f'《{_esc(od["title"])}》是 <b>{od["days"]}</b> 天前存的，'
+                         f'一次没打开（{_esc(od.get("author") or "")}）')
+
+        if not items:
+            return ""
+        lis = "".join(f'<div class="fav-li"><i>·</i><span>{x}</span></div>' for x in items)
+        return ('<div class="favbox"><div class="fav-h">你的收藏夹：一份没兑现的书单</div>'
+                f'<p class="fav-lead">{lead}它比任何推荐都难反驳——素材是你自己挑的。</p>'
+                f'{lis}</div>')
 
     # ---------- 茧型卡 ----------
     @staticmethod
@@ -274,7 +498,8 @@ class MakeReport(Tool):
         return (f'<h4>{sec_no}、资源池：{len(pool)} 个领域，{total} 位</h4>'
                 '<p class="res-lead">上面那条路是「先看什么」，这里是一张地图——'
                 '哪一栏顺眼就从哪一栏开始，不必按顺序。每一条都过了同一套筛子：'
-                '百万级播放、收藏率 ≥1%、原创号、非时评非搬运。</p>'
+                '30 万播放以上、收藏率 ≥1%、原创号、非时评非搬运、非猎奇。'
+                '每栏 1 位标杆 + 1-2 位腰部，不全是你在首页见过的那几个。</p>'
                 '<div class="pool">' + "".join(blocks) + "</div>"
                 '<p class="res-note">池子里的每一位都只放了一条代表作。'
                 '看得进去，再去他主页翻同系列；看不进去，换下一位——'
@@ -358,22 +583,23 @@ class MakeReport(Tool):
                     '<p class="res-lead">这次没连上外网，下面是去哪儿找的指引，不是具体链接。</p>'
                     f'<ul class="plan">{items}</ul>')
 
-        # 每站的作用。写在数据里而不是交给模型——台阶的坡度是设计出来的，
-        # 不是让模型每次重新解释一遍。
+        # 每站的作用来自规划层（directions 里的 aim / step_label），这里只留兜底。
+        # 以前在这两个字典里写死，规划层改了站名报告不跟着变——
+        # 第二站换成「看深一层」之后，报告还印着「把这件事讲透」。
         aim = {
             1: "门槛最低：不换你爱看的形式，只换内容",
-            2: "同一个领域，从「看个热闹」到「看懂」",
+            2: "同一类东西里更硬的一端：长片、讲原理，不是盘点",
             3: "换的不再是题材，是解释世界的方式",
             4: "你从没碰过的方向，多开一扇窗",
             5: "万一前几站不合口味，从这里拐",
         }
         head = {
-            1: "先看点好看的", 2: "把这件事讲透", 3: "换一副眼镜",
+            1: "先看点好看的", 2: "看深一层", 3: "换一副眼镜",
             4: "再开一扇门", 5: "顺手多带一个",
         }
 
         stops, last = [], None
-        for r in sorted(real, key=lambda x: x.get("step") or 9):
+        for _i, r in enumerate(sorted(real, key=lambda x: x.get("step") or 9), 1):
             v = r.get("video") or {}
             step = r.get("step") or 0
             space = r.get("space") or ""
@@ -392,14 +618,17 @@ class MakeReport(Tool):
             fans = r.get("fans_text") or ""
             space_html = (f'<a class="res-space" href="{_esc(space)}" target="_blank">主页 ↗</a>'
                           if space else "")
-            no = step if step else ""
-            aim_txt = aim.get(step, "")
+            # 序号按实际排位给：某一站真的一个人都没捞到时，不会出现「1 3 4 5」的空号
+            no = _i
+            # 数据优先：规划层给了 aim / step_label 就用它的，字典只是兜底
+            aim_txt = r.get("aim") or aim.get(step, "")
+            _lab = (r.get("step_label") or "").split("·")[-1].strip()
             if r.get("tip"):
                 aim_txt = (aim_txt + "；" if aim_txt else "") + r["tip"]
             stops.append(
                 '<li class="route-stop">'
                 f'<div class="route-h"><span class="route-no">{no}</span>'
-                f'<span class="route-name">{_esc(head.get(step, r.get("tag") or "要看的人"))}</span></div>'
+                f'<span class="route-name">{_esc(_lab or head.get(step, r.get("tag") or "要看的人"))}</span></div>'
                 f'<div class="route-aim">{_esc(aim_txt)}</div>'
                 '<div class="res-card">'
                 f'<div class="res-h"><b class="res-who">{_esc(r.get("who", ""))}</b>'
@@ -499,7 +728,8 @@ class MakeReport(Tool):
         src_line = "数据来源：" + " · ".join(src_bits)
 
         # 时间口径 + 数据构成要写清楚，否则「选了 30 天，观看记录怎么只有 1 天」没法解释
-        SRC_NAME = {"history": "观看历史", "like": "点赞", "favorite": "收藏"}
+        # 规范标记是 fav；favorite 保留兼容旧数据（否则来源行会印成「fav 42 条」）
+        SRC_NAME = {"history": "观看历史", "like": "点赞", "fav": "收藏", "favorite": "收藏"}
         comp_items = []
         for d in (m.get("source_stats") or []):
             nm = SRC_NAME.get(d.get("source"), d.get("source") or "记录")
@@ -535,7 +765,9 @@ class MakeReport(Tool):
             )
 
         ev_html = self._evidence_html(ev, cat_word)
+        cl_modal = self._cl_modal_html(ev)
         cocoon_html, psych_parts = self._cocoon_html(psych)
+        fav_html = self._fav_html(ev)
 
         plan_items = "".join(
             f'<li><span class="step">{i+1}</span>{_esc(p)}</li>'
@@ -615,6 +847,34 @@ class MakeReport(Tool):
         .sl-name{min-width:92px;color:#0f172a}
         .sl-n{min-width:52px;font-weight:700;color:#0f8f7e}
         .sl-c{color:#6b7280}
+        /* 簇卡详情页：卡上 3 条认方向，点开看全部（纯 CSS :target，不依赖脚本） */
+        a.cl-card{display:block;text-decoration:none;color:inherit}
+        .cl-card.cl-open{cursor:pointer;transition:border-color .18s,box-shadow .18s}
+        .cl-card.cl-open:hover{border-color:#0f8f7e;box-shadow:0 6px 18px rgba(15,143,126,.10)}
+        .cl-more{margin-top:9px;font-size:11.5px;color:#0f8f7e;font-weight:600;letter-spacing:.3px}
+        .cl-modal{display:none;position:fixed;inset:0;z-index:60;
+          align-items:center;justify-content:center;padding:18px}
+        .cl-modal:target{display:flex}
+        .cl-mask{position:absolute;inset:0;background:rgba(15,23,42,.46);text-decoration:none}
+        .cl-panel{position:relative;background:#fff;border-radius:14px;max-width:560px;width:100%;
+          max-height:82vh;display:flex;flex-direction:column;overflow:hidden;
+          box-shadow:0 24px 60px rgba(15,23,42,.35);animation:cl-in .22s ease}
+        @keyframes cl-in{from{transform:translateY(14px) scale(.98);opacity:0}to{transform:none;opacity:1}}
+        .cl-mh{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;
+          padding:15px 18px 12px;border-bottom:1px solid #eef1f4}
+        .cl-mh-l{min-width:0}
+        .cl-mname{font-size:16.5px;color:#0f172a;display:flex;align-items:center;gap:8px}
+        .cl-mname b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .cl-mstats{font-size:12px;color:#6b7280;margin-top:5px;font-variant-numeric:tabular-nums}
+        .cl-x{flex:none;width:28px;height:28px;border-radius:50%;background:#f1f5f9;
+          color:#475569;font-size:13px;cursor:pointer;text-decoration:none;
+          display:flex;align-items:center;justify-content:center}
+        .cl-x:hover{background:#e2e8f0}
+        .cl-mlist{list-style:none;margin:0;padding:6px 10px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+        .cl-mlist li{padding:8px 8px;border-bottom:1px dashed #f1f5f9}
+        .cl-mlist li:last-child{border-bottom:none}
+        .cl-mt{font-size:13.5px;color:#0f172a;line-height:1.55;word-break:break-all}
+        .cl-mm{font-size:11.5px;color:#94a3b8;margin-top:3px;font-variant-numeric:tabular-nums}
         /* 开头那一句：整份报告只有这一句必须让人停下来 */
         .cocoon-line{margin:2px 0 18px;padding:15px 18px;border-radius:12px;
           background:linear-gradient(135deg,#0f172a,#1e293b);color:#e2e8f0}
@@ -648,6 +908,12 @@ class MakeReport(Tool):
         .method-h{font-size:12.5px;color:#0f8f7e;font-weight:700;margin-bottom:8px}
         .method-i{display:flex;gap:8px;font-size:14px;color:#1f2937;line-height:1.75;padding:4px 0}
         .method-i span{flex:none;width:16px;height:16px;border-radius:50%;background:#0f8f7e;color:#fff;font-size:10.5px;text-align:center;line-height:16px;margin-top:5px}
+        .favbox{margin-top:14px;padding:16px 18px;background:#fdfaf4;border:1px solid #ecdfc9;border-radius:10px}
+        .fav-h{font-size:12.5px;color:#996a12;font-weight:700;margin-bottom:8px}
+        .fav-lead{font-size:13px;color:#374151;line-height:1.75;margin:0 0 8px}
+        .fav-li{display:flex;gap:6px;font-size:13px;color:#1f2937;line-height:1.7;padding:3px 0}
+        .fav-li i{flex:none;color:#b0894a;font-style:normal}
+        .fav-a{color:#0f6e56;text-decoration:none;border-bottom:1px dashed #a7d8c8}
         /* 破茧路线：真实抓来的博主与视频，按台阶排成一条路 */
         .res-lead{font-size:12.5px;color:#4b5563;margin:0 0 14px;line-height:1.75}
         .res-card{border:1px solid #e4e8ef;border-radius:10px;padding:13px 15px;background:#fcfdfc}
@@ -676,6 +942,22 @@ class MakeReport(Tool):
         .route-aim{font-size:11.5px;color:#94a3b8;margin:0 0 8px;line-height:1.5}
         /* 资源池：一条路之外的地图，紧凑列表，一眼扫得完 */
         .pool-g{margin-bottom:15px}
+        /* ── 卡片流光：高光跟手走，松手弹簧回正 ──
+           类名由页尾脚本统一加到 .res-card/.cl-card/.favbox/.pool-g 上，
+           样式与脚本都在本文件内联，单文件报告离线照常生效。
+           浅色卡片上白光是看不见的，所以光晕用品牌青绿 + 斜向白刃扫过文字才有「反射」感。 */
+        .fx{position:relative;transform:perspective(750px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(var(--sc,1));
+            will-change:transform;touch-action:pan-y}
+        .fx::after{content:"";position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;
+            opacity:var(--go,0);transition:opacity .3s;
+            background:
+              radial-gradient(190px circle at var(--gx,50%) var(--gy,50%),
+                rgba(20,184,166,.24),rgba(20,184,166,.08) 40%,rgba(20,184,166,0) 66%),
+              linear-gradient(var(--sa,115deg),
+                rgba(255,255,255,0) 36%,rgba(255,255,255,.85) 50%,rgba(255,255,255,0) 64%)}
+        .fx.on{--go:1;--sc:1.014;z-index:1;
+            box-shadow:0 12px 28px rgba(13,148,136,.22),0 2px 6px rgba(15,23,42,.10),
+                       inset 0 0 0 1px #5eead4}
         .pool-h{font-size:12.5px;font-weight:700;color:#0f172a;border-left:3px solid #0f8f7e;
           padding-left:7px;margin-bottom:5px;line-height:1.4}
         .pool-h span{font-weight:400;color:#94a3b8;font-size:10.5px;margin-left:7px}
@@ -738,6 +1020,7 @@ class MakeReport(Tool):
 
 <h4>{'四' if ev_html else '三'}、茧型诊断<span style="font-size:10px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
 {cocoon_html}
+{fav_html}
 
 <h4>{'五' if ev_html else '四'}、破壁方案（可直接照做）</h4>
 <ul class="plan">{plan_items}</ul>
@@ -751,7 +1034,10 @@ class MakeReport(Tool):
 {cal_html}
 
 <div class="foot">Viewsprouter · 信息破茧检测报告 · 由 Agent 结合你的观看记录与当下热点自动生成</div>
-</div></body></html>""", meta
+</div>
+{cl_modal}
+<script>{FX_JS}</script>
+</body></html>""", meta
 
 
 def _cocoon_line(ev):
@@ -876,7 +1162,9 @@ def _slim_evidence(ev):
         "fav_unwatched": ev.get("fav_unwatched") or [],
         "fav_unwatched_count": ev.get("fav_unwatched_count") or 0,
         # 茧貌层：Word 里也要能把「你到底在反复看什么」写出来
-        "topic_clusters": ev.get("topic_clusters") or [],
+        # items（全量明细）只服务 HTML 详情弹层，不进 meta.json
+        "topic_clusters": [{k: v for k, v in c.items() if k != "items"}
+                           for c in (ev.get("topic_clusters") or [])],
         "hour_slots": ev.get("hour_slots") or [],
         "distinct_titles": ev.get("distinct_titles") or 0,
         "repeat_ratio": ev.get("repeat_ratio") or 0,

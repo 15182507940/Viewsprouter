@@ -252,6 +252,14 @@ def _topic_clusters(rows, keywords, topn=4):
             "author_n": len([a for a in au if a]),
             "cats": [k for k, _ in cc.most_common(2)],
             "days": len(days),
+            # 全量明细（t=标题 a=作者 d=观看时间 c=品类）：报告第三节
+            # 「点开看这 N 条」的详情页数据源。titles 只留 3 条是给正文压
+            # 篇幅用的，详情页要的是他自己认得出的全部记录，所以不裁。
+            "items": [{"t": (r.get("title") or "").strip(),
+                       "a": (r.get("author") or "").strip(),
+                       "d": (r.get("watched_at") or "")[:16],
+                       "c": (r.get("category") or "").strip()}
+                      for r in group_sorted],
         })
     return out
 
@@ -281,11 +289,127 @@ def _hour_slots(rows):
     return out
 
 
+# 收藏行的来源标记。历史上 app.py / 抖音导入写的是 "fav"，
+# 而指标层和这里读的是 "favorite"——两边对不上，「收藏夹里有 N 条从未看过」
+# 在真实入口下永远是 0。新数据统一写 favorite，读的时候两个都认，
+# 否则用户之前导出的 CSV 会突然全部失效。
+FAV_SRC = ("favorite", "fav")
+
+
+def _is_fav(r):
+    return (r.get("source") or "").strip() in FAV_SRC
+
+
+def _day(s):
+    s = (s or "")[:10]
+    return s if len(s) == 10 and s[4] == "-" else ""
+
+
+def _p50(vals):
+    vals = sorted(v for v in vals if v)
+    if not vals:
+        return 0
+    return vals[len(vals) // 2]
+
+
+def _fav_layer(rows):
+    """收藏夹不是「看过的记录」，是一份自己写的书单。
+
+    观看记录里混着大量算法塞的、深夜滑的、手带过去的；收藏是整份数据里
+    唯一一个「他自己按下的按钮」。所以两者的差集不是噪声，是答案：
+    **他在收藏里存着一个想成为的自己，在观看记录里过着另一个。**
+
+    这里单独算，不并进上面的品类/作者占比——收藏一条都没看，把它算进
+    「你看的东西」会让品类分布直接失真（收藏夹几百条的人尤其明显）。
+    """
+    fav = [r for r in rows if _is_fav(r)]
+    if not fav:
+        return {}
+    hist = [r for r in rows if not _is_fav(r)]
+    n = len(fav)
+    hn = max(1, len(hist))
+
+    hist_titles = {(r.get("title") or "").strip() for r in hist if (r.get("title") or "").strip()}
+    hist_authors = {(r.get("author") or "").strip() for r in hist
+                    if (r.get("author") or "").strip()}
+
+    unwatched = [(r.get("title") or "").strip() for r in fav
+                 if (r.get("title") or "").strip()
+                 and (r.get("title") or "").strip() not in hist_titles]
+
+    # ① 品类差集：收藏里多、观看里少的方向——他想要，但没走过去
+    fcat = collections.Counter((r.get("category") or "其他").strip() for r in fav)
+    hcat = collections.Counter((r.get("category") or "其他").strip() for r in hist)
+    gap = []
+    for cat, c in fcat.items():
+        fs, hs = c / n, hcat.get(cat, 0) / hn
+        if c >= 2 and fs >= 0.15 and (fs - hs) >= 0.15:
+            gap.append([cat, round(fs, 3), round(hs, 3), c])
+    gap.sort(key=lambda x: -(x[1] - x[2]))
+
+    # ② 存了却一次没点开的人：这是最便宜的破茧入口——他是自己认可的，
+    #    不是我们塞的，所以不会出现「推了不看」
+    new_authors, seen = [], set()
+    for r in sorted(fav, key=lambda x: (x.get("watched_at") or ""), reverse=True):
+        au = (r.get("author") or "").strip()
+        if not au or au in ("未知", "nan") or au in hist_authors or au in seen:
+            continue
+        seen.add(au)
+        new_authors.append([au, _int(r.get("author_mid")),
+                            (r.get("title") or "").strip()[:40], _day(r.get("watched_at"))])
+
+    # ③ 时长落差：收藏里全是长片、实际看的全是短片，说明「想深看」和「只看浅的」
+    fd = _p50([_int(r.get("duration_sec")) for r in fav])
+    hd = _p50([_int(r.get("duration_sec")) for r in hist])
+
+    # ④ 最久没兑现的一条 + 是不是一次性囤的
+    days = sorted(_day(r.get("watched_at")) for r in fav if _day(r.get("watched_at")))
+    ref = _day(max((r.get("watched_at") or "") for r in rows)) or (days[-1] if days else "")
+    oldest = {}
+    if days and ref:
+        try:
+            import datetime as _dt
+            d0 = _dt.date.fromisoformat(days[0])
+            oldest = {"day": days[0],
+                      "days": (_dt.date.fromisoformat(ref) - d0).days}
+            for r in fav:
+                if _day(r.get("watched_at")) == days[0]:
+                    oldest["title"] = (r.get("title") or "").strip()[:40]
+                    oldest["author"] = (r.get("author") or "").strip()
+                    break
+        except ValueError:
+            oldest = {}
+    per_day = collections.Counter(_day(r.get("watched_at")) for r in fav if _day(r.get("watched_at")))
+    hoard = {}
+    if per_day:
+        d, c = per_day.most_common(1)[0]
+        if c >= 5:
+            hoard = {"day": d, "n": c}
+
+    return {
+        "n": n,
+        "unwatched": unwatched,
+        "unwatched_n": len(unwatched),
+        "cats": [[k, round(v / n, 3)] for k, v in fcat.most_common(4)],
+        "cat_gap": gap[:3],
+        "new_authors": new_authors[:6],
+        "new_author_n": len(new_authors),
+        "dur_p50_min": round(fd / 60),
+        "watch_dur_p50_min": round(hd / 60),
+        "oldest": oldest,
+        "hoard": hoard,
+    }
+
+
 def build(path, metrics=None, limit=5):
     """返回可直接放进提示词的证据 dict；无数据时返回 {}。"""
-    rows = load_rows(path)
-    if not rows:
+    rows_all = load_rows(path)
+    if not rows_all:
         return {}
+    # 收藏只代表「兴趣」，不代表「看」。茧貌要说的是「你实际在吃什么」，
+    # 所以品类、作者、时段、主题簇全部只按观看记录算；收藏另起一层（_fav_layer）。
+    # 混在一起会算出「娱乐 80%」这种既失真又和收藏区打架的数字。
+    rows = [r for r in rows_all if not _is_fav(r)] or rows_all
     m = metrics or {}
     n = len(rows)
 
@@ -405,12 +529,10 @@ def build(path, metrics=None, limit=5):
             days[d] += 1
     peak_day = {"date": days.most_common(1)[0][0], "count": days.most_common(1)[0][1]} if days else {}
 
-    # ⑤ 收藏夹里「从来没进过观看记录」的标题：最扎心的一条证据，也最容易做
-    fav_titles = [(r.get("title") or "").strip() for r in rows
-                  if (r.get("source") or "") == "favorite" and (r.get("title") or "").strip()]
-    hist_titles = {(r.get("title") or "").strip() for r in rows
-                   if (r.get("source") or "") in ("", "history", "like")}
-    unwatched = [t for t in fav_titles if t not in hist_titles]
+    # ⑤ 收藏夹：单独一层。收藏是唯一「他自己按下的按钮」，但一条都没看，
+    #    并进上面的品类/作者占比会把「你在看什么」算成「你想看什么」。
+    fav = _fav_layer(rows_all)
+    unwatched = list(fav.get("unwatched") or [])
 
     # ⑥ 星期分布：周末 vs 工作日的差别，能区分「通勤刷」和「躺床上刷」
     wd = collections.Counter()
@@ -477,6 +599,8 @@ def build(path, metrics=None, limit=5):
         "busiest_window": _busiest_window(rows),
         "fav_unwatched": unwatched[:3],
         "fav_unwatched_count": len(unwatched),
+        # 收藏夹图层：存了什么、存了谁的、存了多久没看
+        "fav_layer": fav,
         "weekday_dist": dict(wd),
         "title_keywords": kw,
         # ---- 茧貌层：回答「我到底被困在一个什么样的茧里」 ----
@@ -584,6 +708,25 @@ def to_prompt(ev):
         lines.append(f"- 收藏夹里有 {ev['fav_unwatched_count']} 条从未出现在观看记录里"
                      + ("（" + "、".join(f"《{t}》" for t in ev["fav_unwatched"]) + "）"
                         if ev.get("fav_unwatched") else ""))
+    fv = ev.get("fav_layer") or {}
+    if fv:
+        # 收藏单独成段：它是「他想成为的样子」，不能和「他实际在看什么」混着说
+        lines.append(f"\n【收藏夹：他自己按下的按钮】共 {fv.get('n', 0)} 条")
+        if fv.get("cat_gap"):
+            lines.append("- 收藏里有、观看里几乎没有的方向："
+                         + "、".join(f"{g[0]}（收藏 {g[1]*100:.0f}% / 观看 {g[2]*100:.0f}%）"
+                                    for g in fv["cat_gap"]))
+        if fv.get("new_authors"):
+            lines.append(f"- 存了但一次没点开的人 {fv.get('new_author_n', 0)} 位，例如："
+                         + "、".join(f"{a[0]}《{a[2]}》" for a in fv["new_authors"][:3]))
+        if fv.get("dur_p50_min") and fv.get("watch_dur_p50_min"):
+            lines.append(f"- 收藏的时长中位数 {fv['dur_p50_min']} 分钟，"
+                         f"实际看的 {fv['watch_dur_p50_min']} 分钟")
+        od = fv.get("oldest") or {}
+        if od.get("days", 0) >= 30:
+            lines.append(f"- 最久的一条是《{od.get('title','')}》，存了 {od['days']} 天没打开")
+        if fv.get("hoard"):
+            lines.append(f"- {fv['hoard']['day']} 一天之内存了 {fv['hoard']['n']} 条")
     if ev.get("watch_progress_available"):
         lines.append(f"- 60 秒以内短视频占 {ev['short_video_ratio']*100:.0f}%；"
                      f"10 分钟以上长内容占 {ev.get('long_form_ratio',0)*100:.0f}%；"

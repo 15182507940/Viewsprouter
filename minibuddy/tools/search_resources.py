@@ -13,6 +13,7 @@
 名字、链接、播放量全部来自搜索结果，模型碰不到，所以不会编。
 """
 import collections
+import random
 import json
 import os
 import re
@@ -49,6 +50,18 @@ NIGHT_RE = re.compile(r"(2[0-3]|[01])[:：]\d{2}|凌晨|深夜|半夜|睡前|夜
 # 1% 是实测出来的线：全部桥接关键词在 1% 以上仍有 118 位合格作者，
 # 每个方向至少留 3 个候选，不会把池子抽干。
 MIN_FAV_RATE = 0.01
+# 第二站是「看深一层」，时长动辄二三十分钟——只有真的讲透了，人才会存下来。
+# 实测这一档里收藏率 1% 左右的常常是「阅兵 + 制造业升级」这类时评，
+# 播放高、留不下东西；把门槛提到 1.5%，长片才真的是长知识。
+MIN_FAV_RATE_DEEP = 0.015
+
+# 资源池的门槛比路线松一档：池子是「地图」，宁可多铺两个领域，
+# 也不要因为一个硬指标把整栏砍掉。粉丝线从 10 万降到 3 万——
+# 5 万粉以下的垂类作者往往正是「被算法漏掉的」那一批，
+# 卡在 10 万等于把池子又交还给头部。
+POOL_MIN_PLAY = 300000
+POOL_MIN_FANS = 30000
+POOL_HEAD_FANS = 500000      # 这一档以上算「标杆」，每领域只放 1 位
 
 
 def _themes(plan):
@@ -181,6 +194,12 @@ class SearchResources(Tool):
             cands = hunt_mod.hunt(dirs, exclude=exclude, per_dir=3)
             if not cands:
                 return [], [], [], {"directions": dirs, **hunt_mod.status()}
+            # 搜空的那一站换方向重搜：不修的话，_select 只能用别方向的人补位，
+            # 报告里就是「第二站·看深一层」配一条二战视频。
+            cands = list(cands)
+            dirs, cands = hunt_mod.repair_dirs(
+                dirs, cands, exclude=exclude,
+                seed=f"{identity}|{ev.get('total')}")
             quotas = {d["step"]: d.get("need") or 2 for d in dirs if d.get("step")}
             labels = {d["step"]: d.get("step_label", "") for d in dirs if d.get("step")}
             picks = self._select(cands, m, ev, identity, quotas=quotas, step_labels=labels)
@@ -193,19 +212,34 @@ class SearchResources(Tool):
             taken = chosen | {c["who"] for c in extras}
             # 不排除路线用过的方向：社会学在路线里是「第三步」，
             # 在池子里是「这个领域还有谁」——两件事都成立，人不同就行。
-            pdirs = hunt_mod.pool_directions(per=3)
+            seed = f"{identity}|{ev.get('total')}|{len(cands)}"
+            pdirs = hunt_mod.pool_directions(per=3, seed=seed)
             pool = []
             if pdirs:
-                pcands = hunt_mod.hunt(pdirs, exclude=exclude | taken, per_dir=3)
-                pool = self._pool(pcands, taken)
+                # 池子有十六个方向，每方向只翻 1 页、只走收藏路：
+                # 再翻一倍请求换来的边际收益，远不如「多铺两个领域」。
+                #
+                # use_seen=False：池子是「这张地图上还有谁」，稳定是优点——
+                # 用户第二次打开还想找到上次看到的那个人。让「换一批」只发生在路线上。
+                pcands = hunt_mod.hunt(pdirs, exclude=exclude | taken, per_dir=3,
+                                       pages=(1,), fresh=False, use_seen=False)
+                pool = self._pool(pcands, taken, seed=seed)
+            # 记下这一轮真正推出去的人：下次重跑，这批人自动往后站。
+            hunt_mod.seen_mark(picks + extras)
+            hunt_mod.seen_mark([it.get("mid") for g in pool for it in (g.get("items") or [])])
             return picks, extras, pool, {"directions": dirs, **hunt_mod.status()}
         except Exception as e:
             print(f"[资源] 抓取失败，退回关键词方案：{type(e).__name__}: {e}")
             return [], [], [], {"directions": [], "offline": True}
 
-    def _pool(self, cands, taken):
+    def _pool(self, cands, taken, max_groups=14, seed=""):
         """按领域分组，每个领域留几位。过不了质量线的领域整个不出现——
-        「某个领域只有一条猎奇片」比「这个领域没有」更糟。"""
+        「某个领域只有一条猎奇片」比「这个领域没有」更糟。
+
+        每组建制：1 位标杆 + 1-2 位腰部。
+        全给头部，又变成「人人都知道的那几个」；全给腰部，用户心里没底、
+        不敢点开。1+2 的组合既给参照，又给新鲜感。
+        """
         groups = collections.OrderedDict()
         for c in cands:
             if c.get("who") in taken:
@@ -213,33 +247,65 @@ class SearchResources(Tool):
             s = c.get("sample") or {}
             if (s.get("fav_rate") or 0) < MIN_FAV_RATE:
                 continue
-            if (s.get("play") or 0) < 500000:
+            if (s.get("play") or 0) < POOL_MIN_PLAY:
                 continue
             # 池子是用来「挑人」的，粉丝太少会显得小众——这正是上一版的毛病。
             # 没有粉丝数据（断网且种子缓存也没覆盖）时放行，不因为查不到就排除人。
-            if (c.get("fans") or 0) and c["fans"] < 100000:
+            if (c.get("fans") or 0) and c["fans"] < POOL_MIN_FANS:
                 continue
             label = c.get("direction") or c.get("kw") or "其他"
             groups.setdefault(label, []).append(c)
         order = [name for _, name in hunt_mod.FRAMES]
         out = []
         for label, items in groups.items():
-            if len(items) < 2:
+            if not items:
                 continue
             items.sort(key=lambda c: -c.get("score", 0))
+            top = [c for c in items if (c.get("fans") or 0) >= POOL_HEAD_FANS]
+            rest = [c for c in items if (c.get("fans") or 0) < POOL_HEAD_FANS]
+            picked, seen_mid = [], set()
+            if top:
+                picked.append(top[0])          # 标杆固定：这栏有个「参照物」
+                seen_mid.add(top[0].get("mid"))
+            # 腰部按画像抽：先把够格的排前面取 6 个，再用画像指纹打散取 2 个。
+            # 固定取前 2 个的话，换个用户打开还是同两个人——「每个报告都一样」
+            # 说的就是这件事。同一个人重跑 seed 不变，名单仍然稳定。
+            rest = rest[:6]
+            if seed and len(rest) > 2:
+                random.Random("pool|" + str(seed) + "|" + label).shuffle(rest)
+            for c in rest:
+                if len(picked) >= 3:
+                    break
+                if c.get("mid") in seen_mid:
+                    continue
+                picked.append(c)
+                seen_mid.add(c.get("mid"))
+            # 一个人也保留：严格白名单之后，有些领域真的只有一位合格博主。
+            # 把这一栏砍掉，用户连「这个方向存在」都不知道——
+            # 而破茧最要紧的恰恰是让他看见「原来还有这个方向」。
+            if not picked:
+                continue
             rows = []
-            for c in items[:3]:
+            for c in picked[:3]:
                 r = self._to_resource(c)
                 v = r.get("video") or {}
                 rows.append({
-                    "who": r.get("who", ""), "fans_text": r.get("fans_text", ""),
+                    "who": r.get("who", ""), "mid": c.get("mid") or "",
+                    "fans_text": r.get("fans_text", ""),
                     "space": r.get("space", ""), "proof": r.get("proof", ""),
                     "video": {k: v.get(k) for k in
                               ("title", "url", "duration", "play_text", "fav_text", "fav_rate")},
                 })
-            out.append({"label": label, "items": rows})
-        out.sort(key=lambda g: order.index(g["label"]) if g["label"] in order else 99)
-        return out
+            # 用这一栏最好那位的分数排序：报告是从上往下读的，
+            # 第一栏的质量决定他会不会继续往下翻。原来按 FRAMES 固定顺序排，
+            # 两份不同画像的报告开头永远是「物理、气候、生物」同一串。
+            out.append({"label": label, "items": rows,
+                        "_best": max((c.get("score") or 0) for c in items)})
+        out.sort(key=lambda g: (-g["_best"],
+                                order.index(g["label"]) if g["label"] in order else 99))
+        for g in out:
+            g.pop("_best", None)
+        return out[:max_groups]
 
     def _select(self, cands, m, ev, identity, quotas=None, step_labels=None, need=5):
         """从真实候选里挑出主推：模型当裁判排序，规则保证每站名额。
@@ -275,6 +341,12 @@ class SearchResources(Tool):
                         "带作者、粉丝量、标题、时长、播放量、收藏量、分区。\n"
                         f"任务：把它们按「他会愿意点开、而且能看完」从高到低排序，最多 {len(cands)} 条。\n"
                         "判断标准（按重要性）：\n"
+                        "0. **先看方向对不对**：每条都标了它属于哪个方向，这条视频必须真的在讲那个方向。\n"
+                        "   标题里有那个词但讲别的东西，一律排到最后——不管播放量多高。例如：\n"
+                        "   标「战争史」却是《一口气看完那些男生必看的二战电影》（影评盘点）→ 跑题；\n"
+                        "   标「汽车工程」却是《流浪地球苏拉威西转向发动机复刻》（电影道具）→ 跑题；\n"
+                        "   标「逻辑与推理」却是《由户型图推理出命案》（推理小说解说）→ 跑题。\n"
+                        "   这类内容会把「换一副眼镜」变成「换个题材继续爽」，是最需要避免的错。\n"
                         "1. 能一口气看完：10-30 分钟最好；超过 45 分钟要有「系列/分集」的由头；"
                         "不要合集搬运、不要影视解说、不要情绪向时评（「不如」「痛」「正在毁掉」这类）；\n"
                         "2. 有真东西：原理、工程、考据、一手记录；看完能复述出来；\n"
@@ -311,8 +383,9 @@ class SearchResources(Tool):
         # 收藏率是「值不值得看」最硬的信号：它要求「看完 + 主动存下来」。
         # 实测百万播放的内容收藏率普遍 1.5%-4%，低于 0.8% 的基本是猎奇/时评——
         # 看完就过，留不下东西。这类可以当备选，但不占主推的名额。
-        def _solid(c):
-            return (c.get("sample") or {}).get("fav_rate", 0) >= MIN_FAV_RATE
+        def _solid(c, step=0):
+            rate = (c.get("sample") or {}).get("fav_rate", 0)
+            return rate >= (MIN_FAV_RATE_DEEP if step == 2 else MIN_FAV_RATE)
 
         # ① 按站分配，只收合格候选
         for step, quota in sorted(quotas.items()):
@@ -320,33 +393,72 @@ class SearchResources(Tool):
             for c in ranked:
                 if got >= quota:
                     break
-                if c.get("step") != step or c["who"] in seen or not _solid(c):
+                if c.get("step") != step or c["who"] in seen or not _solid(c, step):
                     continue
                 picked.append(dict(c))
                 seen.add(c["who"])
                 got += 1
+        # ①b 这一站只有收藏率略低的候选时，用它，别空着等别方向的人来占。
+        #    对路线来说「方向对」比「收藏率高 0.3 个百分点」重要——
+        #    站名是用户判断这一步在干什么的唯一线索，方向错了整条路的坡度就断了。
+        for step, quota in sorted(quotas.items()):
+            if sum(1 for c in picked if c.get("step") == step) >= quota:
+                continue
+            # 退而求其次也要挑这一站里最值得存的：按收藏率排，
+            # 不是按模型给的顺序——模型看的是「贴不贴题」，收藏率看的是「留不留得住」。
+            pool_step = [c for c in ranked if c.get("step") == step and c["who"] not in seen]
+            if not pool_step:
+                continue
+            pool_step.sort(key=lambda c: (-(c.get("sample") or {}).get("fav_rate", 0),
+                                          -c.get("score", 0)))
+            picked.append(dict(pool_step[0]))
+            seen.add(pool_step[0]["who"])
         # ② 名额不够时先跨领域补合格的——视野宽比站数齐更重要。
         #    某个方向确实没有好内容（比如考古区全是未解之谜），不该硬塞一条凑数。
         #    补位的人只接「还没填满的台阶」，不能抢已占的站。
         free_steps = [s for s in sorted(quotas)
                       if sum(1 for c in picked if c.get("step") == s) < quotas[s]]
-        for c in ranked:
-            if len(picked) >= total_need:
-                break
-            if c["who"] in seen or not _solid(c):
-                continue
-            c = dict(c)
-            st = c.get("step") or 0
-            # 他原来的站已经有人了（或这个方向根本没有台阶），就把他挪到空出来的站上，
-            # 否则会出现「第三站两个人、第四站空着」的错位。
-            if st and sum(1 for x in picked if x.get("step") == st) >= quotas.get(st, 99):
-                st = 0
-            if not st and free_steps:
-                st = free_steps.pop(0)
-                c["step"], c["step_label"] = st, step_labels.get(st, "")
-                c["step_filled"] = True      # 标记：这个站是补位来的，不是原方向
-            picked.append(c)
-            seen.add(c["who"])
+        # 补位优先找「还没出现过的方向」：某个站搜空了，如果随手抓一个同方向的人
+        # 顶上去，报告里就会出现「第三站战争史、第五站战争史」——
+        # 看着像五站，其实只有四扇门。
+        dirs_used = {c.get("direction") for c in picked}
+        fill = sorted(ranked, key=lambda c: (c.get("direction") in dirs_used,
+                                             -c.get("score", 0)))
+        # 两轮：第一轮只给「还没出现过的方向」，第二轮才允许重复。
+        # 只排一次序不够——补进去一个人之后 dirs_used 没更新，
+        # 下一个还是同一个方向，报告里就出现「第二站战争史、第三站战争史」。
+        for strict in (True, False):
+            for c in fill:
+                if len(picked) >= total_need:
+                    break
+                if c["who"] in seen or not _solid(c):
+                    continue
+                d = c.get("direction")
+                if strict and d and d in dirs_used:
+                    continue
+                c = dict(c)
+                st = c.get("step") or 0
+                # 他原来的站已经有人了（或这个方向根本没有台阶），就把他挪到空出来的站上，
+                # 否则会出现「第三站两个人、第四站空着」的错位。
+                if st and sum(1 for x in picked if x.get("step") == st) >= quotas.get(st, 99):
+                    st = 0
+                if not st and free_steps:
+                    st = free_steps.pop(0)
+                    # 原方向这次真的一条都没捞到时，站名就说实话（用他自己的方向），
+                    # 而不是把「看深一层」贴在一段不相干的内容上。
+                    planned = next((x.get("direction") for x in cands
+                                    if x.get("step") == st), "")
+                    if planned and d and d != planned:
+                        c["step_label"] = f"第{st}站 · {d}"
+                        c["aim"] = "原来的方向这次没搜到能看的内容，先换个方向把这个入口打开"
+                    else:
+                        c["step_label"] = step_labels.get(st, "")
+                    c["step"] = st
+                    c["step_filled"] = True      # 标记：这个站是补位来的，不是原方向
+                picked.append(c)
+                seen.add(c["who"])
+                if d:
+                    dirs_used.add(d)
         # ③ 实在凑不满（候选池本来就小），才放宽收藏率
         for c in ranked:
             if len(picked) >= total_need:
@@ -401,6 +513,7 @@ class SearchResources(Tool):
             "proof": proof,
             "step": c.get("step") or 0,
             "step_label": c.get("step_label") or "",
+            "aim": c.get("aim") or "",
             "tip": c.get("tip") or "",
             "direction": c.get("direction", ""),
             # 备选不标「第几站」——它不在路径上，标了会让人以为还得按顺序看

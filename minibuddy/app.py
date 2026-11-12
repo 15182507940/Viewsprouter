@@ -281,6 +281,8 @@ def _bili_rows(history, favorites):
             "author_mid": int(f.get("author_mid") or (f.get("upper") or {}).get("mid") or 0),
             "device": 0,
             "videos": 0,
+            # 标记必须是 fav：C++ 引擎按 source != "fav" 判定「这是观看历史」，
+            # 改成 favorite 会让收藏条目被算成历史（收藏率、深夜占比一起失真）
             "source": "fav",
         })
         if fb:
@@ -1091,7 +1093,8 @@ def _make_report_docx(meta, rid):
                                     bold=True, size=28)], before=200, after=60))
         parts.append(_dx_p([_dx_run("上面那条路是「先看什么」，这里是一张地图——"
                                     "哪一栏顺眼就从哪一栏开始。每一条都过了同一套筛子："
-                                    "百万级播放、收藏率 1% 以上、原创号、非时评非搬运。",
+                                    "30 万播放以上、收藏率 1% 以上、原创号、非时评非搬运、非猎奇。"
+                                    "每栏 1 位标杆 + 1-2 位腰部，不全是你在首页见过的那几个。",
                                     size=18, color="666666")], after=60))
         for g in pool:
             parts.append(_dx_p([_dx_run(f'{g.get("label", "")}（{len(g.get("items") or [])} 位）',

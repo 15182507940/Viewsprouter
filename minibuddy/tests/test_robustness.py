@@ -28,6 +28,13 @@ import app as A
 
 A.WORKSPACE = tempfile.mkdtemp(prefix="minibuddy-robust-")
 A.SAMPLES.pop("bilibili", None)
+# v1.1 起 app.py 不再内置样例（SAMPLES 默认空，改成「用户自己导入」），
+# 所以测试要自己把 samples/ 里的 CSV 注册进去，否则 /api/task 直接 400。
+_SAMPLES_DIR = os.path.join(os.path.dirname(_MB), "samples")
+for _name in ("cocoon", "balanced"):
+    _p = os.path.join(_SAMPLES_DIR, f"demo_{_name}.csv")
+    if os.path.exists(_p):
+        A.SAMPLES[_name] = _p
 c = A.app.test_client()
 
 

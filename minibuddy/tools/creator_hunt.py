@@ -82,6 +82,7 @@ _LOCK = threading.Lock()
 _WBI = {"key": "", "ts": 0.0}
 _OFFLINE = {"down": False}   # 一旦确认网络不通，本轮不再重试，避免每个关键词都等 8 秒
 _NET = {"req": 0}            # 本轮真实发出的请求数：0 表示全部走缓存
+_MEM_SEARCH = {}             # 本轮搜索内存缓存：同一关键词在不同站之间复用
 
 
 # ---------------------------------------------------------------- 基础请求
@@ -238,6 +239,57 @@ def _cache_put(key, videos):
         _write_json(_cache_path(), data)
 
 
+# ---------------------------------------------------------------- 推荐记忆
+# 解决「每个报告都一样」的第一层：同一个用户重跑，如果还是同一批人，
+# 他会觉得「你就认识这几个人」。这里记住推过谁，短期内降权。
+#
+# 为什么降权而不是排除：万一某个方向只有一位合格博主，直接排除这一站就空了。
+# 降权让「有得换就换，没得换还留得住」。
+_SEEN_TTL = 30 * 86400
+_SEEN = {"data": None}
+
+
+def _seen_path():
+    return _ws("hunt_seen.json")
+
+
+def _seen_all():
+    if _SEEN["data"] is None:
+        now = time.time()
+        raw = _read_json(_seen_path()) or {}
+        _SEEN["data"] = {str(k): v for k, v in raw.items()
+                         if isinstance(v, dict) and now - float(v.get("ts") or 0) < _SEEN_TTL}
+    return _SEEN["data"]
+
+
+def _seen_w(mid):
+    """7 天内推过 ×0.45，30 天内 ×0.75，没推过 ×1。
+
+    不能压太狠：压到 0.25 时实测第二轮的资源池从 27 位掉到 12 位——
+    老朋友被挤下去，顶上来的新人又过不了质量线，整栏就空了。
+    0.45 的力度刚好「有得换就换」，又不至于把池子抽干。
+    """
+    item = _seen_all().get(str(mid or ""))
+    if not item:
+        return 1.0
+    age = time.time() - float(item.get("ts") or 0)
+    return 0.45 if age < 7 * 86400 else 0.75
+
+
+def seen_mark(items):
+    """记下这一轮真正推出去的人。items 可以是 mid，也可以是带 mid 的 dict。"""
+    mids = [str(it.get("mid") if isinstance(it, dict) else it) for it in (items or [])]
+    mids = [m for m in mids if m and m != "None"]
+    if not mids:
+        return
+    data = _seen_all()
+    now = int(time.time())
+    for m in mids:
+        data[m] = {"ts": now}
+    _SEEN["data"] = data
+    _write_json(_seen_path(), data)
+
+
 # ---------------------------------------------------------------- 粉丝量
 _FANS_MEM = {}
 
@@ -309,6 +361,11 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None, use_c
     tids 限定分区（36=知识、188=科技、177=纪录片），能挡掉「游戏区的科普史」这类误伤。
     """
     ck = f"v4|{keyword}|{order}|{duration or 'all'}|{page}|{tids or ''}"
+    # 本轮内存缓存：第一站和第二站搜的是同一个关键词（一站要短的、一站要长的），
+    # 磁盘缓存 TTL 是 0（每次都要新的），如果不在这里拦一下，
+    # 同一个词会在同一轮里被完整搜两遍，白白多花一半请求。
+    if ck in _MEM_SEARCH:
+        return _MEM_SEARCH[ck]
     if use_cache:
         hit = _cache_get(ck)
         if hit:
@@ -327,6 +384,7 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None, use_c
             j = _http_json(url)
             if j.get("code") == 0:
                 out = _clean_videos((j.get("data") or {}).get("result") or [])
+                _MEM_SEARCH[ck] = out
                 _cache_put(ck, out)
                 time.sleep(THROTTLE)
                 return out
@@ -343,39 +401,43 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None, use_c
     return _cache_get(ck, allow_stale=True) or []
 
 
-def search_wide(keyword, pages=(1, 2), tids=None):
+def search_wide(keyword, pages=(1, 2), tids=None, fresh=True):
     """一个关键词，收藏（质量）+ 最新发布（新鲜）各取一半。
 
     以前只按收藏排，推出来的永远是「长期收藏高的经典老片」——质量稳但没有时效，
     每次跑结果都差不多。改成两路各取一半、交错合并：收藏路保证「值得看」，
     最新发布路保证「刚发的、还在涨的」也能进来。最新路的视频打 fresh 标记，
     后面筛选时播放门槛会放宽，不然新片永远被百万播放的老片压死。
+
+    fresh=False 只走收藏路：资源池有十六个方向，每个方向再翻一遍最新，
+    请求数直接翻倍、耗时翻倍，而池子的作用是「这张地图上有谁」，
+    不需要「今天刚发的」——新鲜度留给路线的那五站。
     """
-    seen, stow, fresh = set(), [], []
+    seen, stow, fresh_list = set(), [], []
+    # 断网时**不能**在这里 break：search_videos 自己会退回随包的种子缓存，
+    # 而 break 会让第二个关键词之后全部空着——「断网也能出真链接」就只剩第一句有效。
     for p in pages:
-        if _OFFLINE["down"]:
-            break
         for v in search_videos(keyword, order="stow", page=p, tids=tids):
             if v["bvid"] in seen:
                 continue
             seen.add(v["bvid"])
             stow.append(v)
+    if not fresh:
+        return stow
     for p in pages:
-        if _OFFLINE["down"]:
-            break
         for v in search_videos(keyword, order="pubdate", page=p, tids=tids):
             if v["bvid"] in seen:
                 continue
             seen.add(v["bvid"])
             v["fresh"] = True
-            fresh.append(v)
+            fresh_list.append(v)
     # 交错合并：收藏一条、最新一条，两边数量均衡（差 1），自然「各占一半」
-    out, n = [], max(len(stow), len(fresh))
+    out, n = [], max(len(stow), len(fresh_list))
     for i in range(n):
         if i < len(stow):
             out.append(stow[i])
-        if i < len(fresh):
-            out.append(fresh[i])
+        if i < len(fresh_list):
+            out.append(fresh_list[i])
     return out
 
 
@@ -430,46 +492,172 @@ def _clean_videos(raw):
 #   食物 起源  —— 最高播放 8 万，整词太窄，B站 没人在这个说法下做内容
 #   考古 遗址  —— 最高 155 万、入口合格仅 1 人，考古区被"未解之谜"占领
 #   建筑 史 / 文物 修复 / 博物馆 讲解 —— 合格作者不足 2 人，凑不成一站
+# 每站的作用。写在数据里而不是交给模型——台阶的坡度是设计出来的，
+# 不是让模型每次重新解释一遍。报告直接读这里，不再用硬编码字典覆盖，
+# 规划层改了站名/换了方向，展示层自动跟上。
+_AIM = {
+    1: "门槛最低：不换你爱看的形式，只换内容",
+    2: "同一类东西里更硬的一端：长片、讲原理，不是盘点",
+    3: "换的不再是题材，是解释世界的方式",
+    4: "你从没碰过的方向，多开一扇窗",
+    5: "万一前几站不合口味，从这里拐",
+}
+
+# 第一站：按「你现在看什么」给一扇能跨过去的门。
+#
+# 只存方向名，关键词从 FRAME_KW 查——上一版这里自己写了一套词，
+# 结果「政治学」在这里只有「国际关系|政治制度」（漏了地缘，实测 0 人），
+# 在路线里却有 2 人：同一个方向，桥接站空着，第三站有人。
+#
+# 每品类 6 个方向，都经过实测有货。筛选标准不是「相关性最高」，
+# 而是「形式不吓人」：看娱乐的人第一站点开《跨海大桥》不别扭，
+# 点开《拓扑学入门》就关掉了。
 BRIDGE = {
-    "娱乐": [("基建 工程", "工业与工程"), ("地理 中国", "地理与地貌"), ("动物 演化", "动物与演化")],
-    "影视": [("电影 幕后", "电影幕后"), ("基建 工程", "工业与工程"), ("食物 历史", "食物与农业")],
-    "游戏": [("战争 历史", "战争史"), ("芯片 制造", "芯片与制造"), ("基建 工程", "工业与工程")],
-    "美食": [("食物 历史", "食物与农业"), ("饮食 文化", "饮食与文化"), ("地理 中国", "地理与地貌")],
-    "知识": [("社会学", "社会学"), ("材料 科学", "材料科学"), ("天文 观测", "天文与宇宙")],
-    "科技": [("芯片 制造", "芯片与制造"), ("材料 科学", "材料科学"), ("能源 电力", "能源与电力")],
-    "纪录片": [("生物 学", "生物与演化"), ("社会学", "社会学")],
-    "人文": [("社会学", "社会学"), ("心理 学", "心理学")],
-    "历史": [("战争 历史", "战争史"), ("经济 史", "经济史")],
-    "财经": [("工业 制造", "制造业"), ("经济 史", "经济史")],
-    "生活": [("地理 中国", "地理与地貌"), ("基建 工程", "工业与工程")],
-    "音乐": [("电影 幕后", "电影幕后"), ("天文 观测", "天文与宇宙")],
-    "动物": [("动物 演化", "动物与演化"), ("生物 学", "生物与演化")],
-    "运动": [("材料 科学", "材料科学"), ("心理 学", "心理学")],
-    "时尚": [("材料 科学", "材料科学"), ("工业 制造", "制造业")],
-    "汽车": [("芯片 制造", "芯片与制造"), ("工业 制造", "制造业")],
-    "鬼畜": [("社会学", "社会学"), ("基建 工程", "工业与工程")],
-    "其他": [("基建 工程", "工业与工程"), ("社会学", "社会学")],
+    "娱乐": ["工业与工程", "古生物", "动物与演化", "地理与地貌", "航空航天", "物理"],
+    "影视": ["艺术史", "战争史", "宗教史", "建筑与城市", "政治学", "地理与地貌"],
+    "游戏": ["战争史", "芯片与制造", "工业与工程", "航空航天", "密码学", "科学方法"],
+    "美食": ["食物与农业", "生态与环境", "地理与地貌", "生物与演化", "动物与演化", "制造业"],
+    "知识": ["社会学", "逻辑与推理", "科学方法", "物理", "哲学", "语言学"],
+    "科技": ["芯片与制造", "航空航天", "密码学", "电力与能源", "汽车工程", "遗传与基因"],
+    "纪录片": ["生物与演化", "社会学", "宗教史", "政治学", "生态与环境", "考古"],
+    "人文": ["社会学", "哲学", "宗教史", "艺术史", "语言学", "教育学"],
+    "历史": ["战争史", "经济史", "考古", "地图与测绘", "宗教史", "政治学"],
+    "财经": ["制造业", "经济史", "博弈论", "政治学", "电力与能源", "食物与农业"],
+    "生活": ["地理与地貌", "工业与工程", "食物与农业", "生态与环境", "汽车工程", "建筑与城市"],
+    "音乐": ["声学", "艺术史", "宗教史", "语言学", "物理", "哲学"],
+    "动物": ["动物与演化", "生物与演化", "古生物", "生态与环境", "免疫与疫苗", "遗传与基因"],
+    "运动": ["医学与健康", "神经科学", "免疫与疫苗", "食物与农业", "物理", "生态与环境"],
+    "时尚": ["艺术史", "建筑与城市", "制造业", "语言学", "地理与地貌", "食物与农业"],
+    "汽车": ["芯片与制造", "制造业", "汽车工程", "电力与能源", "土木工程", "工业与工程"],
+    "鬼畜": ["社会学", "工业与工程", "逻辑与推理", "政治学", "密码学", "科学方法"],
+    "其他": ["工业与工程", "社会学", "科学方法", "逻辑与推理", "物理", "考古"],
 }
 
 # 第三站之后：换一副眼镜用的「框架型」领域——不是补一个题材，而是换一套解释世界的方式。
-# 十个领域互相不重叠（社会 / 宇宙 / 生命 / 物理 / 数学 / 经济 / 心理 / 海洋 / 地理 / 工业），
-# 且都实测有 ≥6 位百万播放级的原创博主。
+#
+# 这一版从 11 个扩到 37 个，每个方向配 3 个关键词（用 | 分隔）。
+#
+# 【关键词怎么选——这一条比数量重要】
+# 不能直接用领域名。「基建 工程」这种词，UP 主根本不会写在标题里：
+# 正经内容写「造桥」「隧道贯通」，倒是跑题内容的 tag 里塞满了「工程」。
+# 实测「基建 工程」推上来的是《1998 年之后，中国洪水为什么再没造成特大伤亡》，
+# 「海洋 探索」推上来的是《【滴胶】爆肝 300 小时，手工制作—山海鲸》——
+# 都跟这个方向没关系，只因为 tag 撞上了。
+#
+# 所以每个词都必须是**标题里真会出现的实词**：桥梁 / 隧道 / 深海 / 疫苗 / 光刻。
+# 搜的时候按这个词搜，过滤时也要求标题含这个词，两头对齐，跑题的进不来。
+#
+# 淘汰的方向与原因（实测）：
+#   心理 学   —— 整栏是「15 秒进入学习状态」「一句话反杀杠精」这类技巧爽文
+#   药学 研发 / 法律 实务 / 机械 加工 / 采矿 冶金 / 电力 系统 / 纺织 工艺 / 鉴定 真伪
+#             —— 单页合格作者 0，搜回来的全是课程广告或考试资料
+#   铁路 交通 / 实验 实录 —— 作者不足 3 人，凑不成一栏
 FRAMES = [
-    ("社会学", "社会学"),
-    ("天文 观测", "天文与宇宙"),
-    ("生物 学", "生物与演化"),
-    ("物理 学", "物理与数学"),
-    ("数学 科普", "数学与逻辑"),
-    ("经济 史", "经济史"),
-    # 原来这里是「心理 学」：实测这个方向在 B站 的供给全是「快速自律」「15 秒进入学习状态」
-    # 「一句话反杀杠精」这类技巧爽文，收藏率还很高（人想存下来备用），排名压不住。
-    # 换成「医学 科普」：11 条合格、5 位作者、最高 1089 万播放，供给硬得多。
-    ("医学 科普", "医学与健康"),
-    ("气候 变化", "气候与地球"),
-    ("海洋 探索", "海洋与深海"),
-    ("地理 中国", "地理与地貌"),
-    ("工业 制造", "制造业"),
+    # ── 科学与自然 ──
+    ("物理|量子力学|相对论|流体力学", "物理"),
+    ("气候|冰川|极端天气", "气候与地球"),
+    ("细胞|进化论|物种起源", "生物与演化"),
+    ("动物学|演化|动物行为", "动物与演化"),
+    ("宇宙|黑洞|天文观测", "天文与宇宙"),
+    ("古生物学|化石|恐龙化石", "古生物"),
+    ("生态系统|物种|生物多样性", "生态与环境"),
+    ("地貌|峡湾|地理", "地理与地貌"),
+    # ── 生命与医学 ──
+    ("脑科学|神经科学|认知科学", "神经科学"),
+    ("免疫系统|疫苗|抗体", "免疫与疫苗"),
+    ("病毒|传染病|免疫学", "病毒与传染病"),
+    ("基因|DNA|遗传学", "遗传与基因"),
+    ("医学|临床|病理", "医学与健康"),
+    # ── 人文与制度 ──
+    ("社会学|阶层|社会结构", "社会学"),
+    ("二战|战役|战争史", "战争史"),
+    ("考古发掘|遗址|出土文物", "考古"),
+    ("艺术史|名画|绘画史", "艺术史"),
+    ("国际关系|政治制度|地缘", "政治学"),
+    ("宗教史|佛教|基督教史", "宗教史"),
+    ("城市规划|古建筑|建筑史", "建筑与城市"),
+    ("哲学史|哲学入门|形而上学", "哲学"),
+    ("方言|汉字|文字起源", "语言学"),
+    ("经济史|货币史|金融史", "经济史"),
+    ("教育学|教育制度|教学方法", "教育学"),
+    ("地图史|测绘|疆域", "地图与测绘"),
+    ("食品工业|农业|饮食史", "食物与农业"),
+    # ── 工程与制造 ──
+    ("跨海大桥|隧道|水利工程", "工业与工程"),
+    ("芯片|半导体|光刻机", "芯片与制造"),
+    ("制造业|生产线|流水线", "制造业"),
+    ("航天|运载火箭|卫星", "航空航天"),
+    ("光伏|电网|核电", "电力与能源"),
+    ("混凝土|结构工程|土木", "土木工程"),
+    # 「发动机|底盘|汽车工程」召回的全是评测与试驾，换成这三个词才捞得到原理型内容
+    ("变速箱|汽车产业|发动机原理", "汽车工程"),
+    ("声学|声波|噪声", "声学"),
+    # ── 方法与工具 ──
+    ("逻辑学|谬误|推理", "逻辑与推理"),
+    ("实验设计|科研方法|论文", "科学方法"),
+    ("密码学|加密算法|加密方式", "密码学"),
+    ("微积分|数论|拓扑", "数学与逻辑"),
+    ("博弈论|纳什|策略", "博弈论"),
 ]
+
+# 方向名 → 关键词。BRIDGE / 池子 / 路线都从这里查，不再各写一份。
+# 上一版 BRIDGE 自己维护了一套词（政治学只写「国际关系|政治制度」，漏了「地缘」），
+# 同一个方向在路线里能搜到 2 人，在桥接站里是 0 人——第一站直接空掉。
+FRAME_KW = {name: kw for kw, name in FRAMES}
+
+# 实测每个方向按「第一站」口径只捞到 1 位合格博主。
+# 它们仍进资源池和备选（「这个方向存在」本身有价值），但排在门和池子的后面：
+# 那两处要的是「一定有人能看」，抽到窄方向就等于又把名额让给补位。
+WEAK_DIRS = {"天文与宇宙", "古生物", "地理与地貌", "医学与健康", "遗传与基因",
+             "经济史", "教育学", "地图与测绘", "声学", "数学与逻辑", "博弈论",
+             "哲学"}
+
+# 实测**一个合格博主都捞不到**的方向，已剔除，记在这里防止再加回来：
+#   海洋与深海（只剩「恐怖生物」猎奇）、统计与数据（全是考研课）、
+#   光学（词太窄，只有课程）、材料科学（「合金」撞 Minecraft 下界合金）、
+#   系统思维（「复杂系统/涌现」在 B站 没有大众化内容）、
+#   档案与解密（「绝密文件」只捞得到阴谋论）、
+#   电影幕后 / 化学 / 时尚 / 运动（换了三到四组实词，合格作者仍为 0）。
+
+# 37 个领域归成 5 个大类。第二站要从「同一个大类里换一个更硬的领域」，
+# 而不是「同一个关键词下换一个人」——后者在 B站 根本凑不出来：
+# 「跨海大桥」这个词下做长片的只有星球研究所一位，第二站必然落空，
+# 补位机制就会把二战的内容挂到「把这件事讲透」的标签下（原来报告里的错位）。
+FRAME_CATS = {
+    # 自然科学
+    "物理": "自然科学", "气候与地球": "自然科学", "生物与演化": "自然科学",
+    "动物与演化": "自然科学", "天文与宇宙": "自然科学", "古生物": "自然科学",
+    "生态与环境": "自然科学", "地理与地貌": "自然科学",
+    # 生命与医学
+    "神经科学": "生命医学", "免疫与疫苗": "生命医学", "病毒与传染病": "生命医学",
+    "遗传与基因": "生命医学", "医学与健康": "生命医学",
+    # 人文与社会
+    "社会学": "人文社会", "战争史": "人文社会", "考古": "人文社会",
+    "艺术史": "人文社会", "政治学": "人文社会", "宗教史": "人文社会",
+    "建筑与城市": "人文社会", "哲学": "人文社会", "语言学": "人文社会",
+    "经济史": "人文社会", "教育学": "人文社会", "地图与测绘": "人文社会",
+    "食物与农业": "人文社会",
+    # 工程与制造
+    "工业与工程": "工程制造", "芯片与制造": "工程制造", "制造业": "工程制造",
+    "航空航天": "工程制造", "电力与能源": "工程制造", "土木工程": "工程制造",
+    "汽车工程": "工程制造", "声学": "工程制造",
+    # 方法与工具
+    "逻辑与推理": "方法工具", "科学方法": "方法工具", "密码学": "方法工具",
+    "数学与逻辑": "方法工具", "博弈论": "方法工具",
+}
+
+
+def _siblings(name):
+    """同一大类里、除自己以外的领域（保持 FRAMES 原始顺序）。"""
+    cat = FRAME_CATS.get(name)
+    if not cat:
+        return []
+    return [(kw, n) for kw, n in FRAMES if n != name and FRAME_CATS.get(n) == cat]
+
+
+def _frame_kw(name):
+    """方向名 → 关键词串。查不到就退回方向名本身，不让它崩。"""
+    return FRAME_KW.get(name) or name
 
 # 机构号/政务号：播放量高但不是「一个人的知识」，推荐给用户没有意义
 BAD_AUTHOR = ("共青团", "中央", "政府", "机关", "基地", "电视台", "日报", "晚报", "新闻",
@@ -480,7 +668,7 @@ BAD_AUTHOR = ("共青团", "中央", "政府", "机关", "基地", "电视台", 
               "合集", "整理", "转载")
 
 # 这些分区的「视频」几乎都是解说/切片/情绪内容，撑不起「破茧资源」。
-# 纪录片正片的 typename 是「纪录片」，影视解说是「影视杂谈」，一字之差质量差一个量级。
+# 黑名单只用来做兜底，真正把关的是下面的白名单。
 BAD_TYPENAME = {
     "影视杂谈", "影视剪辑", "影视整活", "热点", "日常", "网络游戏", "单机游戏", "手机游戏",
     "综艺", "搞笑", "明星综合", "娱乐杂谈", "娱乐粉丝团", "出行", "三农", "军事",
@@ -488,6 +676,53 @@ BAD_TYPENAME = {
     "翻唱", "演奏", "VOCALOID·UTAU", "美食测评", "探店", "健身", "篮球", "足球",
     "竞技体育", "搞笑短剧", "小剧场", "生活vlog", "搞笑配音",
 }
+
+# 只收知识类分区。
+#
+# 为什么从黑名单改成白名单：黑名单永远补不完。实测三条典型的误伤——
+#   「桥梁」→《带朋友玩大坝真是太爽啦！【三角洲动画】》  分区：同人·手书
+#   「免疫」→《中秋特辑:免疫必入！深入刺激的乳液手指掏耳》分区：电台（ASMR）
+#   「档案」→《【爆率测试】连开1005个机密大保险》        分区：电子竞技
+# 它们都通过关键词匹配、播放量、收藏率三道筛子，但一眼就知道不是「破茧资源」。
+# 分区是 B站 官方标的，比标题可靠得多：不是知识分区，直接不进。
+GOOD_TYPENAME = {
+    "科学科普", "人文历史", "社科·法律·心理", "财经商业",
+    "计算机技术", "科工机械", "职业职场", "野生技能协会", "极客DIY",
+    "设计·创意", "汽车知识科普", "野生动物", "动物综合", "绘画", "音乐教学",
+}
+# 刻意不收的：校园学习 / 短片 / 数码 / 手工 / 三农 / 家居房产 / 汽车生活。
+# 「校园学习」看着像知识，实测混着《出演爆笑特摄剧 二战风云》《Origin 科研绘图上手》
+# 和一堆考研速成——标题里带「二战」「科研」，内容跟这个方向没关系，噪声太大；
+# 「短片」里是 ASMR 和情感短剧；「数码」是开箱测评。
+# 它们都能过播放和收藏门槛，但都不是「破茧」。
+
+# 应试课：有用，但不是破茧——它把已有知识再压一遍，不打开新视角。
+# 实测「学会泰勒展开，数学直接开挂」（收藏率 8.9%）、
+# 「概率统计期末速成，2 小时冲刺 60 分」（3.5%）都轻松过收藏率门槛：
+# 学生真的会存。但对「让推荐页多出一种东西」这件事，毫无帮助。
+EXAM_HARD = ("知识点", "考点", "复习", "中考", "高考", "考研", "押题", "速成",
+             "期末", "开挂", "必刷", "满分", "真题", "模拟卷", "冲刺", "网课",
+             "教材", "习题", "初二", "初三", "高一", "高二", "高三")
+
+# 标题层面的硬否决：这些词出现在标题里，基本就不是知识内容。
+# 为什么还要这一层——分区是 UP 主自己选的，会选错也会钻空子：
+# 实测《恐龙岛大猎杀（上），工厂被鳄鱼欺负》这种游戏实况，
+# 在 B站 上同时挂着「野生动物」「单机游戏」「网络游戏」三个分区；
+# 相声《帽子工厂》挂在「校园学习」。白名单挡不住标错的分区，
+# 但标题一定会露馅——游戏实况的标题里跑不掉「实况」「开黑」「通关」。
+JUNK_TITLE = ("实况", "开黑", "通关", "抽卡", "爆率", "开箱", "相声", "小品",
+             # 混剪：「影视化剪辑」「燃向混剪」是二创，不是知识内容
+             "混剪", "影视化剪辑", "燃向", "踩点", "盘点向",
+             "带你看完", "一口气看完",
+              "吃播", "直播回放", "鬼畜", "整活", "混剪", "reaction", "读评论",
+              "爆笑", "特摄", "沙雕", "短剧", "搞笑配音",
+              # 「借关键词上位」的一类：标题里有那个词，但讲的是别的东西。
+              # 实测：「发动机」→《流浪地球苏拉威西三号转向发动机复刻》、
+              # 「二战」→《一口气带你看完那些男生必看的二战电影》、
+              # 「逻辑与推理」→《由户型图就能推理出命案？》。
+              # 它们不是坏内容，但不属于被标注的那个方向——放进去，
+              # 用户会觉得「你说的汽车工程，怎么给我一个手办」。
+              "复刻", "手办", "道具", "影评", "谜案", "玩具", "开模")
 
 # 标题词权重：知识密度高的加分，情绪/时政驱动的减分。
 TITLE_BOOST = {"详解": 1.2, "原理": 1.18, "硬核": 1.12, "全流程": 1.1, "从零": 1.08,
@@ -499,20 +734,27 @@ TITLE_PENALTY = {"揭秘": 0.8, "震惊": 0.5, "震撼": 0.7, "曝光": 0.65, "�
                  # 实测「初中物理知识点 极速全面复习」242 万播放、28.5 万收藏，
                  # 各项指标都过线，唯独和「让推荐页不再只有一种东西」无关。
                  "知识点": 0.5, "考点": 0.45, "复习": 0.55, "中考": 0.4, "高考": 0.45,
-                 "考研": 0.5, "押题": 0.4, "速成": 0.5}
+                 "考研": 0.5, "押题": 0.4, "速成": 0.5,
+                 # 借词上位：内容是影评/小说解读/年度盘点，不是这个方向的知识
+                 "盘点": 0.5, "剧集": 0.5, "小说": 0.6}
 
 # 猎奇 / 未解之谜 / 阴谋论：播放量高、收藏也不低，但给不了可验证的知识。
 # 实测抓到过「神的禁令，写在20号染色体上」（1118 万播放、13.3 万收藏）、
 # 「科学家：已不敢想象」「如何一句话反杀杠精」——收藏率过得了门槛，
 # 但把这种东西推给一个想破茧的人，等于用一个更黏的茧换掉旧的。
-HYPE_MARK = ("未解之谜", "不敢想象", "科学家警告", "神的", "禁忌", "阴谋", "惊天",
+HYPE_MARK = ("不敢想象", "科学家警告", "神的", "禁忌", "阴谋", "惊天",
              "细思极恐", "颠覆认知", "反杀", "吊打", "封神", "神级", "禁地",
-             "外星人", "穿越", "预言", "灵异", "超自然", "神秘力量",
+             "外星人", "穿越", "预言", "灵异", "超自然", "神秘力量", "恐怖",
              # 「技巧爽文」：教的是话术，不是认知。收藏率往往很高（人想存下来备用），
              # 但看完不会让你多一个理解世界的角度——实测心理学方向整栏都是这类。
-             "杠精", "话术", "拿捏", "套路", "3步", "三步", "一句话", "教你", "学会")
+             "杠精", "话术", "拿捏", "套路", "3步", "三步", "一句话", "教你", "学会",
+             # 恐慌/标题党：常见于「极端气候」这类方向的营销号
+             "竟然", "震惊", "万万没想到", "真相了")
 # 命中这些，直接不要（不是降权——这类内容没有「稍微少一点」的价值）
-HYPE_HARD = ("未解之谜", "细思极恐", "灵异", "预言", "超自然", "阴谋", "神的")
+HYPE_HARD = ("未解之谜", "细思极恐", "灵异", "预言", "超自然", "阴谋", "神的",
+             "不敢想象", "恐怖程度", "吓尿", "慎入", "恐怖！", "真恐怖",
+             # 「……怎么了！」是营销号最典型的一问：其实什么都没解释
+             "怎么了")
 
 # 观点型时评：给的是立场，不是能带走的认知。
 # 这类内容播放量往往很高（情绪传播快），但收藏率极低——实测「大搞基建不如补民生」
@@ -520,6 +762,22 @@ HYPE_HARD = ("未解之谜", "细思极恐", "灵异", "预言", "超自然", "�
 OPINION_MARK = ("不如", "才是", "做对了什么", "正在", "该不该", "凭什么", "谁来", "什么时候",
                 "痛", "醒醒", "别再", "真相是", "说白了", "谁在")
 OPINION_AUTHOR = ("观察室", "评论", "时评", "说事", "锐评", "视角", "观天下")
+
+# 借题内容：标题里带着领域实词，讲的却是案子、剧情或整活。
+# 这类在娱乐区是精品，塞进「工程 / 科学」的方向里就是跑题——
+# 实测《土木工程搞刺杀有没有搞头【中国推理01】》412 万播放、37 分钟，
+# 靠播放量和时长一定排第一，可它讲的是推理，不是工程。
+# 只有在本来就要「案子 / 剧情」的方向里才放行。
+CLASH_WORDS = ("刺杀", "命案", "凶手", "谋杀", "悬案", "谍战", "穿越", "重生",
+               "开局", "沙雕", "整活", "剧本")
+CLASH_KEEP = {"战争史", "考古", "逻辑与推理", "艺术史", "密码学", "政治学", "哲学"}
+
+
+def _clash_ok(v, label):
+    if label in CLASH_KEEP:
+        return True
+    t = v.get("title") or ""
+    return not any(w in t for w in CLASH_WORDS)
 
 
 def _pct(x):
@@ -552,14 +810,48 @@ def _cats(ev, m):
     return out
 
 
+def _kws_of(kw):
+    """一个方向可以带多个近义关键词，用 | 分隔。
+
+    「神经 科学」这一个词在 B站 只搜得到十来个人，换成
+    「神经 科学 | 脑科学 | 认知 科学」三个词一起搜，候选作者翻两三倍。
+    池子里的人够多，才有「换一批」的余地。
+    """
+    return [k.strip() for k in str(kw).split("|") if k.strip()]
+
+
 def _fresh(kw, seen_kw):
     """关键词里不能带用户已经在刷的词——否则等于在茧里再挖深一层。"""
     toks = [t for t in str(kw).split() if len(t) >= 2]
     return not any(t in s or s in t for t in toks for s in (seen_kw or []) if len(s) >= 2)
 
 
+def _profile_seed(ev, identity, main_cat, top1, total, cat_names):
+    """画像指纹：让不同的人拿到不同的路线。
+
+    旧版种子只有「主品类|占比|总数|分区数」四项。绝大多数手机用户抓下来
+    都是「娱乐|0.83|180|5」，四项全撞——于是第三、四、五站永远是同一组，
+    第一站还固定取 BRIDGE 列表第一项（娱乐 → 基建工程）。
+    「每个报告都一样」就是这么来的，个性化其实从没生效过。
+
+    现在把标题高频词、时段结构、重复度、自述、身份都混进指纹，再加一个
+    日期盐：同一天内同一个人可复现（演示、答辩时结果稳定），
+    换个人、换一天就是另一条路。
+    """
+    kws = "|".join(sorted({str(w) for w, _ in (ev.get("title_keywords") or [])})[:10])
+    slots = "|".join(sorted({
+        str(s.get("slot")) for s in (ev.get("hour_slots") or [])
+        if (s.get("n") or 0) >= max(3, total // 50)
+    }))
+    rr = round(float(ev.get("repeat_ratio") or 0), 1)
+    n_auth = len(ev.get("authors_all") or [])
+    ident = hashlib.md5(str(identity or "").encode("utf-8")).hexdigest()[:6]
+    day = time.strftime("%Y%m%d")
+    return f"{main_cat}|{round(top1, 2)}|{total}|{len(cat_names)}|{kws}|{slots}|{rr}|{n_auth}|{ident}|{day}"
+
+
 def directions(ev, m=None, identity=""):
-    """算出这条破茧路径：第一站（能走过去）→ 第二站（讲透）→ 第三站（换框架）。
+    """算出这条破茧路径：第一站（能走过去）→ 第二站（同类深一层）→ 之后（换框架）。
 
     每一站都带真实依据。返回的每一项都有：
       step / step_label：第几站、这一站的作用
@@ -589,68 +881,116 @@ def directions(ev, m=None, identity=""):
         if prefer:
             items.sort(key=lambda x: 0 if x[1] == prefer else 1)
         for kw, name in items:
-            if kw in used or name in used:
+            words = _kws_of(kw)
+            if not words:
                 continue
-            if not _fresh(kw, seen_kw):
+            if name in used or any(w in used for w in words):
                 continue
-            used.add(kw)
+            if not _fresh(words[0], seen_kw):
+                continue
+            used.update(words)
             used.add(name)
             out.append({"key": f"s{step}", "step": step, "step_label": step_label,
-                        "label": name, "kw": kw, "kws": [kw], "why": why,
+                        "label": name, "kw": words[0], "kws": words, "why": why,
+                        "aim": _AIM.get(step, ""),
                         "order": "stow", "duration": None, "tids": None,
                         "pick": pick, "need": need})
             return True
         return False
 
     main_cat = cat_names[0] if cat_names else "娱乐"
-    pool1 = BRIDGE.get(main_cat) or BRIDGE["其他"]
+    rng = random.Random(_profile_seed(ev, identity, main_cat, top1, total, cat_names))
 
     # ── 第一站：形式熟悉、门槛最低，先把脚放进一个新领域 ──
     # 只推 1 位：第一站的任务是「让他真的点开并看完」，不是把同领域的人都摆上。
+    #
+    # 旧版直接取 BRIDGE 列表第一项 —— 娱乐用户的第一站永远是「基建工程」。
+    # 现在按画像指纹打乱：同样是娱乐茧，不同的人第一站落在不同方向。
+    pool1 = [(_frame_kw(n), n) for n in (BRIDGE.get(main_cat) or BRIDGE["其他"])]
+    rng.shuffle(pool1)
+    # 第一站一旦搜空，整条路就断了——所以窄方向排到最后
+    pool1.sort(key=lambda x: x[1] in WEAK_DIRS)
     why1 = (f"你 {total} 条里「{main_cat}」占 {_pct(top1)}，"
             f"这一站不换你爱看的形式，只换内容")
     if not _add(1, "第一站 · 先看点好看的", pool1, why1, pick="entry", need=1):
-        _add(1, "第一站 · 先看点好看的", BRIDGE["其他"], why1, pick="entry", need=1)
+        _add(1, "第一站 · 先看点好看的",
+             [(_frame_kw(n), n) for n in BRIDGE["其他"]], why1, pick="entry", need=1)
 
-    # ── 第二站：同一个领域的纵深。一条线走两级，路径才立得住 ──
+    # ── 第二站：同一大类里更硬的一端。一条线走两级，路径才立得住 ──
+    #
+    # 旧版第二站用第一站的关键词再搜一遍，想「换个把这件事讲透的人」。
+    # 但 B站 一个具体关键词下的长片往往只有一两个号，第一站取走之后第二站就是空的，
+    # 补位机制会把别方向的内容挂到「把这件事讲透」标签下——报告的站名和内容对不上。
+    # 现在改成「同一个大类、换一个更硬的领域」：跨海大桥（工业与工程）之后是
+    # 芯片与制造 / 航空航天 这类同属工程制造的深内容，供给稳，梯度也还在。
     d1 = out[0]
-    out.append({"key": "s2", "step": 2, "step_label": "第二站 · 把这件事讲透",
-                "label": f"{d1['label']}·进深", "kw": d1["kw"], "kws": [d1["kw"]],
-                "why": "同一件事，换个把它讲透的人；短片负责让你入迷，长片负责让你懂",
+    sib = _siblings(d1["label"])
+    rng.shuffle(sib)
+    # 窄方向排在后面：先试本大类里供给稳的，真的都占完了才退到窄方向
+    sib.sort(key=lambda x: x[1] in WEAK_DIRS)
+    picked2 = None
+    for kw, name in sib:
+        words = _kws_of(kw)
+        if not words or name in used or any(w in used for w in words):
+            continue
+        if not _fresh(words[0], seen_kw):
+            continue
+        picked2 = (words, name)
+        break
+    if not picked2:
+        # 同大类都被用过（画像很窄时不会发生，但要兜住）
+        rest = [( _kws_of(kw), n) for kw, n in FRAMES
+                if n != d1["label"] and n not in used]
+        rng.shuffle(rest)
+        picked2 = rest[0] if rest else ([d1["kw"]], d1["label"] + "·进深")
+    words2, name2 = picked2
+    used.update(words2)
+    used.add(name2)
+    out.append({"key": "s2", "step": 2, "step_label": "第二站 · 看深一层",
+                "label": name2, "kw": words2[0], "kws": words2,
+                "aim": "同一类东西里更硬的一端：长片、讲原理，不是盘点",
+                "why": f"「{d1['label']}」那站让你先看得进去；"
+                       f"这一站是同一类里更硬的一端，长片、讲原理",
                 "order": "stow", "duration": None, "tids": None,
                 "pick": "deep", "need": 1})
 
     # ── 第三到五站：各开一扇门。破茧不是把一个新领域挖到底，
     #    而是让他知道「世界上还有这几个方向存在」——所以横向铺开，每站一个人。
     #
-    #    顺序不能固定：固定的话所有用户看到的都是「社会学→天文→生物」，
-    #    换个画像还是这三样，个性化就没了。用画像做种子打乱后半段，
-    #    同一个人每次跑结果一致（可复现），不同人拿到的门不一样。
-    #    前两个保留：社会学与天文是实测收藏率最稳的两个领域，当基准。
-    frames = [(kw, name) for kw, name in FRAMES
-              if name not in used and kw not in used and name != d1["label"]]
-    if len(frames) > 1:
-        seed = f"{main_cat}|{round(top1, 2)}|{total}|{len(cat_names)}"
-        tail = frames[1:]
-        random.Random(seed).shuffle(tail)
-        frames = frames[:1] + tail
+    #    旧版把社会学钉在第三站（frames[:1] 固定），再对剩下的打乱——
+    #    所以每个用户打开报告，第三节永远是「社会学」。现在整段打乱，
+    #    社会学仍在候选里（它确实是供给最稳的领域之一），但不再固定当门面。
+    frames = []
+    for kw, name in FRAMES:
+        words = _kws_of(kw)
+        if not words or name == d1["label"] or name in used:
+            continue
+        if any(w in used for w in words):
+            continue
+        frames.append((words, name))
+    rng.shuffle(frames)
+    # 第三到五站是用户真正会点开的门，先给供给稳的方向；
+    # 只有 1 位候选的窄方向排到后面兜底（它们更适合出现在资源池里）。
+    frames.sort(key=lambda x: x[1] in WEAK_DIRS)
     labels = [(3, "第三站 · 换一副眼镜"), (4, "第四站 · 再开一扇门"),
               (5, "第五站 · 顺手多带一个")]
-    for (step, lab), (kw, name) in zip(labels, frames):
+    for (step, lab), (words, name) in zip(labels, frames):
         out.append({"key": f"s{step}", "step": step, "step_label": lab,
-                    "label": name, "kw": kw, "kws": [kw],
+                    "label": name, "kw": words[0], "kws": words,
+                    "aim": _AIM.get(step, ""),
                     "why": f"你的记录里没有「{name}」——这一站是全新的框架，"
                            f"不是换个题材继续看",
                     "order": "stow", "duration": None, "tids": None,
                     "pick": "entry", "need": 1})
-        used.add(kw)
+        used.update(words)
         used.add(name)
 
     # ── 备选池：再铺几个方向，让人「有得挑」而不是只有五条 ──
     extra_pool = []
     for c in cat_names[1:4]:
-        extra_pool.extend(BRIDGE.get(c) or [])
+        extra_pool.extend((_frame_kw(n), n) for n in (BRIDGE.get(c) or []))
     extra_pool.extend(FRAMES)
+    rng.shuffle(extra_pool)
     for _ in range(2):
         _add(0, "备选方向", extra_pool,
              f"你 {total} 条里只有 {len(cat_names)} 个分区，这些是你还没碰过的地界",
@@ -663,19 +1003,136 @@ def directions(ev, m=None, identity=""):
     return out
 
 
+def repair_dirs(dirs, cands, exclude=None, seed="", tries=4):
+    """哪一站一个人都没捞到 → 把那个方向换掉，别让上层用别的方向顶替。
+
+    这是「站名和内容对不上」的根治点。报告的站名取自方向名；某个方向搜空时，
+    上层只能「补位」——把另一个方向的人挂到这一站上，于是出现
+    「第二站·看深一层」配一条二战视频、第三站标「教育学」放的是教育批判时评。
+    在展示层改文案只是遮住症状，换掉方向才是真的。
+
+    返回 (新 dirs, 追加后的 cands)。替代方向只从实测有货的方向里挑。
+    """
+    exclude = exclude or set()
+    filled = {c.get("step") for c in cands if c.get("step")}
+    out = list(dirs)
+    extra = list(cands)
+    rnd = random.Random("repair|" + str(seed))
+    for i, d in enumerate(out):
+        st = d.get("step")
+        if not st or st in filled:
+            continue
+        used = {x.get("label") for x in out}
+        # 同类里优先（台阶的坡度不变），其次是全局供给最稳的方向
+        near = [n for _, n in _siblings(d.get("label") or "") if n not in used]
+        far = [n for _, n in FRAMES if n not in used and n not in WEAK_DIRS]
+        rnd.shuffle(near)
+        rnd.shuffle(far)
+        for name in (near + far)[:tries]:
+            nd = dict(d)
+            kw = _frame_kw(name)
+            nd.update({"label": name, "kw": _kws_of(kw)[0], "kws": _kws_of(kw)})
+            nd["why"] = (f"你的记录里没有「{name}」——这一站是全新的框架，"
+                         f"不是换个题材继续看")
+            if st == 2:
+                nd["why"] = (f"「{out[0].get('label')}」那站让你先看得进去；"
+                             f"这一站是同一类里更硬的一端，长片、讲原理")
+            got = hunt_one(nd, exclude=exclude, topn=3, pages=(1, 2))
+            if not got and st == 2:
+                # 深片实在没有，退回短一点的同一方向：宁可短，也不要站名错
+                nd["pick"] = "entry"
+                got = hunt_one(nd, exclude=exclude, topn=3, pages=(1, 2))
+                if got:
+                    nd["step_label"] = "第二站 · 换个方向"
+                    nd["aim"] = "同一类里换一个方向：先打开入口，不追求时长"
+            if got:
+                out[i] = nd
+                extra.extend(got)
+                filled.add(st)
+                break
+    return out, extra
+
+
 # ---------------------------------------------------------------- 聚合
 def _fans_w(fans):
-    """粉丝量权重。1 万粉以下的号不该出现在「推荐给你」里。"""
+    """粉丝量权重——**中腰部最高，超头部反而降权**。
+
+    旧版是单调递增（百万粉 ×1.35），结果每个用户拿到的都是 B站 知识区
+    最有名的那二十个号：它们不是不好，是「不需要被推荐」——用户首页上
+    早就刷到过，推给他等于什么都没说。
+
+    真正被漏掉的是 5-20 万粉这一档：有稳定产出、有专业度、还没被算法
+    推成通识符号。把权重峰值放在这里，推荐名单才会换一批人；
+    上了千万粉的通识号压到 0.75——它们不是不好，是「不需要被推荐」，
+    用户首页上早就刷到过，推给他等于什么都没说。
+    1 万粉以下仍压到 0.6：太小众，用户点开看不到播放量会先怀疑。
+    """
     f = _int(fans)
-    if f >= 1000000:
-        return 1.35
-    if f >= 100000:
-        return 1.18
+    if f >= 10000000:
+        return 0.75
+    if f >= 5000000:
+        return 0.82
+    if f >= 2000000:
+        return 0.90
+    if f >= 500000:
+        return 1.00
+    if f >= 200000:
+        return 1.16
     if f >= 50000:
-        return 1.05
+        return 1.25
+    if f >= 20000:
+        return 1.22
     if f >= 10000:
-        return 0.85
-    return 0.55
+        return 0.95
+    return 0.60
+
+
+# 「人人都刷到过」的通识泛讲：不是差内容，但推荐它等于没推荐。
+GENERIC_MARK = ("99%的人", "你一定不知道", "冷知识", "涨知识", "一分钟了解",
+                "三分钟看懂", "5分钟看懂", "全网最全", "盘点", "合集推荐",
+                "你绝对", "居然", "竟然", "原来是这样")
+
+# 系列化倾向：愿意做长线的人，比只做一条爆款的人更值得跟。
+_SERIES_RE = re.compile(
+    r"[（(【\[]\s*[1-9１-９]\s*[)）】\]]"     # （1）（2）【1】
+    r"|第[一二三四五六七八九十\d]+[集讲期课卷]"   # 第三集 / 第2讲
+    r"|[Pp]\s?[1-9]\b"                     # P1 / p2
+    r"|[Ee][Pp]\s?0?[1-9]\b"               # EP01
+)
+
+
+def _generic_w(v):
+    """通识泛讲降权：命中越多降得越狠。
+
+    这类内容不是差，是「推荐它等于没推荐」——用户首页上早就有。
+    """
+    text = (v.get("title") or "") + (v.get("tag") or "")
+    n = sum(1 for k in GENERIC_MARK if k in text)
+    if n >= 2:
+        return 0.62
+    if n == 1:
+        return 0.80
+    return 1.0
+
+
+def _shape_w(v):
+    """内容形状：系列化 + 标题长度。
+
+    系列化说明这个人在做长线，不是蹭一条爆款。
+    长度用来区分「讲清楚一件事」和「标题党」：正经知识内容的标题通常在
+    10-34 字之间——再短就只剩情绪词，再长是关键词堆砌。
+    """
+    title = v.get("title") or ""
+    w = 1.0
+    if _SERIES_RE.search(title):
+        w *= 1.12
+    n = len(re.sub(r"\s", "", title))
+    if 10 <= n <= 34:
+        w *= 1.06
+    elif n < 8:
+        w *= 0.90
+    return w
+
 
 
 def _dur_w(sec, pick="entry"):
@@ -721,7 +1178,7 @@ def _title_w(v):
     if hype >= 2:
         w *= 0.45
     elif hype == 1:
-        w *= 0.78
+        w *= 0.60          # 一个就够可疑了：「恐怖程度不断升级」这种标题撑不起信任
     return w
 
 
@@ -763,30 +1220,39 @@ def _is_collection(v):
     return False
 
 
-def _score(v, hits, fans=0, pick="entry"):
+def _score(v, hits, fans=0, pick="entry", use_seen=True):
     """挑代表视频的分数：播放量打底，收藏率加权，粉丝量与时长修正。
 
     播放量开 0.45 次方：100 万和 1000 万差了 10 倍播放，但不该差 10 倍优先级。
     """
     base = (_int(v.get("play")) ** 0.45)
     fav = min(float(v.get("fav_rate") or 0), 0.15)
-    base *= (1 + fav * 10)                    # 收藏率 3% → ×1.3；8% → ×1.8
-    base *= (1 + 0.12 * max(0, hits - 1))      # 同一作者多条命中 = 稳定输出
+    base *= (1 + fav * 14)                    # 收藏率 3% → ×1.42；8% → ×2.1
+    base *= (1 + 0.15 * max(0, hits - 1))     # 同一作者多条命中 = 稳定输出
     base *= _fans_w(fans)
     base *= _title_w(v)
+    base *= _generic_w(v)
+    base *= _shape_w(v)
     base *= _dur_w(v.get("sec"), pick)
     base *= _opinion(v, v.get("author") or "")
+    if use_seen:
+        base *= _seen_w(v.get("mid"))         # 最近推过的人往后站
     return round(base, 1)
 
 
 def _relevant(v, kw):
     """搜索接口是分词模糊匹配：搜「技术史 科普」会把《…削弱史》也带回来。
 
-    要求标题/tag/分区里出现关键词的完整片段（至少一个），只沾一个字的丢掉。
+    只看**标题**，不看 tag 和分区。这一条是实测出来的：
+    旧版把 tag 也算进"相关"，结果「基建 工程」推上来
+    《1998 年之后，中国洪水为什么再没造成特大伤亡？》——它 tag 里塞了"工程"；
+    「海洋 探索」推上来《【滴胶】爆肝 300 小时，手工制作—山海鲸》——
+    tag 里有"海洋"。标题里一个词都没有，内容跟这个方向毫无关系。
+    tag 是 UP 主自己填的，不是内容属性；标题才是他真正在讲什么。
     """
-    hay = (v.get("title") or "") + " " + (v.get("tag") or "") + " " + (v.get("typename") or "")
+    title = v.get("title") or ""
     toks = [t for t in str(kw).split() if len(t) >= 2]
-    return (not toks) or any(t in hay for t in toks)
+    return (not toks) or any(t in title for t in toks)
 
 
 def _author_ok(name):
@@ -794,11 +1260,55 @@ def _author_ok(name):
 
 
 def _typename_ok(name):
-    return (name or "").strip() not in BAD_TYPENAME
+    """只收知识类分区。没有分区信息时放行（种子缓存可能缺字段）。"""
+    n = (name or "").strip()
+    return (not n) or n in GOOD_TYPENAME
 
 
-def pool_directions(used=None, per=3):
-    """资源池：把十来个领域并列铺开，每个领域要几位博主。
+def _typename_bad(name):
+    return (name or "").strip() in BAD_TYPENAME
+
+
+def _exam_ok(v):
+    """应试课直接不要：它让人更会考试，不让人多一个看世界的角度。"""
+    text = (v.get("title") or "") + (v.get("tag") or "")
+    return not any(k in text for k in EXAM_HARD)
+
+
+def _junk_ok(v):
+    """标题层面的垃圾拦截：游戏实况、相声小品、开箱、鬼畜、借词上位。"""
+    text = (v.get("title") or "")
+    if any(k in text for k in JUNK_TITLE):
+        return False
+    # 「电影」要分两种：讲拍摄/特效/导演的是知识（电影幕后），
+    # 讲剧情、做盘点的是影评。实测《一口气带你看完那些男生必看的二战电影》
+    # 顶着「二战」进了战争史那一站，收藏率 6.1%，规则排序根本压不住。
+    if "电影" in text and not any(k in text for k in
+                                 ("幕后", "拍摄", "摄影", "导演", "特效", "剪辑手法")):
+        return False
+    return True
+
+
+def _pick_by_band(items, pick):
+    """按时长分档挑。入口站要短、进深站要长，两站形成坡度而不是同一批人换排序。"""
+    if pick == "entry":
+        got = [v for v in items if not _is_collection(v) and v["sec"] <= ENTRY_MAX_SEC]
+        if len({v["author"] for v in got}) < 2:      # 太严就退一步，别把方向搜空
+            got = [v for v in items if not _is_collection(v)]
+    else:
+        # 进深站优先 15 分钟以上的长片；不够就退到 8 分钟。
+        # 原来要求 20 分钟，实测工业、材料这类方向根本没有那么多长片，
+        # 第二站经常一条都搜不到，只能让别的领域补位——
+        # 于是「第二站·把这件事讲透」后面挂着一条二战内容。
+        # 「讲透」靠的是讲得清楚，不是时长数字。
+        got = [v for v in items if v["sec"] >= 900]
+        if len({v["author"] for v in got}) < 2:
+            got = [v for v in items if v["sec"] >= MIN_SEC]
+    return got
+
+
+def pool_directions(used=None, per=3, limit=20, fixed=6, seed=""):
+    """资源池：把领域并列铺开，每个领域要几位博主。
 
     和 directions() 的分工：
       directions() 是一条**路线**——有台阶、有先后，用来让人迈出第一步；
@@ -806,48 +1316,87 @@ def pool_directions(used=None, per=3):
 
     只有路线没有地图，用户会觉得「你就给我五个人」；
     只有地图没有路线，用户不知道从哪开始。两个都要。
+
+    为什么不是「全抓」：库里有三十多个领域，全抓要发两百多个请求，
+    用户等到一半就关了。所以前 fixed 个是实测供给最稳的（保证每次都有货），
+    后面从剩下的里按画像抽，凑到 limit 个——库大保证「不同人看到不同领域」，
+    抽样保证「一次别等太久」。
+
+    fixed 从 12 降到 6：12 个固定方向意味着**任何两个人的池子前 12 栏一模一样**，
+    换个画像打开还是「物理 / 气候 / 生物 / 动物 / 神经 / 免疫」这一串。
+    留 6 个保底，其余 14 个按画像指纹抽，方向不重样。
+
+    每个方向只用前两个关键词：第一个是主词，第二个补供给；
+    池子求「这个人存在」，不求「搜得干净」，第三个词留给路线去用。
     """
     used = used or set()
-    out = []
+    items = []
     for kw, name in FRAMES:
-        if name in used or kw in used:
+        words = _kws_of(kw)
+        if not words or name in used or any(w in used for w in words):
             continue
+        items.append((words[:2], name))
+    # 稳定排序：供给稳的方向在前（保持 FRAMES 原顺序，便于人工核对），窄方向垫底。
+    # 池子每栏要过 30 万播放 + 3 万粉 + 1% 收藏，窄方向基本只有 1 个人能过线，
+    # 把它们排进 fixed 名额等于用「只有一栏」换掉「三栏都有货」。
+    items.sort(key=lambda x: x[1] in WEAK_DIRS)
+    head, tail = items[:fixed], list(items[fixed:])
+    tail_solid = [x for x in tail if x[1] not in WEAK_DIRS]
+    tail_weak = [x for x in tail if x[1] in WEAK_DIRS]
+    if seed:
+        r = random.Random("pool|" + str(seed))
+        r.shuffle(tail_solid)
+        r.shuffle(tail_weak)
+    else:
+        random.shuffle(tail_solid)
+        random.shuffle(tail_weak)
+    room = max(0, limit - len(head))
+    picked = head + tail_solid[:room] + tail_weak[:max(0, room - len(tail_solid))]
+    out = []
+    for words, name in picked:
         out.append({
-            "key": "pool|" + kw, "step": 0, "step_label": "资源池",
-            "label": name, "kw": kw, "kws": [kw], "why": "",
+            "key": "pool|" + words[0], "step": 0, "step_label": "资源池",
+            "label": name, "kw": words[0], "kws": words, "why": "",
             "order": "stow", "duration": None, "tids": None,
             "pick": "entry", "need": per,
         })
     return out
 
 
-def hunt_one(direction, exclude=None, topn=2):
-    """一个方向 → 至多 topn 位真实博主（每人带一条代表视频）。"""
+def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True, use_seen=True):
+    """一个方向 → 至多 topn 位真实博主（每人带一条代表视频）。
+
+    多关键词合并，不再「搜到一个够用的就停」。旧版每个方向只有 1 个词、
+    2 页、十几个作者，挑 2 位——池子就那么大，换个用户还是这批人。
+    现在把同一方向的同义词全搜一遍（社会学 / 社科 / 社会观察），
+    候选作者数翻两三倍，「换人」才有得换。
+    """
     exclude = {a.strip() for a in (exclude or set()) if a and a.strip()}
-    kws = direction.get("kws") or [direction["kw"]]
+    kws = []
+    for raw in (direction.get("kws") or [direction["kw"]]):
+        kws.extend(_kws_of(raw))
     pick = direction.get("pick") or "entry"
-    chosen_kw, videos = "", []
+    chosen_kw, videos, seen_bvid = "", [], set()
     for kw in kws:
-        raw = search_wide(kw, tids=direction.get("tids"))
+        raw = search_wide(kw, tids=direction.get("tids"), pages=pages, fresh=fresh)
         base = [v for v in raw
-                if _relevant(v, kw) and _alive(v) and _hype_ok(v) and _author_ok(v["author"])
-                and _typename_ok(v.get("typename")) and v["author"] not in exclude]
-        if pick == "entry":
-            # 入口站：25 分钟以内、单条不成集。第一站的作用是「让他看完」，
-            # 不是「让他看完最大部头」——26 分钟以上放到第二站去。
-            got = [v for v in base if not _is_collection(v) and v["sec"] <= ENTRY_MAX_SEC]
-            if len({v["author"] for v in got}) < 2:      # 太严就退一步，别把方向搜空
-                got = [v for v in base if not _is_collection(v)]
-        else:
-            # 进深站：20 分钟以上。和入口站形成坡度，而不是同一批人换个排序。
-            got = [v for v in base if v["sec"] >= DEEP_MIN_SEC]
-            if len({v["author"] for v in got}) < 2:
-                got = [v for v in base if v["sec"] >= 900]
-        if len({v["author"] for v in got}) >= 2:
-            chosen_kw, videos = kw, got
-            break
-        if not videos:
-            chosen_kw, videos = kw, got
+                if _relevant(v, kw) and _alive(v) and _hype_ok(v) and _exam_ok(v)
+                and _junk_ok(v) and _clash_ok(v, direction.get("label"))
+                and _author_ok(v["author"]) and v["author"] not in exclude]
+        if not base:
+            continue
+        # 只留知识分区。这里**不设兜底**——兜底等于把白名单作废：
+        # 实测「桥梁」在知识分区里搜不到货时，兜底会放进来游戏区的
+        # 《带朋友玩大坝真是太爽啦》。宁可这一栏空着，也不要烂内容。
+        got = _pick_by_band([v for v in base if _typename_ok(v.get("typename"))], pick)
+        if not got:
+            continue
+        if not chosen_kw:
+            chosen_kw = kw
+        for v in got:
+            if v["bvid"] not in seen_bvid:
+                seen_bvid.add(v["bvid"])
+                videos.append(v)
     if not videos:
         return []
 
@@ -859,7 +1408,7 @@ def hunt_one(direction, exclude=None, topn=2):
 
     cands = []
     for author, vs in by_author.items():
-        best = max(vs, key=lambda v: _score(v, len(vs), fs.get(v["mid"], 0), pick))
+        best = max(vs, key=lambda v: _score(v, len(vs), fs.get(v["mid"], 0), pick, use_seen))
         # 最新发布路（fresh）的片播放还没攒起来，用更低门槛（15 万），
         # 否则「最近刚发的爆款」永远被百万播放的老片挤掉，时效性就没了。
         floor = (MIN_PLAY_ALT if best.get("fresh")
@@ -889,13 +1438,13 @@ def hunt_one(direction, exclude=None, topn=2):
             "step_label": direction.get("step_label") or "",
             "tip": direction.get("tip") or "",
             "reason": direction["why"],
-            "score": _score(best, len(vs), fans_n, pick),
+            "score": _score(best, len(vs), fans_n, pick, use_seen),
         })
     cands.sort(key=lambda c: -c["score"])
     return cands[:topn]
 
 
-def hunt(dirs, exclude=None, per_dir=3):
+def hunt(dirs, exclude=None, per_dir=3, pages=(1, 2), fresh=True, use_seen=True):
     """多个方向 → 一批候选博主。同一个人只出现一次。
 
     这里**不按 need 截断**：每个方向都吐 per_dir 个候选，谁进主推、谁做备选
@@ -905,11 +1454,20 @@ def hunt(dirs, exclude=None, per_dir=3):
     注意 exclude 要带上已选的人：第二站和第一站搜的是同一个关键词，
     如果不把第一站的人排掉，第二站的名额会全被同一批高分作者占掉，
     最后只剩一条——看起来像「这个领域只有一个人」，其实是排重排掉了。
+
+    pages 给资源池用：池子有十几个方向，每个方向只翻 1 页，
+    否则一次检测要发四百多个请求，用户等到一半就关了。
     """
     picked, seen = [], set()
     base_exclude = {a.strip() for a in (exclude or set()) if a and a.strip()}
     for d in dirs:
-        got = hunt_one(d, exclude=base_exclude | seen, topn=per_dir)
+        # 每一站都排掉本轮已经取走的人。
+        # 旧版对进深站特批「不排」，是因为第一站和第二站搜同一个关键词，
+        # 排掉之后第二站就空了；现在第二站换了同类里的另一个领域（见 directions），
+        # 两站本来就不该出现同一个人——排掉反而让它去捞更深一层的号。
+        ex = base_exclude | seen
+        got = hunt_one(d, exclude=ex, topn=per_dir, pages=pages,
+                       fresh=fresh, use_seen=use_seen)
         for c in got:
             if c["who"] in seen:
                 continue
@@ -1028,3 +1586,5 @@ def reset():
     """每次检测重新给一次机会：上一次断网不该让这一次直接放弃联网。"""
     _OFFLINE["down"] = False
     _NET["req"] = 0
+    _SEEN["data"] = None       # 推荐记忆重新读盘：上一轮刚写完，别用旧快照
+    _MEM_SEARCH.clear()        # 新一轮要新结果，不能复用上一轮的搜索

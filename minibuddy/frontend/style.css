@@ -1935,3 +1935,355 @@ ul.plan li:has(.step) { padding-left: 22px; }
   border-color: var(--line);
 }
 .desk-btn.done:hover { color: var(--accent); border-color: var(--accent); background: #fff; }
+
+/* ============================================================
+   手感层（motion.js 配套）：只做「按下去有回执」这一件事。
+   - 按下：缩到 0.955 并出涟漪，抬起走带回弹的曲线 → 手感是「弹」不是「切」
+   - 悬停：抬 1px + 一点投影，跟手的一块高光从左到右扫
+   - 深色按钮用白光（.mi-light），浅色按钮用品牌青绿——白光照白底等于没画
+   ============================================================ */
+.mi {
+  position: relative;
+  overflow: hidden;
+  transform: translateY(var(--mi-y, 0)) scale(var(--mi-s, 1));
+  transition: transform .34s cubic-bezier(.2, .9, .3, 1.45),
+              box-shadow .25s ease, border-color .25s ease, background .2s ease;
+  will-change: transform;
+}
+.mi::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .22s ease;
+  background: radial-gradient(110px circle at var(--mx, 50%) var(--my-x, 50%),
+              rgba(20, 184, 166, .20), rgba(20, 184, 166, 0) 66%);
+}
+.mi.mi-light::after {
+  background: radial-gradient(110px circle at var(--mx, 50%) var(--my-x, 50%),
+              rgba(255, 255, 255, .40), rgba(255, 255, 255, 0) 62%);
+}
+.mi:hover::after, .mi:focus-visible::after { opacity: 1; }
+.mi:hover { --mi-y: -1px; box-shadow: 0 6px 16px rgba(15, 23, 42, .10); }
+.mi.press {
+  --mi-s: .955; --mi-y: 0;
+  transition: transform .1s ease-out;
+}
+/* 纯文字链接：给光、给按下反馈，但不飘起来也不投影 */
+.mi-quiet:hover { --mi-y: 0; box-shadow: none; }
+.mi:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent);
+}
+.mi:disabled, .mi[aria-disabled="true"] { cursor: not-allowed; }
+.mi:disabled::after { display: none; }
+
+.mi-ripple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: currentColor;
+  opacity: .16;
+  transform: scale(.15);
+  animation: miRipple .58s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+@keyframes miRipple { to { transform: scale(1); opacity: 0; } }
+
+/* 卡片：只跟手出光，不倾斜——步骤卡和弹窗在手机上会跟着抖 */
+.glow { position: relative; }
+.glow::after {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .25s ease;
+  background: radial-gradient(170px circle at var(--gx, 50%) var(--gy, 50%),
+              rgba(20, 184, 166, .13), rgba(20, 184, 166, 0) 72%);
+}
+.glow.on::after { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mi, .mi::after, .glow::after { transition: none !important; animation: none !important; }
+  .mi { transform: none !important; }
+  .mi::after, .glow::after { display: none; }
+}
+
+/* ============================================================
+   动效层 v2 —— 对话 & 执行过程（2026-11-08）
+   原则：
+   - 只动 transform / opacity / box-shadow / filter，走合成层不掉帧；
+   - 「流动边框」用 @property 注册角度变量 + conic-gradient，
+     Chromium 89+ 支持，老浏览器降级为静态渐变边（不破布局）；
+   - :has() 选「正在说话的消息」，Chromium 105+；不支持则只是少了呼吸光。
+   ============================================================ */
+
+@property --spin-a { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@property --spin-b { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes spinA { to { --spin-a: 360deg; } }
+@keyframes spinB { to { --spin-b: 360deg; } }
+
+/* ---------- 对话：气泡弹入（AI 从左带 blur 浮现，用户从右滑入） ---------- */
+@keyframes msgInAi {
+  0%   { opacity: 0; transform: translateY(16px) scale(.95); filter: blur(5px); }
+  60%  { opacity: 1; transform: translateY(-3px) scale(1.012); filter: blur(0); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+@keyframes msgInUser {
+  0%   { opacity: 0; transform: translateX(28px) scale(.96); filter: blur(5px); }
+  60%  { opacity: 1; transform: translateX(-2px) scale(1.008); filter: blur(0); }
+  100% { opacity: 1; transform: none; filter: none; }
+}
+.msg { animation: msgInAi 0.55s cubic-bezier(0.22, 1.35, 0.36, 1); }
+.msg.user { animation-name: msgInUser; }
+
+/* AI 头像：渐变徽章；正在说话时呼吸光圈 */
+.msg:not(.user) .msg-avatar {
+  background: linear-gradient(135deg, #0f8f7e, #2fbfa2 60%, #5fd9ba);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(15, 143, 126, 0.28);
+}
+.msg:has(p.typing) .msg-avatar,
+.msg:has(p.streaming) .msg-avatar {
+  animation: avatarBreath 1.6s ease-in-out infinite;
+}
+@keyframes avatarBreath {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(15, 143, 126, 0.38), 0 2px 8px rgba(15, 143, 126, 0.28); }
+  50%      { box-shadow: 0 0 0 6px rgba(15, 143, 126, 0.10), 0 2px 8px rgba(15, 143, 126, 0.28); }
+}
+
+/* 用户气泡：青绿渐变 + 轻投影，和 AI 的灰底区分得更开 */
+.msg.user .msg-body p {
+  background: linear-gradient(135deg, #ecfaf5, #dcf1ea 68%, #d2ece2);
+  border-color: #c4e8dd;
+  box-shadow: 0 2px 10px rgba(15, 143, 126, 0.10);
+}
+
+/* 「思考中」：三点依次点亮（取代原来的 … ） */
+.msg-body p.typing::after {
+  content: "";
+  display: inline-block;
+  width: 5px; height: 5px;
+  margin-left: 10px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: #c4d4cf;
+  box-shadow: 10px 0 0 #c4d4cf, 20px 0 0 #c4d4cf;
+  animation: typeDots 1.3s ease-in-out infinite;
+}
+@keyframes typeDots {
+  0%, 100% { background: #0f8f7e; box-shadow: 10px 0 0 #c4d4cf, 20px 0 0 #c4d4cf; }
+  33%      { background: #c4d4cf; box-shadow: 10px 0 0 #0f8f7e, 20px 0 0 #c4d4cf; }
+  66%      { background: #c4d4cf; box-shadow: 10px 0 0 #c4d4cf, 20px 0 0 #0f8f7e; }
+}
+
+/* AI 正在流式输出：气泡边框流光绕圈 */
+.msg-body p.streaming {
+  border-color: transparent;
+  background:
+    linear-gradient(#ffffff, #ffffff) padding-box,
+    conic-gradient(from var(--spin-a), #bfe9df, #0f8f7e 30%, #7fd8c4 55%, #bfe9df) border-box;
+  animation: spinA 2.4s linear infinite;
+}
+
+/* 工具调用 chip：悬停浮起 + 周期性流光扫过 */
+.ai-tool {
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.ai-tool:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(15, 143, 126, 0.18); }
+.ai-tool::after {
+  content: "";
+  position: absolute; inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.55) 50%, transparent 68%);
+  transform: translateX(-130%);
+}
+.ai-tool:not(.fail)::after { animation: chipShine 2.8s ease-in-out infinite; }
+@keyframes chipShine {
+  0%, 55% { transform: translateX(-130%); }
+  85%, 100% { transform: translateX(130%); }
+}
+
+/* 快捷回复 chips：悬停浮起、按下回缩 */
+.quick-chip {
+  transition: transform 0.18s ease, border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.18s ease;
+}
+.quick-chip:hover { transform: translateY(-2px); box-shadow: 0 5px 14px rgba(15, 143, 126, 0.16); }
+.quick-chip:active { transform: translateY(0) scale(0.97); }
+
+/* ---------- 执行过程：真时间线 ---------- */
+
+/* 竖向连线：把节点串成一条线，走过的段变绿 */
+.step-card::before {
+  content: "";
+  position: absolute;
+  left: 13px; top: 26px; bottom: -13px;
+  width: 2px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #d7e5e0, #cfe3dd);
+}
+.step-card:last-child::before { display: none; }
+.step-card.step-done::before { background: linear-gradient(180deg, var(--accent), #9fd6c7); }
+
+/* 节点升级：完成打勾弹入，运行中涟漪扩散 */
+.step-node {
+  left: 7.5px; top: 11px;
+  width: 13px; height: 13px;
+  display: flex; align-items: center; justify-content: center;
+}
+.step-card.step-done .step-node { background: var(--accent); }
+.step-card.step-done .step-node::after {
+  content: "✓";
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  animation: checkPop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes checkPop {
+  from { transform: scale(0) rotate(-30deg); }
+  to   { transform: scale(1) rotate(0); }
+}
+.step-card.step-running .step-node {
+  background: var(--accent);
+  animation: nodeRipple 1.5s ease-out infinite;
+}
+@keyframes nodeRipple {
+  0%  { box-shadow: 0 0 0 0 rgba(15, 143, 126, 0.40); }
+  75% { box-shadow: 0 0 0 10px rgba(15, 143, 126, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(15, 143, 126, 0); }
+}
+
+/* 卡片入场：从左带 blur 弹入 */
+@keyframes stepIn {
+  from { opacity: 0; transform: translateX(-22px) scale(0.98); filter: blur(3px); }
+  to   { opacity: 1; transform: none; filter: none; }
+}
+.step-card.enter { opacity: 1; transform: none; animation: stepIn 0.5s cubic-bezier(0.22, 1.25, 0.36, 1); }
+
+/* 运行中卡片：锥形渐变流动边框（一眼看出「正在跑的是哪一步」） */
+.step-card.step-running {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--accent-soft), var(--accent-soft)) padding-box,
+    conic-gradient(from var(--spin-b), #eaf7f2, #0f8f7e 32%, #9fd6c7 58%, #eaf7f2) border-box;
+  animation: spinB 2.8s linear infinite;
+  box-shadow: 0 6px 18px rgba(15, 143, 126, 0.16);
+}
+
+/* ---------- 大进度条：完成时的庆祝 ---------- */
+.cprog-fill {
+  background: linear-gradient(90deg, #0f8f7e, #23b396 55%, #43d6b2);
+  box-shadow: 0 0 14px rgba(15, 143, 126, 0.45);
+}
+.cprog.is-done .cprog-fill { animation: fillDone 1s ease; }
+@keyframes fillDone {
+  0%   { filter: brightness(1); }
+  35%  { filter: brightness(1.4) saturate(1.25); }
+  100% { filter: brightness(1); }
+}
+.cprog.is-done .cprog-pct { animation: pctPop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); }
+@keyframes pctPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+
+/* ---------- 滚动条：细圆角，与主题同色 ---------- */
+.chat-log::-webkit-scrollbar,
+.timeline::-webkit-scrollbar { width: 8px; }
+.chat-log::-webkit-scrollbar-thumb,
+.timeline::-webkit-scrollbar-thumb {
+  background: #d5e2dd;
+  border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.chat-log::-webkit-scrollbar-thumb:hover,
+.timeline::-webkit-scrollbar-thumb:hover { background-color: #b9cfc8; }
+
+/* ---------- 全局降级：prefers-reduced-motion 全关 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .msg, .msg.user, .step-card, .step-node, .step-node::after,
+  .msg-avatar, .msg-body p.streaming, .msg-body p.typing::after,
+  .ai-tool::after, .cprog-fill, .cprog-pct {
+    animation: none !important;
+  }
+  .msg, .msg.user, .step-card, .step-card.enter {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+  .msg-body p.streaming, .step-card.step-running {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+}
+
+/* ---------- 收尾打磨：标题强调线 / 扫描光带 / 空状态 ---------- */
+
+/* 面板标题：左侧渐变短竖条，和报告里的 h4 用同一套视觉语言 */
+.col-head h2 { position: relative; padding-left: 10px; }
+.col-head h2::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 50%;
+  width: 3px; height: 13px;
+  border-radius: 2px;
+  transform: translateY(-50%);
+  background: linear-gradient(180deg, #5fd9ba, #0f8f7e);
+}
+
+/* 运行中卡片：底部一道扫描光带，像正在被处理的进度 */
+.step-card.step-running::after {
+  content: "";
+  position: absolute;
+  left: 10px; right: 10px; bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, #0f8f7e, transparent);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  opacity: 0.75;
+  animation: scanLine 1.5s ease-in-out infinite;
+}
+@keyframes scanLine {
+  0%   { background-position: -45% 0; }
+  100% { background-position: 145% 0; }
+}
+
+/* 空状态：双环反向慢转，表示「待启动」而不是「卡住了」 */
+.empty-ring {
+  position: relative;
+  border-color: #d9e5e1;
+  border-top-color: #a9d3c7;
+  animation: ringSpin 6s linear infinite;
+}
+.empty-ring::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  border: 2px dashed #e2ece8;
+  border-bottom-color: #c9e2da;
+  animation: ringSpin 4s linear infinite reverse;
+}
+@keyframes ringSpin { to { transform: rotate(360deg); } }
+
+/* 对话区顶部极淡渐变，给滚动内容一点纵深 */
+.chat-log { background: linear-gradient(180deg, #fbfefd, #ffffff 72px); }
+
+/* 输入框聚焦：柔光边（比默认描边更有回应感） */
+#identityInput:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(15, 143, 126, 0.12);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .step-card.step-running::after,
+  .empty-ring,
+  .empty-ring::after { animation: none !important; }
+}

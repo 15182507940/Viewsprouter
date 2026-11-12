@@ -244,6 +244,7 @@ def _build_row(item, platform, source, saved, liked, finished_key=None):
 PART_MAP = {
     "watch_history": ("history", 0, 0),
     "liked_videos": ("like", 0, 1),
+    # fav 是引擎契约（source != "fav" 即视为观看历史），不要改成 favorite
     "favorite_videos": ("fav", 1, 0),
 }
 

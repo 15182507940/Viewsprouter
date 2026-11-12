@@ -108,6 +108,14 @@ def _cocoon_candidates(m, ev):
         why += (f"，其中 {fav_unwatched} 条从未出现在观看记录里" if fav_unwatched
                 else "，存下来的动作比看完多")
         cands.append(("收藏当阅读型", why))
+    # 收藏夹独立判定：只看「存了之后有没有真的打开」。
+    # 收藏率是按「看了并且存了」算的，所以一批存了从没看过的人 save_rate 是 0，
+    # 上面那条永远不触发——这恰好是「收藏当阅读」最典型的样子。
+    fv = ev.get("fav_layer") or {}
+    if fv.get("n", 0) >= 5 and fv.get("unwatched_n", 0) >= max(5, fv["n"] * 0.5):
+        cands.append(("收藏当阅读型",
+                      f"收藏夹 {fv['n']} 条里有 {fv['unwatched_n']} 条"
+                      f"从没进过观看记录"))
     if authors >= 5 and top3a >= 0.45:
         cands.append(("单源供养型",
                       f"{authors} 位作者里，前三位的观看合计占了 {top3a*100:.0f}%"))
@@ -379,6 +387,16 @@ class ProfilePsych(Tool):
         # FINDING：先给最硬的一个事实。有主题簇就用簇——
         # 「你 52 条都在看同一类，全来自一个人」比「娱乐占 83%」具体一个数量级。
         finding = []
+        # 收藏当阅读型：最硬的证据在收藏夹里，不在主题簇里。
+        # 主题簇只能说「你在看什么」，收藏夹能说「你想看什么、为什么没看」。
+        fv = ev.get("fav_layer") or {}
+        if name == "收藏当阅读型" and fv.get("unwatched_n"):
+            seg = (f"收藏夹 {fv['n']} 条里有 {fv['unwatched_n']} 条"
+                   f"从来没进过观看记录")
+            od = fv.get("oldest") or {}
+            if od.get("days", 0) >= 30 and od.get("title"):
+                seg += f"，最久的一条《{od['title']}》是 {od['days']} 天前存的"
+            finding.append(seg + "。")
         if clusters:
             c0 = clusters[0]
             au = next((a for a in (c0.get("authors") or []) if a), "")

@@ -21,20 +21,64 @@ class ComputeMetrics(Tool):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.engine_path = engine_path or os.path.join(here, "..", "cpp-engine", "engine.exe")
 
+    @staticmethod
+    def _watch_only(path):
+        """返回 (送进引擎的 CSV, 被剔掉的收藏条数)。没有收藏时原样返回。
+
+        收藏条目代表「兴趣」，不代表「看」。引擎只在时段和收藏率上排除了它们，
+        品类分布 / 熵 / 多样性 / 重复率仍会把它们算进「你在看什么」——
+        收藏夹几百条的人会被判成「非常均衡」，报告也会自相矛盾
+        （观看记录里 100% 是娱乐，品类分布却写成娱乐 80%）。
+        """
+        try:
+            import csv as _csv
+            import tempfile
+            with open(path, encoding="utf-8-sig") as fh:
+                rows = list(_csv.DictReader(fh))
+            if not rows:
+                return path, 0
+            is_fav = lambda r: (r.get("source") or "").strip() in ("fav", "favorite")  # noqa: E731
+            fav = [r for r in rows if is_fav(r)]
+            if not fav or len(fav) == len(rows):
+                return path, 0
+            fd, tmp = tempfile.mkstemp(suffix=".csv", prefix="mw_watch_")
+            os.close(fd)
+            with open(tmp, "w", newline="", encoding="utf-8-sig") as out:
+                w = _csv.DictWriter(out, fieldnames=list(rows[0].keys()))
+                w.writeheader()
+                for r in rows:
+                    if not is_fav(r):
+                        w.writerow(r)
+            return tmp, len(fav)
+        except Exception:
+            return path, 0
+
     def run(self, path="", **_):
         if not os.path.exists(self.engine_path):
             return {"ok": False, "fatal": True, "summary": "引擎未编译，请先运行 cpp-engine/build.bat",
                     "data": {}, "artifacts": []}
         if not path or not os.path.exists(path):
             return {"ok": False, "fatal": True, "summary": f"CSV 不存在：{path}", "data": {}, "artifacts": []}
+
+        # 引擎只在「时段 / 收藏率」上排除了收藏，品类分布、信息熵、多样性、重复率
+        # 仍然把收藏条目算进「你在看什么」。收藏夹几百条的人会被算成「非常均衡」，
+        # 报告还会自相矛盾：观看记录里 100% 是娱乐，品类分布写成「娱乐 80%」。
+        # 所以送进引擎前先剔掉收藏，跑完再把收藏条数补回去（来源统计仍按全量算）。
+        feed, fav_n = self._watch_only(path)
         try:
-            with open(path, encoding="utf-8-sig") as f:
+            with open(feed, encoding="utf-8-sig") as f:
                 r = subprocess.run(
                     [self.engine_path], stdin=f, capture_output=True,
                     text=True, encoding="utf-8", timeout=10,
                 )
         except subprocess.TimeoutExpired:
             return {"ok": False, "summary": "引擎执行超时(10s)", "data": {}, "artifacts": []}
+        finally:
+            if feed != path:
+                try:
+                    os.unlink(feed)
+                except OSError:
+                    pass
         if r.returncode != 0:
             return {"ok": False, "summary": f"引擎返回错误：{r.stderr[:200]}", "data": {}, "artifacts": []}
         try:
@@ -43,6 +87,10 @@ class ComputeMetrics(Tool):
             return {"ok": False, "summary": f"引擎输出非 JSON：{e}", "data": {}, "artifacts": []}
         if "error" in metrics:
             return {"ok": False, "fatal": True, "summary": f"引擎报错：{metrics['error']}", "data": {}, "artifacts": []}
+        # 引擎跑的是剔掉收藏后的 CSV，收藏条数在这里补回去——
+        # 报告要写「观看 N 条 + 收藏夹 M 条」，M 不能丢
+        if fav_n:
+            metrics["fav_count"] = fav_n
 
         # 引擎不算平台，这里补上：报告要靠它决定说「分区/UP 主」还是「分类/创作者」
         try:
@@ -58,6 +106,10 @@ class ComputeMetrics(Tool):
             stats = {}
             for r in rows:
                 src = (r.get("source") or "").strip() or "history"
+                # 规范标记是 fav（引擎与既有 CSV 都用它）；旧数据里若写成 favorite，
+                # 归一化回来，否则会掉进「其它来源」，在报告里印成「fav 42 条，覆盖 0 天」
+                if src == "favorite":
+                    src = "fav"
                 d = stats.setdefault(src, {"n": 0, "dates": [], "times": []})
                 d["n"] += 1
                 wt = (r.get("watched_at") or "").strip()
@@ -67,7 +119,7 @@ class ComputeMetrics(Tool):
                 if len(wt) >= 19:
                     d["times"].append(wt)
             comp = []
-            for src in ("history", "like", "favorite"):
+            for src in ("history", "like", "fav"):
                 if src not in stats:
                     continue
                 d = stats[src]
@@ -90,7 +142,7 @@ class ComputeMetrics(Tool):
                              "days": span})
             # 其它来源（B站插件导入等）统一挂在 history 名下，别丢
             for src, d in stats.items():
-                if src in ("history", "like", "favorite"):
+                if src in ("history", "like", "fav"):
                     continue
                 ds = sorted(d["dates"])
                 comp.append({"source": src, "n": d["n"],
