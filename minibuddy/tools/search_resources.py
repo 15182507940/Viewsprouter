@@ -1,160 +1,749 @@
-"""search_resources：给出破壁资源与本周动作。覆盖「算数据」类。
+"""search_resources：给出「怎么破」——真实资源 + 动作清单 + 判断内容的通用判据。
 
-原先只有「茧房型/均衡型」两套硬编码文案，所有用户拿到一模一样的内容。
-现在改为：把真实记录的短板 + 真实 UP 主/分区/时段喂给模型现场生成；
-模型不可用或输出不合格时，用同一份真实数据做规则生成（不再是写死的字符串）。
+产品定位是「信息破茧」，所以这一层不能只输出「关掉自动连播」「开休息提醒」这类
+平台设置技巧——那只解决「少刷」，不解决「怎么获取信息」。现在的输出分三块：
+
+1. resources：**真去网上搜来的博主和视频**（creator_hunt），带博主名、主页、
+   一条真实视频的标题/时长/播放量和可点链接。以前这里由模型写名字，
+   用户一点开就发现查无此人——资源层不许有编造，这是底线。
+2. plan：4 条本周动作，至少一条直接落到上面那条真实视频上。
+3. method：3 条判断「一条内容值不值得花时间」的通用问题。
+
+模型在这里只做两件事：从真实候选中挑哪几条、以及解释「为什么给你」。
+名字、链接、播放量全部来自搜索结果，模型碰不到，所以不会编。
 """
+import collections
 import json
+import os
 import re
 
 from .base import Tool
 from . import evidence as ev_mod
+from . import creator_hunt as hunt_mod
+
+# 平台入口只能写这些，且只写「大致在哪」，不写死菜单层级——
+# 各 App 版本一换菜单就搬，写死了第二天就是错的信息，比不写更糟。
+PLATFORM_HINT = {
+    "bilibili": "B站：设置里有「播放设置」（自动连播开关在那一带），「稍后再看」相当于第二个收藏夹，"
+                "长按视频卡片有「不感兴趣」。不确定具体层级时只写动作，不要编菜单名。",
+    "douyin": "抖音：设置里「使用管理」一带是时间管理，长按视频有「不感兴趣」，"
+              "「我」页可以看自己的收藏。不确定具体层级时只写动作，不要编菜单名。",
+}
+
+# 四条动作必须覆盖不同毛病，否则就是同一句话换四种说法。
+# 关键词只放「表征这个毛病本身」的词：不能放「20 分钟」「看完」这类动作细节，
+# 否则任何具体建议都会命中，校验会误杀（实测把 3 条好方案判成重复）。
+THEME_GROUPS = {
+    "深夜": ("深夜", "半夜", "睡前", "凌晨", "夜里", "熬夜", "床上"),
+    "收藏": ("收藏", "稍后再看", "存下来", "存了"),
+    "视野": ("分区", "品类", "换一类", "没碰过", "别的区", "新鲜方向", "太窄"),
+    "注意力": ("专注", "注意力", "切走", "快进", "一口气"),
+}
+
+
+# 深夜时刻：不能只靠关键词，方案里更常写成「22:00 到 02:00」这种时刻区间
+NIGHT_RE = re.compile(r"(2[0-3]|[01])[:：]\d{2}|凌晨|深夜|半夜|睡前|夜里|熬夜|床上")
+
+# 主推的收藏率门槛。低于它说明「看完的人并不觉得值得存」——
+# 百万播放只有 0.5% 收藏的，多半是猎奇、时评或标题党，撑不起「破茧」。
+# 1% 是实测出来的线：全部桥接关键词在 1% 以上仍有 118 位合格作者，
+# 每个方向至少留 3 个候选，不会把池子抽干。
+MIN_FAV_RATE = 0.01
+
+
+def _themes(plan):
+    hit = {}
+    for i, p in enumerate(plan):
+        for name, kws in THEME_GROUPS.items():
+            if name == "深夜":
+                if NIGHT_RE.search(p):
+                    hit.setdefault(name, []).append(i)
+                continue
+            if any(k in p for k in kws):
+                hit.setdefault(name, []).append(i)
+    return hit
 
 
 class SearchResources(Tool):
     name = "search_resources"
     display_name = "破壁方案"
     category = "生成"
-    needs = ("llm",)
-    description = ("根据五项指标短板生成破壁资源与本周动作清单，会引用用户真实看过的 UP 主/分区。"
-                   "传入 path 可从记录中取真实作者与分区")
+    needs = ("llm", "default_path")
+    description = ("按用户缺的方向去 B站 真搜博主和视频（带真实链接、时长、播放量），"
+                   "再配 4 条本周动作与 3 条判断标准。资源不是生成的，模型只负责挑选和解释")
     parameters = {
         "metrics": {"type": "object", "description": "五项指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
     }
 
-    def __init__(self, llm=None):
+    def __init__(self, llm=None, default_path=None):
         self.llm = llm
+        # 模型不传 path 时用它兜底：没有原始记录，方案会退化成「多接触新东西」这种空话
+        self.default_path = default_path
 
     def run(self, metrics=None, identity="", path="", **_):
         metrics = metrics or {}
+        path = (path or "").strip()
+        if not path or not os.path.exists(path):
+            path = self.default_path if (self.default_path and os.path.exists(self.default_path)) else ""
         ev = ev_mod.build(path, metrics)
-        resources, plan, source = self._recommend(metrics, identity, ev)
+
+        # ① 真去网上找：这一步拿回来的是真人、真视频、真链接
+        real, extras, pool, diag = self._hunt(metrics, ev, identity)
+
+        off = bool((diag or {}).get("offline"))
+        reqs = int((diag or {}).get("requests") or 0)
+        # 三种来源：断网 / 全命中缓存 / 真联网。缓存也是真数据，但不能说成「现场搜的」。
+        kind = "offline" if off else ("cache" if reqs == 0 else "live")
+        head = {"offline": "本地种子缓存（本次没连上外网）",
+                "cache": "本地缓存（7 天内的真实检索）",
+                "live": "联网抓取"}[kind]
+        if real:
+            # ② 模型只在真实候选里挑选并解释；挑不出来就用规则排序（仍然是真数据）
+            if self.llm and not getattr(self.llm, "mock", False):
+                for attempt in range(2):
+                    got = self._llm_plan(metrics, identity, ev, real, strict=(attempt > 0))
+                    if got:
+                        plan, check, method = got
+                        source = f"{head} + 模型排布动作"
+                        break
+                else:
+                    plan, check, method = self._rule_plan(metrics, ev, real)
+                    source = f"{head} + 规则排布动作"
+            else:
+                plan, check, method = self._rule_plan(metrics, ev, real)
+                source = f"{head} + 规则排布动作"
+            resources = [self._to_resource(r, cached=(kind != "live"), kind=kind) for r in real]
+            # 备选：这次一共检索到的人不止 3 个，其余按方向留着，用户想换一批时有得换
+            resources += [self._to_resource(c, alt=True, cached=(kind != "live"), kind=kind)
+                          for c in extras]
+        else:
+            # ③ 没网/被风控/缓存为空：退到「关键词指路」，并如实标注未联网
+            resources, plan, check, method = self._rule_recommend(metrics, ev)
+            source = "未联网：给出搜索关键词与动作"
+            pool = []
+
+        pool_n = sum(len(g["items"]) for g in (pool or []))
         return {
             "ok": True,
-            "summary": f"{source}：{len(resources)} 条破壁资源 + {len(plan)} 条动作",
-            "data": {"resources": resources, "plan": plan, "source": source},
+            "summary": f"{source}：{len(real)} 位博主"
+                       + (f"（另备选 {len(extras)} 位）" if extras else "")
+                       + (f"，资源池 {pool_n} 位 / {len(pool)} 个领域" if pool else "")
+                       + f" + {len(plan)} 条动作",
+            "data": {"resources": resources, "plan": plan, "check": check,
+                     "method": method, "source": source, "pool": pool,
+                     "hunt": {"directions": (diag or {}).get("directions", []),
+                              "offline": (diag or {}).get("offline", False),
+                              "fetched": len(real)}},
             "artifacts": [],
         }
 
-    # ---------- 生成 ----------
-    def _recommend(self, m, identity, ev):
-        if self.llm and not getattr(self.llm, "mock", False):
-            got = self._llm_recommend(m, identity, ev)
-            if got:
-                return got[0], got[1], "模型按真实记录生成"
-        resources, plan = self._rule_recommend(m, ev)
-        return resources, plan, "规则引擎按真实记录生成"
+    # ---------- 联网抓取 ----------
+    def _hunt(self, m, ev, identity):
+        """算出破茧路径 → 去 B站 搜真实视频 → 反推博主 → 排掉你看过的人。
 
-    def _llm_recommend(self, m, identity, ev):
+        两轮：
+          ① 路线（5 站）：有台阶，回答「我先看什么」
+          ② 资源池（十来个领域）：并列，回答「还有谁值得看」
+        只做①，用户会觉得「你就给我五个人」；只做②，用户不知道从哪开始。
+        """
+        try:
+            hunt_mod.reset()
+            dirs = hunt_mod.directions(ev, m, identity)
+            if not dirs:
+                return [], [], [], {}
+            exclude = set(ev.get("authors_all") or [])
+            exclude.update(a for a, _, _ in (ev.get("top_authors") or []))
+            cands = hunt_mod.hunt(dirs, exclude=exclude, per_dir=3)
+            if not cands:
+                return [], [], [], {"directions": dirs, **hunt_mod.status()}
+            quotas = {d["step"]: d.get("need") or 2 for d in dirs if d.get("step")}
+            labels = {d["step"]: d.get("step_label", "") for d in dirs if d.get("step")}
+            picks = self._select(cands, m, ev, identity, quotas=quotas, step_labels=labels)
+            chosen = {c["who"] for c in picks}
+            # 备选留 8 位：用户想换一批、或者主推里有人不合口味时，还有得挑
+            extras = [c for c in cands if c["who"] not in chosen][:8]
+
+            # ② 资源池：把没走到的领域也铺开。用单独一次抓取，不掺进路线候选里，
+            #    否则站的名额会被池子里的人挤掉（路线会被打乱）。
+            taken = chosen | {c["who"] for c in extras}
+            # 不排除路线用过的方向：社会学在路线里是「第三步」，
+            # 在池子里是「这个领域还有谁」——两件事都成立，人不同就行。
+            pdirs = hunt_mod.pool_directions(per=3)
+            pool = []
+            if pdirs:
+                pcands = hunt_mod.hunt(pdirs, exclude=exclude | taken, per_dir=3)
+                pool = self._pool(pcands, taken)
+            return picks, extras, pool, {"directions": dirs, **hunt_mod.status()}
+        except Exception as e:
+            print(f"[资源] 抓取失败，退回关键词方案：{type(e).__name__}: {e}")
+            return [], [], [], {"directions": [], "offline": True}
+
+    def _pool(self, cands, taken):
+        """按领域分组，每个领域留几位。过不了质量线的领域整个不出现——
+        「某个领域只有一条猎奇片」比「这个领域没有」更糟。"""
+        groups = collections.OrderedDict()
+        for c in cands:
+            if c.get("who") in taken:
+                continue
+            s = c.get("sample") or {}
+            if (s.get("fav_rate") or 0) < MIN_FAV_RATE:
+                continue
+            if (s.get("play") or 0) < 500000:
+                continue
+            # 池子是用来「挑人」的，粉丝太少会显得小众——这正是上一版的毛病。
+            # 没有粉丝数据（断网且种子缓存也没覆盖）时放行，不因为查不到就排除人。
+            if (c.get("fans") or 0) and c["fans"] < 100000:
+                continue
+            label = c.get("direction") or c.get("kw") or "其他"
+            groups.setdefault(label, []).append(c)
+        order = [name for _, name in hunt_mod.FRAMES]
+        out = []
+        for label, items in groups.items():
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda c: -c.get("score", 0))
+            rows = []
+            for c in items[:3]:
+                r = self._to_resource(c)
+                v = r.get("video") or {}
+                rows.append({
+                    "who": r.get("who", ""), "fans_text": r.get("fans_text", ""),
+                    "space": r.get("space", ""), "proof": r.get("proof", ""),
+                    "video": {k: v.get(k) for k in
+                              ("title", "url", "duration", "play_text", "fav_text", "fav_rate")},
+                })
+            out.append({"label": label, "items": rows})
+        out.sort(key=lambda g: order.index(g["label"]) if g["label"] in order else 99)
+        return out
+
+    def _select(self, cands, m, ev, identity, quotas=None, step_labels=None, need=5):
+        """从真实候选里挑出主推：模型当裁判排序，规则保证每站名额。
+
+        模型只输出下标和一句 why，不输出任何名字——所以即使它判断跑偏，
+        也不会编出不存在的 UP 主。但「每站各几条」不给模型定，因为模型
+        经常挑回三条同类型的长视频，看着像三个建议其实是一个。
+        """
+        quotas = dict(quotas or {})
+        step_labels = dict(step_labels or {})
+        if not quotas:
+            quotas = {1: min(2, need)}
+        total_need = min(need, sum(quotas.values()) or need)
+        # 某个方向确实没合格内容时，补位的人接着空出来的台阶站——
+        # 否则他会被标成「备选方向」，路径上凭空少一站。
+        free_steps = sorted(quotas)
+
+        # ── 模型排序（不是挑选）：按「让他愿意点开并看完」排优先级 ──
+        order, whys = [], {}
+        if self.llm and not getattr(self.llm, "mock", False) and len(cands) > 1:
+            facts = ev_mod.to_prompt(ev)
+            rows = []
+            for i, c in enumerate(cands):
+                s = c["sample"]
+                rows.append(f'{i}. {c["who"]}（粉丝 {c.get("fans_text") or "未知"}）'
+                            f'｜《{s["title"]}》｜{s["duration"]}｜{s.get("play_text", "")}播放'
+                            f'｜收藏 {s.get("fav_text", "0")}｜{s.get("typename", "")}'
+                            f'｜站：{c.get("step_label") or c.get("direction") or ""}')
+            try:
+                resp = self.llm.chat([
+                    {"role": "system", "content": (
+                        "你在帮一个年轻人挑「破茧」要看的博主和视频。下面是真实搜索到的 B站 内容，"
+                        "带作者、粉丝量、标题、时长、播放量、收藏量、分区。\n"
+                        f"任务：把它们按「他会愿意点开、而且能看完」从高到低排序，最多 {len(cands)} 条。\n"
+                        "判断标准（按重要性）：\n"
+                        "1. 能一口气看完：10-30 分钟最好；超过 45 分钟要有「系列/分集」的由头；"
+                        "不要合集搬运、不要影视解说、不要情绪向时评（「不如」「痛」「正在毁掉」这类）；\n"
+                        "2. 有真东西：原理、工程、考据、一手记录；看完能复述出来；\n"
+                        "3. 这个人值得订阅：粉丝量、收藏率说明他稳定产出，不是靠一条爆款；\n"
+                        "4. 站在不同台阶上：不要一整排都是同一种深度。\n"
+                        "每条写一句 why：为什么这条给他——必须挂他自己的数据"
+                        "（他的条数、几点刷、多长、几个作者、收藏几次），20 字以内，不要形容词。\n"
+                        '只输出 JSON：{"picks":[{"i":0,"why":""},{"i":3,"why":""}]}'
+                    )},
+                    {"role": "user", "content": "\n".join(rows) + "\n\n" + facts},
+                ], temperature=0.3)
+                data = self._parse_json(resp.get("content") or "")
+                for p in (data or {}).get("picks") or []:
+                    try:
+                        i = int(p.get("i"))
+                    except Exception:
+                        continue
+                    if not (0 <= i < len(cands)) or i in order:
+                        continue
+                    order.append(i)
+                    why = str(p.get("why") or "").strip()
+                    if 8 <= len(why) <= 40:
+                        whys[i] = why
+            except Exception as e:
+                print(f"[资源] 排序失败，用规则排序：{type(e).__name__}")
+
+        # ── 组装：模型序在前，未提到的按分数补在后面 ──
+        ranked = [cands[i] for i in order]
+        ranked += [c for c in sorted(cands, key=lambda x: -x.get("score", 0))
+                   if c not in ranked]
+
+        picked, seen = [], set()
+
+        # 收藏率是「值不值得看」最硬的信号：它要求「看完 + 主动存下来」。
+        # 实测百万播放的内容收藏率普遍 1.5%-4%，低于 0.8% 的基本是猎奇/时评——
+        # 看完就过，留不下东西。这类可以当备选，但不占主推的名额。
+        def _solid(c):
+            return (c.get("sample") or {}).get("fav_rate", 0) >= MIN_FAV_RATE
+
+        # ① 按站分配，只收合格候选
+        for step, quota in sorted(quotas.items()):
+            got = 0
+            for c in ranked:
+                if got >= quota:
+                    break
+                if c.get("step") != step or c["who"] in seen or not _solid(c):
+                    continue
+                picked.append(dict(c))
+                seen.add(c["who"])
+                got += 1
+        # ② 名额不够时先跨领域补合格的——视野宽比站数齐更重要。
+        #    某个方向确实没有好内容（比如考古区全是未解之谜），不该硬塞一条凑数。
+        #    补位的人只接「还没填满的台阶」，不能抢已占的站。
+        free_steps = [s for s in sorted(quotas)
+                      if sum(1 for c in picked if c.get("step") == s) < quotas[s]]
+        for c in ranked:
+            if len(picked) >= total_need:
+                break
+            if c["who"] in seen or not _solid(c):
+                continue
+            c = dict(c)
+            st = c.get("step") or 0
+            # 他原来的站已经有人了（或这个方向根本没有台阶），就把他挪到空出来的站上，
+            # 否则会出现「第三站两个人、第四站空着」的错位。
+            if st and sum(1 for x in picked if x.get("step") == st) >= quotas.get(st, 99):
+                st = 0
+            if not st and free_steps:
+                st = free_steps.pop(0)
+                c["step"], c["step_label"] = st, step_labels.get(st, "")
+                c["step_filled"] = True      # 标记：这个站是补位来的，不是原方向
+            picked.append(c)
+            seen.add(c["who"])
+        # ③ 实在凑不满（候选池本来就小），才放宽收藏率
+        for c in ranked:
+            if len(picked) >= total_need:
+                break
+            if c["who"] in seen:
+                continue
+            picked.append(dict(c))
+            seen.add(c["who"])
+        picked.sort(key=lambda c: c.get("step") or 9)
+
+        # 把模型写的 why 挂回去（用 who 对齐，避免列表里 `in` 比较失真）
+        for c in picked:
+            for i, src in enumerate(cands):
+                if src["who"] == c["who"] and i in whys:
+                    c["_pick_why"] = whys[i]
+                    break
+        return picked[:total_need]
+
+    @staticmethod
+    def _to_resource(c, alt=False, cached=False, kind="live"):
+        """把抓取结果整理成报告/前端统一使用的资源结构。
+
+        kind 区分三种来源，报告导语要按它说实话：
+          live    = 这次真发请求抓的
+          cache   = 全部命中本地缓存（7 天内的真数据，没重新请求）
+          offline = 网络不通，用的是随包种子缓存
+        """
+        s = c.get("sample") or {}
+        mins = round((s.get("sec") or 0) / 60)
+        play = s.get("play") or 0
+        play_txt = s.get("play_text") or (f"{play / 10000:.0f} 万" if play >= 10000 else str(play))
+        fav = s.get("fav") or 0
+        fav_txt = s.get("fav_text") or ""
+        rate = s.get("fav_rate") or 0
+        # 社会证明：粉丝量 + 播放 + 收藏率，三个数一起才让人相信「这个值得点」
+        proof = " · ".join(x for x in [
+            f"粉丝 {c['fans_text']}" if c.get("fans_text") else "",
+            f"{play_txt}播放",
+            f"收藏 {fav_txt}（{rate * 100:.1f}%）" if fav and rate else "",
+        ] if x)
+        return {
+            "who": c.get("who", ""),
+            "real": True,
+            "alt": bool(alt),
+            "cached": bool(cached),
+            "cache_kind": kind,
+            "platform": "B站",
+            "space": c.get("space", ""),
+            "mid": c.get("mid", ""),
+            "fans": c.get("fans") or 0,
+            "fans_text": c.get("fans_text") or "",
+            "proof": proof,
+            "step": c.get("step") or 0,
+            "step_label": c.get("step_label") or "",
+            "tip": c.get("tip") or "",
+            "direction": c.get("direction", ""),
+            # 备选不标「第几站」——它不在路径上，标了会让人以为还得按顺序看
+            "tag": (c.get("direction", "") if alt else (c.get("step_label") or c.get("direction", ""))),
+            "kw": c.get("kw", ""),
+            "what": f'《{s.get("title", "")}》{s.get("duration", "")}',
+            "why": c.get("_pick_why") or c.get("reason", ""),
+            "reason": c.get("reason", ""),
+            "video": {
+                "title": s.get("title", ""), "url": s.get("url", ""),
+                "duration": s.get("duration", ""), "minutes": mins,
+                "play": play, "play_text": play_txt, "bvid": s.get("bvid", ""),
+                "fav": fav, "fav_text": fav_txt, "fav_rate": rate,
+                "typename": s.get("typename", ""),
+            },
+        }
+
+    # ---------- 动作生成（资源为真，模型只负责排布） ----------
+    def _llm_plan(self, m, identity, ev, real, strict=False):
+        """拿着已抓到的真实资源，让模型写 4 条动作。
+
+        与旧版的区别：模型不再产出资源，只产动作。所以「编一个 UP 主名字」这条路被堵死了。
+        """
+        lines = []
+        for i, r in enumerate(real, 1):
+            s = r["sample"]
+            lines.append(f"{i}. {r['who']}（{r['direction']}）：《{s['title']}》"
+                         f"，{s['duration']}，{s['play'] // 10000} 万播放。{r['reason']}")
+        facts = ev_mod.to_prompt(ev)
+        strict_note = ("\n上一次输出没通过检查：可能是引用了不存在的标题，"
+                       "或四条动作没有一条落到上面的真实视频上。"
+                       "这次只许引用这 3 条视频的标题。\n" if strict else "")
+        try:
+            resp = self.llm.chat([
+                {"role": "system", "content": (
+                    "你是信息营养师。用户的刷手机记录已经查完，我们已经替他在 B站 真找到了 3 条"
+                    "可以看的东西（下面的清单是真搜索来的，标题、时长、播放量都是真的）。\n"
+                    "你的活只有一件：把「这周做什么」写成 4 条他今晚能动手的动作。\n\n"
+                    "【硬性规则】\n"
+                    "1. 四条里必须有一条直接落到清单上的某条视频：写清 UP 主名字 + 视频标题"
+                    "（用《》原样引用，一个字都不许改）+ 什么时候看；\n"
+                    "2. 其余三条各治一个毛病：深夜刷 / 收藏吃灰 / 注意力碎片化，主题不许重复；\n"
+                    "3. 每条 25-45 字，一件事说完就停，不要写「做完看会不会…」这种自查句；\n"
+                    "4. 至少两条要带上用户自己的数字（多少条、几点、连着几条），"
+                    "数字只能来自下面的事实；\n"
+                    "5. 除了清单里的 3 个标题和事实里他自己的标题，不许出现任何新的《》书名号内容；\n"
+                    "6. 不要写「多接触」「拓宽视野」「信息茧房」「坚持下去」这类词。\n\n"
+                    "check（1 条，20-35 字）：这周怎么判断有没有用，给一个看得见的信号。\n"
+                    "method（3 条，各不超过 30 字）：判断「一条内容值不值得花这 20 分钟」的通用问题，"
+                    "不带数字。\n\n"
+                    "只输出 JSON："
+                    '{"plan":["","","",""],"check":"","method":["","",""]}'
+                    + strict_note
+                )},
+                {"role": "user", "content": (
+                    f"用户自述：{identity or '（未填写）'}\n\n"
+                    f"真实记录事实：\n{facts}\n\n"
+                    f"这次真搜到的 3 条资源（只能引用这些）：\n" + "\n".join(lines)
+                )},
+            ], temperature=0.8)
+            data = self._parse_json(resp.get("content") or "")
+            if not data:
+                return None
+            plan = [p.strip() for p in (data.get("plan") or []) if isinstance(p, str) and len(p.strip()) >= 12][:4]
+            method = [x.strip() for x in (data.get("method") or []) if isinstance(x, str) and 5 <= len(x.strip()) <= 40][:3]
+            check = str(data.get("check") or "").strip()
+            if len(plan) < 3:
+                return None
+            if any(len(p) > 60 for p in plan):
+                print("[方案] 动作超长，退回重写")
+                return None
+            if not self._plan_ok(plan, ev, real):
+                return None
+            if not self._titles_ok(plan, real, ev):
+                return None
+            if not self._refs_ok(plan, real):
+                print("[方案] 四条动作里没有一条落到真实视频上，退回重写")
+                return None
+            if not self._platform_ok([], plan + method, ev):
+                return None
+            if not self._claim_ok([], plan, ev):
+                return None
+            if len(method) < 3:
+                method = self._default_method(ev)[:3]
+            return plan, check or self._default_check(ev), method
+        except Exception as e:
+            print(f"[方案] 生成异常：{type(e).__name__}: {e}")
+            return None
+
+    @staticmethod
+    def _refs_ok(plan, real):
+        """至少一条动作必须落在真实抓到的视频上——否则「资源」和「动作」是两张皮。"""
+        heads = []
+        for r in real:
+            t = (r.get("sample") or {}).get("title") or ""
+            heads.append(t[:8])
+            heads.append(r.get("who", ""))
+        text = " ".join(plan)
+        return any(h and h in text for h in heads)
+
+    @staticmethod
+    def _titles_ok(plan, real, ev):
+        """《》里只许出现真实存在的标题：抓到的视频，或用户自己看过的。"""
+        allowed = [(r.get("sample") or {}).get("title", "") for r in real]
+        for c in (ev.get("cat_samples") or []):
+            allowed.extend(c.get("titles") or [])
+        allowed.extend(ev.get("fav_unwatched") or [])
+        allowed = [a for a in allowed if a]
+        for mm in re.finditer(r"《([^》]{2,50})》", " ".join(plan)):
+            title = mm.group(1)
+            if not any(title[:6] in a or a[:6] in title for a in allowed):
+                print(f"[方案] 引用了不存在的标题《{title}》，退回重写")
+                return False
+        return True
+
+    def _rule_plan(self, m, ev, real):
+        """没有模型时的动作排布：第一条用真实资源，其余用规则版里最硬的几条。"""
+        _, plan, check, method = self._rule_recommend(m, ev)
+        head = self._real_action(real[0]) if real else (plan[0] if plan else "")
+        others = [p for p in plan
+                  if p != head and not re.search(r"搜「|按播放量|搜索框", p)]
+        # 去掉「去哪找」那类之后可能不够三条，用剩下的补齐，别让方案缩水成两条
+        for p in plan:
+            if len(others) >= 3:
+                break
+            if p != head and p not in others:
+                others.append(p)
+        return [head] + others[:3], check, method
+
+    @staticmethod
+    def _real_action(c):
+        """把一条真实资源写成动作：看谁、看哪条、看多久。
+
+        不写「搜某关键词」——那是没有具体资源时的指路话。现在资源是现成的，
+        该直接说「打开这条」，用户不用再自己在搜索结果里挑一遍。
+        """
+        s = c.get("sample") or {}
+        title = (s.get("title") or "")[:20]
+        mins = round((s.get("sec") or 0) / 60)
+        step = c.get("step") or 0
+        where = f"第 {step} 站" if step else "换口味时"
+        return (f"{where}打开 {c.get('who','')} 的《{title}》，"
+                f"一次看完 {mins} 分钟，别中途切走")
+
+    def _llm_recommend(self, m, identity, ev, strict=False):
         known_authors = [a for a, _, _ in ev.get("top_authors", [])]
+        plats = ev.get("platforms") or ["bilibili"]
+        hints = "\n".join(PLATFORM_HINT.get(p, "") for p in plats if PLATFORM_HINT.get(p))
+        unwatched = ev.get("fav_unwatched") or []
+        strict_note = ("\n注意：上一次的输出没通过检查。常见原因：①四条动作里没有一条告诉他「去哪找新东西」；"
+                       "②四条都在讲同一个毛病（多半是都在讲深夜）；③三条资源里有两条都在讲收藏；"
+                       "④编了数据里没有的数字。这次逐条避开。\n"
+                       if strict else "")
         prompt_user = (
             f"用户自述：{identity or '（未填写）'}\n\n"
             f"五项指标：信息熵 {m.get('entropy',0):.2f}、多样性 {m.get('diversity',0):.2f}、"
             f"重复率 {m.get('repeat_rate',0):.2f}、深夜占比 {m.get('night_ratio',0):.2f}、"
             f"收藏率 {m.get('save_rate',0):.2f}\n\n"
             f"真实记录事实：\n{ev_mod.to_prompt(ev)}\n"
-            f"平台：{'、'.join(ev.get('platforms') or ['bilibili'])}\n"
+            f"平台：{'、'.join(plats)}\n"
             f"观看记录 {m.get('history_count', m.get('total', 0))} 条，收藏夹另 {m.get('fav_count', 0)} 条\n\n"
-            f"可引用的真实{('UP 主' if '抖音' not in (ev.get('platforms') or []) else '创作者')}"
-            f"（只能用这些名字）：{'、'.join(known_authors) or '（无）'}"
+            f"可引用的真实{('UP 主' if '抖音' not in plats else '创作者')}"
+            f"（只能用这些名字）：{'、'.join(known_authors) or '（无）'}\n"
+            f"确认「收藏了但从没看过」的标题只有这些（其他收藏过的都看过，不许说没看）："
+            f"{'、'.join(unwatched) or '（一条都没有）'}\n\n"
+            f"这个平台的入口大致在这（只能在这个范围内描述，不确定就不写路径）：\n{hints or '（无）'}"
         )
         try:
             resp = self.llm.chat([
                 {"role": "system", "content": (
-                    "你是信息营养师，在给一个大学生朋友看他自己的刷视频记录。"
-                    "你写的话会被原样印进报告，唯一标准：他读完觉得「这说的就是我，今晚我就能试」。\n\n"
-                    "【怎么说——口吻】\n"
-                    "- 像朋友发微信：一句话说完一件事，别像教练下 KPI，也别像体检报告；\n"
-                    "- 不要用「本周目标：X 从 A 压到 B」这种格式收尾。四条动作里最多一条可以带数字目标，"
-                    "其余靠动作本身说清楚就够了；\n"
-                    "- 四条不能一个模子：别四条都「打开抖音→点设置→…」开头，"
-                    "句式、长短都要错开（有的长、有的就一句话）；\n"
-                    "- 禁用词：建议您 / 建议你 / 多接触 / 拓宽视野 / 培养习惯 / 坚持下去 / 循序渐进 / "
-                    "提升自我 / 信息茧房 / 走出舒适区；\n"
-                    "- 说人话：不写「信息熵 / 多样性 / 重复率」，写「你八成时间都在看同一类」"
-                    "「半夜刷得比白天狠」。\n\n"
-                    "【怎么写——具体】\n"
-                    "- 每条都要有今晚能做的第一步：在哪个页面、点哪里、做什么、做多久；\n"
-                    "- 动作必须跟他现在的状态对得上：收藏夹是 0 条，就别让他「翻收藏夹」；"
-                    "没进过的入口要说清在哪（例：抖音「我」→ 右上角三条杠 → 使用管理）；\n"
-                    "- 别设计奇怪的动作（比如「在评论区留一句学到了」「取消收藏再重新收藏」这种），"
-                    "要像正常人真会做的事；\n"
-                    "- 每条都必须带上这份数据独有的细节（多少条、占比多少、几点、连着刷了几条），"
-                    "换个人就不成立——做不到就重写。\n\n"
-                    "【反例（你上次就是这么写的，别重复）】\n"
-                    "差：「今晚 01:00 前把休息提醒打开——你深夜刷了 80 条，本周目标：01:00 后从 43 压到 20 以内。」"
-                    "（四条全是这个句式，像在填表）\n"
-                    "好：「你凌晨一点还能连刷 43 条，那个点手比脑子快。睡前把手机放到桌上去充电，"
-                    "只这一件事，比什么提醒都管用。」\n"
-                    "好：「465 条里 48% 是「其他」——你自己大概也叫不出名字的那种。"
-                    "明天刷到叫不出所以然的，长按选「不感兴趣」，看它三天后还占不占一半。」\n\n"
+                    "你是信息营养师，在给一个年轻人看他自己的刷视频记录。"
+                    "他刚看完一份体检报告，现在只想问一句：那我该怎么办。\n"
+                    "唯一标准：这四条他今晚真能做，而且做完能自己判断有没有用。\n\n"
+                    "【三部分，都要写】\n"
+                    "plan（4 条本周动作，全篇最重要的部分）：\n"
+                    "- 每条 30-45 字，一件事说完就停，不要在同一条里塞第二件事，不要写自查；\n"
+                    "- 四条各治一个毛病，主题不许重复（内容面窄 / 深夜刷 / 收藏吃灰 / 注意力碎片化）；\n"
+                    "- 至少一条必须回答「去哪找新东西」：搜什么词、看哪个榜单、从哪个入口进、看谁——"
+                    "这是「破茧」的实质，缺了这条整份方案就只剩自我克制；\n"
+                    "- 至少两条要带上这份数据里的数字（多少条、几点、连着几条），换个用户就不成立；\n"
+                    "- 句式必须错开，有的长有的短；\n"
+                    "- 别设计奇怪的动作（写纸条贴手机、在评论区留一句话、取消收藏再重新收藏），"
+                    "要像正常人真会做的事。\n"
+                    "check（1 条，20-40 字）：\n"
+                    "- 这周怎么判断上面四条有没有用——给一个看得见的信号（一个数字、一个现象），"
+                    "不要写「坚持下去就会有效果」。\n"
+                    "method（3 条通用判据）：\n"
+                    "- 回答「一条内容值不值得我花这 20 分钟」，三条各给一个可当场问自己的问题；\n"
+                    "- 不限平台、不限品类，明年还能用；\n"
+                    "- 每条不超过 32 字，不带任何数字和百分比。\n\n"
+                    "【反例（上次就是这么写的，别重复）】\n"
+                    "差：「随便点开一条你常看的 UP 主视频，看满三分钟就退出」"
+                    "（无意义的微动作，等于什么都没做）\n"
+                    "差：「在观看历史里翻到昨晚刷的那几条，逐条问自己为什么点开，答案写下来贴手机背面」"
+                    "（正常人不会做）\n"
+                    "差：「今晚 22:00 前把手机放到客厅充电，睡前只看某条 12 小时精读——"
+                    "你 151 条深夜记录里 45 条挤在 22:00，判断有没有用：明早看使用时间是否还有新记录」"
+                    "（一条塞了动作+数字+自查，读者看不下去）\n"
+                    "差：四条全是「打开收藏夹→点开一条→看五分钟」（句式雷同，且没有一条告诉他去哪找新东西）\n"
+                    "好：「B站搜「二战 纪录片」，按播放量挑一条 40 分钟以上的，周日晚上一次看完"
+                    "——你 352 条里一条纪录片都没有。」\n"
+                    "【禁用】\n"
+                    "建议您 / 建议你 / 多接触 / 拓宽视野 / 培养习惯 / 坚持下去 / 循序渐进 / "
+                    "提升自我 / 信息茧房 / 走出舒适区 / 批判性思维 / 信息素养；\n"
+                    "也不许写「信息熵 / 多样性 / 重复率」这些指标名，说人话。\n\n"
                     "【硬性规则（违反就作废）】\n"
-                    "1. 输出 3 条资源、4 条本周动作，全部基于给定指标与事实，不许编造数据；\n"
-                    "2. 资源里的 who 字段只能是两种：\"UP: 真实作者名\"（必须来自给定名单），"
-                    "或 \"关键词: 搜索词\"（不要给 UP 主起名，因为你不知道谁真实存在）；\n"
-                    "3. 数字只能来自给定指标与事实，不许四舍五入出新数；\n"
-                    "3b. 不要提「完播率/看完率」，这个数据源拿不到可靠进度；要提专注与停留时长；\n"
-                    "3c. 每条资源的 what 必须是一个能立刻去做的动作（看哪一条 / 搜什么词 / 做多久），"
-                    "不能写成评价或结论（「这挺好」「不用改」「保持就行」这种一律不合格）；\n"
-                    "4. 引用 UP 主时只能说「你已看过他 N 条」这类数据里存在的事实，"
-                    "严禁猜测他讲什么领域、粉丝多少、是否优质——你不知道这些；\n"
-                    "4b. 【平台只能在给定范围内】事实里给的是哪个平台，就只提那个平台，"
-                    "严禁提到 B站/抖音 之外的产品（YouTube、小红书、微博、快手、知乎等一律不许出现）；\n"
-                    "4c. 收藏夹只知道「条数」，不知道里面是什么题材，禁止说「你收藏的多是搞笑视频」这类编造内容；\n"
-                    "4d. 四条动作要覆盖不同的毛病（内容面窄/深夜刷/收藏吃灰/注意力碎片化），"
-                    "不许四条都在说同一件事；\n"
-                    "4e. 四条之间不许重复引用同一个数字或同一条事实——比如两条都在说「其他占 48%」，"
-                    "只留一条，另一条换个别的事实来撑；3 条资源同理，不要两条都在讲同一个作者；\n"
-                    "5. 只输出 JSON，不要解释："
-                    '{"resources":[{"who":"","what":"","why":""}],"plan":["","","",""]}'
+                    "1. 3 条资源、4 条动作、3 条判据，全部基于给定事实，不许编造数据；\n"
+                    "2. 资源的 who 只能是 \"UP: 真实作者名\"（必须来自给定名单）或 \"关键词: 搜索词\"；\n"
+                    "3. 只有「确认收藏了但从没看过」清单里的标题，才能说没看过；"
+                    "清单外的标题不许说「你收藏了却没看」；\n"
+                    "4. 引用作者时只能说「你已经点开过他 N 条」，"
+                    "严禁猜测他讲什么领域、粉丝多少、是否优质；\n"
+                    "4b. 记录里没有的东西不许当事实说：这条是从首页刷到的还是搜到的、"
+                    "你当时在想什么、这个作者讲得好不好——数据里都没有，不许写「你全是首页推的」这种句子；\n"
+                    "5. 平台只能提事实里给的那个，不许出现别的产品；"
+                    "入口描述只能在上面的提示范围内，不许自创菜单路径；\n"
+                    "6. 数字只能来自给定事实，不许四舍五入出新数，不许用「八成」「大部分」；\n"
+                    "7. 只输出 JSON，不要解释："
+                    '{"resources":[{"who":"","what":"","why":""}],"plan":["","","",""],'
+                    '"check":"","method":["","",""]}'
+                    + strict_note
                 )},
                 {"role": "user", "content": prompt_user},
-            ])
+            ], temperature=0.8)
             data = self._parse_json(resp.get("content") or "")
             if not data:
                 return None
             resources, plan = data.get("resources") or [], data.get("plan") or []
-            # 轻度容错：数量不齐就截断/丢弃，不再因为一条不合格全批作废（那会频繁回退模板版）
+            method = data.get("method") or []
+            check = str(data.get("check") or "").strip()
+
             resources = [r for r in resources if isinstance(r, dict)
                          and str(r.get("who", "")).strip() and str(r.get("what", "")).strip()
                          and str(r.get("why", "")).strip()][:3]
-            plan = [p for p in plan if isinstance(p, str) and len(p) >= 12 and
-                    (any(ch.isdigit() for ch in p) or
-                     any(w in p for w in ("今晚", "明天", "这周", "本周", "每天", "每次", "睡前")))][:4]
-            # 模板化检测：实测四条全用「本周目标：X 从 A 压到 B」收尾，或四条都以「打开抖音」开头，
-            # 读起来就是填表。允许最多一条带量化目标，再多就判为套话，改用规则方案。
-            if not resources or not plan:
+            plan = [p.strip() for p in plan if isinstance(p, str) and len(p.strip()) >= 14][:4]
+            method = [x.strip() for x in method if isinstance(x, str) and 6 <= len(x.strip()) <= 40][:3]
+
+            if len(resources) < 2 or len(plan) < 3:
                 return None
-            if len(plan) >= 3 and sum(1 for p in plan if "本周目标" in p) >= 3:
-                print("[方案] 四条都用「本周目标」收尾，判定模板化，改用规则方案")
+            # 篇幅：一条动作超过 60 字就不是动作，是文章。用户抱怨的「堆砌」多半出在这里
+            over = [p for p in plan if len(p) > 60]
+            if over:
+                print(f"[方案] {len(over)} 条动作超过 60 字（最长 {max(len(p) for p in over)}），退回重写")
                 return None
-            heads = [p[:6] for p in plan]
-            if len(plan) >= 3 and max(heads.count(h) for h in heads) >= 3:
-                print("[方案] 四条动作开头雷同（%s…），判定模板化，改用规则方案" % heads[0])
+            if not self._plan_ok(plan, ev):
                 return None
-            if not self._platform_ok(resources, plan, ev):
+            if not self._resources_ok(resources, ev):
                 return None
+            if not self._platform_ok(resources, plan + method, ev):
+                return None
+            if not self._claim_ok(resources, plan, ev):
+                return None
+
             for r in list(resources):
                 who = str(r.get("who", ""))
-                why = str(r.get("why", ""))
                 if who.startswith("UP:"):
                     name = who.split(":", 1)[1].strip()
-                    if name not in known_authors or not any(ch.isdigit() for ch in why):
+                    if name not in known_authors:
                         resources.remove(r)      # 编造的 UP 主：只删这一条，不连坐
                 elif not who.startswith("关键词:"):
                     resources.remove(r)
-            # 把「这挺好，不用改」这种评价式资源清掉——资源区要的是能马上去看的东西
             for r in list(resources):
                 what = str(r.get("what", ""))
-                if len(what) < 8 or any(w in what for w in ("不用改", "保持就行", "这挺好", "挺好的")):
+                # what 必须是动作：只写一个标题（《xxx》）等于没告诉他做什么
+                if len(what) < 8 or not re.search(r"看|搜|挑|打开|读|听|翻|找|点开|收藏", what):
                     resources.remove(r)
+                elif any(w in what for w in ("不用改", "保持就行", "这挺好", "挺好的")):
+                    resources.remove(r)
+            # 模型只肯给两条时，用规则版（也基于真实数据）补到位，不让资源区开天窗
+            if len(resources) < 3:
+                extra = self._rule_recommend(m, ev)[0]
+                for r in extra:
+                    if len(resources) >= 3:
+                        break
+                    if r["who"] not in {x.get("who") for x in resources}:
+                        resources.append(r)
             if not resources:
                 return None
-            return resources, plan
-        except Exception:
+            if len(method) < 3:
+                method = self._default_method(ev)[:3]
+            if not check:
+                check = self._default_check(ev)
+            return resources, plan, check, method
+        except Exception as e:
+            import traceback
+            print(f"[方案] 生成过程异常，回退规则版：{type(e).__name__}: {e}")
+            traceback.print_exc()
             return None
+
+    # ---------- 校验 ----------
+    # 「去哪找新东西」的路径词：方案里必须出现至少一处，否则整份方案只剩自我克制
+    PATH_WORDS = ("搜索", "搜「", "搜“", "搜一下", "榜单", "排行", "按播放", "按收藏", "话题页",
+                  "合集", "专栏", "分区", "频道", "关注列表", "推荐页以外的")
+
+    @staticmethod
+    def _plan_ok(plan, ev, real=None):
+        """四条动作不能都落在同一个毛病上，也不能一条实质建议都没有。"""
+        # ① 填表句式
+        if len(plan) >= 3 and sum(1 for p in plan if "本周目标" in p) >= 2:
+            print("[方案] 多条用「本周目标」收尾，判定模板化")
+            return False
+        # ② 开头雷同
+        heads = [p[:6] for p in plan]
+        if len(plan) >= 3 and max(heads.count(h) for h in heads) >= 3:
+            print("[方案] 多条动作开头雷同（%s…），判定模板化" % heads[0])
+            return False
+        # ③ 主题覆盖：某一主题占了 3 条以上，说明其余毛病没被处理
+        hit = _themes(plan)
+        if hit and max(len(v) for v in hit.values()) >= 3:
+            worst = max(hit, key=lambda k: len(hit[k]))
+            print(f"[方案] {len(plan)} 条里有 {len(hit[worst])} 条都在讲「{worst}」，退回重写")
+            return False
+        # ④ 必须有「去哪找」的路径——这是「破茧」和「少刷」的分界线。
+        #    已经点名了真实抓到的视频，就等于给了路径（不用再写「搜」字）。
+        joined = " ".join(plan)
+        has_path = any(w in joined for w in SearchResources.PATH_WORDS)
+        if not has_path and real:
+            has_path = SearchResources._refs_ok(plan, real)
+        if not has_path:
+            print("[方案] 四条里没有一条告诉用户去哪找新东西，退回重写")
+            return False
+        # ⑤ 至少两条带真实数字，否则就是通用建议换个说法
+        if sum(1 for p in plan if any(ch.isdigit() for ch in p)) < 2:
+            print("[方案] 带数字的动作不足两条，判定为空泛建议")
+            return False
+        return True
+
+    @staticmethod
+    def _resources_ok(resources, ev):
+        """三条资源不能挤在同一个地方。
+
+        实测模型会连着给三条「你收藏了没看的那条」——因为清单里正好有标题，
+        最好写。但用户看到的是「怎么全在说收藏夹」，资源区就废了。
+        """
+        whys = " ".join(str(r.get("why", "")) for r in resources)
+        if len(resources) >= 3 and whys.count("收藏") >= 2:
+            # 只有收藏夹里确实堆了一批未读时才说得过去；即便如此也不该三条都说
+            print("[方案] 三条资源里有两条在讲收藏，退回重写")
+            return False
+        whos = [str(r.get("who", "")) for r in resources]
+        if len(set(whos)) < len(whos):
+            print("[方案] 资源里出现重复条目")
+            return False
+        return True
+
+    @staticmethod
+    def _claim_ok(resources, plan, ev):
+        """「这条你收藏了没看」只能用在确证清单里的标题上。
+
+        实测这是模型最容易想当然的地方：只要某条标题 saved=1，它就敢写「你收藏了
+        却没看」——可实际上用户当天就看完并收藏了。这种话一旦印在报告上，
+        用户立刻不信整份报告，所以宁可退回规则版。
+        """
+        unwatched = [t for t in (ev.get("fav_unwatched") or []) if t]
+        text = json.dumps(resources, ensure_ascii=False) + " ".join(plan)
+        for mm in re.finditer(r"《([^》]{2,40})》(.{0,16})", text):
+            title, tail = mm.group(1), mm.group(2)
+            if re.search(r"没看|没点开|吃灰|没打开|从没看过|一直没", tail):
+                if not any(title[:8] in t or t[:8] in title for t in unwatched):
+                    print(f"[方案] 说《{title}》收藏了没看，但它不在未看清单里，退回重写")
+                    return False
+        # 没有任何未看标题时，不许出现「收藏了没看」这种整体陈述
+        if not unwatched and re.search(r"收藏[^。；\n]{0,10}(没看|没点开|吃灰|没打开|从未出现|从没出现|没进过|从未进过)", text):
+            print("[方案] 数据里没有未看的收藏，却写了收藏吃灰，退回重写")
+            return False
+        return True
 
     # 平台别名：只允许出现数据里真实存在的平台
     ALIAS = {
@@ -172,6 +761,10 @@ class SearchResources(Tool):
         allowed = set()
         for p in (ev.get("platforms") or ["bilibili"]):
             allowed.update(a.lower() for a in self.ALIAS.get(p, [p]))
+        # 资源是我们真在 B站 搜到的：这时候方案里出现「B站」不算串平台，
+        # 那是用户真的要打开的地方（抖音数据尤其如此——抖音没有长内容生态）
+        if any(r.get("real") for r in resources):
+            allowed.update(a.lower() for a in self.ALIAS["bilibili"])
         for name in self.KNOWN:
             if name in low and name not in allowed:
                 print(f"[方案] 出现数据里没有的平台「{name}」，回退规则方案")
@@ -188,118 +781,152 @@ class SearchResources(Tool):
         except json.JSONDecodeError:
             return None
 
-    # ---------- 规则兜底（说人话 + 落到平台上的具体操作） ----------
-    # 平台名、入口路径：决策要在用户真实的 App 里可执行，而不是停在"要专注"这种口号
+    # ---------- 规则兜底 ----------
     PLAT = {
         "bilibili": {"name": "B站", "entry": "我的 → 设置 → 播放设置 → 关掉「自动连播」"},
         "douyin": {"name": "抖音", "entry": "长按视频 → 不感兴趣；设置 → 使用管理 → 开时长提醒"},
         "抖音": {"name": "抖音", "entry": "长按视频 → 不感兴趣；设置 → 使用管理 → 开时长提醒"},
     }
 
+    @staticmethod
+    def _default_method(ev):
+        """通用判据：这是产品的方法论资产，换个人、换平台都成立，所以允许固定。"""
+        return [
+            "看完能一句话说出你原来不知道的东西吗？说不出就是白看",
+            "它给你的是结论，还是通向结论的路？只给结论的当娱乐看",
+            "三天后你还会想起它吗？想不起的，下次别再给 20 分钟",
+        ]
+
     def _rule_recommend(self, m, ev):
+        total = ev.get("total", 0) or m.get("total", 0)
         cats = ev.get("top_categories", [])
         authors = ev.get("top_authors", [])
         top_cat, top_pct = (cats[0][0], cats[0][1]) if cats else ("常看分区", 0)
         low_cat, low_pct = (cats[-1][0], cats[-1][1]) if len(cats) > 1 else ("陌生领域", 0)
         top_author, author_cnt = (authors[0][0], authors[0][1]) if authors else ("", 0)
         avg_watch = ev.get("avg_watched_sec", 0)
-        night_hour = ev.get("night_peak_hour", "23点")
+        night_hour = ev.get("night_peak_hour", "23 点")
         night_cnt = ev.get("night_count", 0)
-        total = ev.get("total", 0)
+        if not night_cnt and m.get("night_ratio") and total:
+            # 没有原始记录时按占比折算，不然「深夜 59%」的人会被建议「保持深夜干净」
+            night_cnt = round(m["night_ratio"] * total)
         history_cnt = m.get("history_count", total)
-        fav_cnt = m.get("fav_count", 0)
-        save_rate = m.get("save_rate", 0)
+        # 没有原始记录时 ev 是空字典，收藏率只能从指标里取——
+        # 否则「收藏率 86%」这种最硬的证据会凭空消失，方案立刻退化成空话
+        save_rate = ev.get("save_rate")
+        if save_rate is None:
+            save_rate = m.get("save_rate", 0)
+        unwatched = ev.get("fav_unwatched") or []
 
         plat_key = (ev.get("platforms") or ["bilibili"])[0]
         plat = self.PLAT.get(plat_key, self.PLAT["bilibili"])
         name = plat["name"]
         author_word = "创作者" if name == "抖音" else "UP 主"
+        cat_word = "分类" if name == "抖音" else "分区"
 
         resources = []
         if top_author:
             resources.append({
-                "who": f"{name}搜「{top_author}」",
-                "what": f"挑他 1 条 20 分钟以上的，一次看完（你已经点过他 {author_cnt} 次）",
-                "why": f"他是你重复最多的作者，「{top_cat}」占你 {top_pct*100:.0f}% 的观看",
+                "who": f"UP: {top_author}",
+                "what": f"挑他 1 条 20 分钟以上的，一次看完",
+                "why": f"你已经点开过他 {author_cnt} 次，是重复最多的一位",
             })
         else:
-            # 抖音等来源没有观看进度，不能说「平均只停留 0 秒」，换成不依赖该字段的理由
-            why = (f"你现在每条平均只停留 {avg_watch:.0f} 秒，需要一次完整的注意力"
-                   if ev.get("watch_progress_available") and avg_watch
-                   else f"「{top_cat}」占你 {top_pct*100:.0f}% 的观看，但多是短切片，需要一次完整的")
             resources.append({
-                "who": f"{name}搜「{top_cat}」",
+                "who": f"关键词: {top_cat} 完整版",
                 "what": "按「最多播放」排序，挑 1 条 20 分钟以上的看完",
-                "why": why,
+                "why": f"「{top_cat}」占你 {top_pct*100:.0f}% 的观看，但你大多看的是切片",
             })
         resources.append({
-            "who": f"{name}搜「{low_cat}」",
+            "who": f"关键词: {low_cat} 入门",
             "what": "按播放量排序，本周挑 3 条，每条看满 20 分钟",
             "why": (f"「{low_cat}」在你 {history_cnt} 条观看里只占 {low_pct*100:.0f}%，是最空的一格"
                     if len(cats) > 1 else "这是你完全没碰过的方向"),
         })
-        if night_cnt:
+        if unwatched:
             resources.append({
-                "who": f"{name}搜「助眠 / 睡前 30 分钟」",
+                "who": f"关键词: {unwatched[0]}",
+                "what": "把它看完，看完再决定要不要留着",
+                "why": f"它在收藏夹里待了很久，观看记录里一次都没出现",
+            })
+        elif night_cnt:
+            resources.append({
+                "who": f"关键词: 助眠 白噪音 30 分钟",
                 "what": "固定一个 25 分钟的轻内容，代替睡前无目的刷",
                 "why": f"你 {night_hour} 前后还有 {night_cnt} 条记录，这个时段需要有个替代品",
             })
         else:
-            low2, low2_pct = (cats[-2][0], cats[-2][1]) if len(cats) > 2 else (low_cat, low_pct)
-            short_pct = round((ev.get("short_video_ratio") or 0) * 100)
-            why = (f"你 {short_pct}% 的观看是不够 1 分钟的短视频，长内容能把注意力重新拉回来"
-                   if short_pct else "长内容能把碎片化的注意力重新拉回来")
             resources.append({
-                "who": f"{name}搜「{low2} 合集」",
+                "who": f"关键词: {low_cat} 合集",
                 "what": "挑一个 30 分钟以上的系列，本周看完前 2 集",
-                "why": why,
+                "why": "长内容能把碎片化的注意力重新拉回来",
             })
 
+        # plan：每条只做一件事，控制在 30-45 字；自查集中到 check，避免四条都拖成长句
         plan = []
-        # 1. 深夜：给具体开关，不说"要早睡"
         if night_cnt:
-            plan.append(f"{name}：{plat['entry']}。你 {night_hour} 前后还有 {night_cnt} 条记录，"
-                        f"连播不关，这个数只会往上走。")
+            plan.append(f"{name}设置里关掉「自动连播」。你 {night_hour} 前后有 {night_cnt} 条，"
+                        f"基本是一条带一条。")
         else:
-            plan.append(f"深夜已经很干净了，继续保持：{name} 里 22:30 之后不点开首页就行。")
+            plan.append(f"22:30 之后只从搜索进，不点首页。现在深夜那栏是干净的，别让它长出来。")
 
-        # 1b. 刷屏连击：记录顺序上连续看过同一作者 N 条，说明进入了"自动续播"状态
         streak_a = ev.get("streak_author") or ""
         streak_n = ev.get("streak_count") or 0
         if streak_a and streak_n >= 3:
-            plan.append(f"你有一次连着看了「{streak_a}」{streak_n} 条——这是典型的「刷进去了」。"
-                        f"以后连着看到第 3 条同一位{author_word}时，强制退回首页一次，"
-                        f"这几秒的间隔足够让大脑分清是「真想看」还是「顺手划」。")
+            plan.append(f"连着看到第 3 条同一个{author_word}就退回首页一次。"
+                        f"「{streak_a}」你一次连过 {streak_n} 条。")
 
-        # 2. 收藏：给收藏夹结构改造方案
         if save_rate > 0.4:
-            plan.append(f"收藏率 {save_rate*100:.0f}% 说明你在用「先存下来」代替「现在就看」："
-                        f"在{name}新建一个「本周必看」夹，只放 5 条，看完一条才允许加一条。"
-                        + (f"（现在收藏夹里另有 {fav_cnt} 条没进过观看记录）" if fav_cnt else ""))
-        elif fav_cnt:
-            plan.append(f"你收藏夹里有 {fav_cnt} 条是从来没过观看记录的——本周先挑 2 条看完，"
-                        f"其余的按「还想不想看」清一遍。")
+            plan.append(f"新建一个只放 5 条的收藏夹，看完一条才许加一条。"
+                        f"你现在的收藏率是 {save_rate*100:.0f}%。")
+        elif unwatched:
+            plan.append(f"收藏夹里 {ev.get('fav_unwatched_count', len(unwatched))} 条从没进过观看记录，"
+                        f"本周清 2 条：看完的留，看不下去的删。")
 
-        # 3. 视野：给搜索入口，而不是泛泛"多看点别的"
         if len(cats) > 1:
-            plan.append(f"{name}首页先别点，直接在搜索框搜「{low_cat}」按播放量排序，"
-                        f"凑够 2 条完整观看（现在这项占比只有 {low_pct*100:.0f}%）。")
+            plan.append(f"{name}搜「{low_cat}」，按播放量排序挑 2 条看满 20 分钟。"
+                        f"这个{cat_word}你只有 {low_pct*100:.0f}%。")
 
-        # 4. 注意力：用平均停留做依据
         if avg_watch and avg_watch < 20:
-            plan.append(f"你现在每条平均只停留 {avg_watch:.0f} 秒：这周挑 3 条 10 分钟以上的，"
-                        f"一次只开一条，不切走、不退回首页。")
+            plan.append(f"这周挑 3 条 10 分钟以上的，一次只开一条、不切走。"
+                        f"你现在每条平均只停 {avg_watch:.0f} 秒。")
 
-        # 5. 反推荐位
-        plan.append(f"想刷「{top_cat}」的时候，从搜索进去挑，别从推荐流里点——"
-                    f"推荐位已经把你 {top_pct*100:.0f}% 的时间锁在这一类上了。")
-
-        # 6. 行为差：点了赞却没收藏（说明"当时认可、过后不回访"）
         liked = ev.get("liked_count", 0)
         both = ev.get("liked_and_saved", 0)
         if liked and liked - both >= 5:
-            plan.append(f"你有 {liked} 条点了赞、但只有 {both} 条同时进了收藏——"
-                        f"点赞时是真认可，过后却找不到。今晚花 5 分钟把赞过的翻一遍，"
-                        f"值得二刷的收进「本周必看」，其余就让它过去。")
-        # 兜底也只给 4 条：上面按「最能立刻动手」的顺序排好了，全列出来反而没人看
-        return resources, plan[:4]
+            plan.append(f"把点赞过的翻一遍，值得二刷的收进小夹，其余放过。"
+                        f"{liked} 条赞只有 {both} 条进了收藏。")
+
+        return (resources[:3], self._pick_four(plan), self._default_check(ev),
+                self._default_method(ev))
+
+    @staticmethod
+    def _default_check(ev):
+        """一条看得见的自查信号：让用户一周后自己就能验证，不用回来问。"""
+        night = ev.get("night_count") or 0
+        total = ev.get("total") or 1
+        if night:
+            return (f"一周后再跑一次，看深夜占比有没有从 {night/total*100:.0f}% 掉下来；"
+                    f"没掉就是这几条没打中。")
+        if ev.get("category_count"):
+            return f"一周后重跑，看{ev['category_count']}个分类的分布有没有变宽。"
+        return "一周后再跑一次，跟这次的五项分数对一遍，看哪一项真的动了。"
+
+    @staticmethod
+    def _pick_four(plan):
+        """按主题挑四条，保证不重复讲同一个毛病（顺序即优先级）。"""
+        picked, used = [], {}
+        for p in plan:
+            t = next((n for n, kws in THEME_GROUPS.items() if any(k in p for k in kws)), f"m{len(picked)}")
+            if used.get(t):
+                continue
+            used[t] = 1
+            picked.append(p)
+            if len(picked) >= 4:
+                break
+        for p in plan:                      # 主题不够就按原顺序补齐
+            if len(picked) >= 4:
+                break
+            if p not in picked:
+                picked.append(p)
+        return picked[:4]

@@ -1,4 +1,4 @@
-"""Viewsprouter 全量测试入口：依次跑 主循环 → 工具链 → 后端路由 → 时间范围筛选。"""
+"""MiniWorkBuddy 全量测试入口：依次跑 主循环 → 工具链 → 后端路由 → 时间范围筛选。"""
 # --- 测试统一入口：把工作目录和 import 路径切回 minibuddy/ ---
 # （脚本放在 tests/ 下，但被测代码在上一层，所有相对路径都以 minibuddy/ 为基准）
 import os as _os, sys as _sys

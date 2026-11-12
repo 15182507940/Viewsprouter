@@ -16,7 +16,7 @@ c = A.app.test_client()
 
 r = c.get("/")
 print("首页:", r.status_code, len(r.data), "bytes")
-assert r.status_code == 200 and b"Viewsprouter" in r.data
+assert r.status_code == 200 and b"MiniWorkBuddy" in r.data
 
 # 只校验本次运行新生成的报告，避免被 workspace 里的历史/调试文件干扰
 reports_before = set(glob.glob(os.path.join(A.WORKSPACE, "*.html")))

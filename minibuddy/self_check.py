@@ -1,4 +1,4 @@
-"""Viewsprouter 全面自检脚本。"""
+"""MiniWorkBuddy 全面自检脚本。"""
 import os, sys, ast, subprocess, glob, re
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -51,17 +51,11 @@ expected = [
     "samples/demo_cocoon.csv",
     "samples/demo_balanced.csv",
     "samples/gen_samples.py",
+    "docs/技术方案.md",
 ]
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 missing = [f for f in expected if not os.path.exists(os.path.join(root, f))]
 check(f"{len(expected)} 个核心文件齐全", len(missing) == 0, f"缺 {len(missing)} 个: {missing}" if missing else "")
-
-# docs/ 是开发文档，不随分发包走 —— 分发包里缺它不算错，只提示
-_docs = os.path.join(root, "docs", "技术方案.md")
-if os.path.isdir(os.path.join(root, "docs")):
-    check("开发文档 docs/技术方案.md", os.path.exists(_docs))
-else:
-    check("开发文档", True, "分发包不含 docs/，跳过")
 
 
 # ========== 2. Python 语法 ==========
@@ -197,7 +191,7 @@ with open("frontend/index.html", encoding="utf-8") as fh:
     html = fh.read()
 with open("frontend/app.js", encoding="utf-8") as fh:
     js = fh.read()
-check("index.html 含 Viewsprouter 标题", "Viewsprouter" in html)
+check("index.html 含 MiniWorkBuddy 标题", "MiniWorkBuddy" in html)
 check("app.js 含 SSE EventSource", "EventSource" in js)
 check("app.js 含 /api/task 提交", "/api/task" in js)
 check("app.js 含 /api/stream SSE", "/api/stream" in js)

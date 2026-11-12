@@ -40,6 +40,11 @@ class MakeChart(Tool):
 
 
 def radar_svg(metrics, size=240):
+    # 雷达图上的标签只能两个字的宽度：外侧顶点在画布边上，
+    # 四字标签会有一半画到 viewBox 外面——之前报告里「收藏克制」被裁成「藏克制」。
+    # 表格和结论里仍然用全名，这里只是一张图。
+    short = {"视野广度": "视野", "内容多样": "多样", "作者多元": "作者",
+             "时段健康": "时段", "收藏克制": "收藏"}
     vb_w = size
     vb_h = size + 36
     R = size * 0.335
@@ -69,7 +74,7 @@ def radar_svg(metrics, size=240):
         lx = cx + (x - cx) * 1.14
         ly = cy + (y - cy) * 1.14
         anchor = "end" if lx < cx - 6 else ("start" if lx > cx + 6 else "middle")
-        parts.append(f'<text x="{lx}" y="{ly}" font-size="9.5" fill="#6b7280" text-anchor="{anchor}" dominant-baseline="middle">{DIMS[i]}</text>')
+        parts.append(f'<text x="{lx}" y="{ly}" font-size="9.5" fill="#6b7280" text-anchor="{anchor}" dominant-baseline="middle">{short.get(DIMS[i], DIMS[i])}</text>')
     data_pts = " ".join(f"{cx+(pts[i][0]-cx)*vals[i]*0.94},{cy+(pts[i][1]-cy)*vals[i]*0.94}" for i in range(n))
     parts.append(f'<polygon points="{data_pts}" fill="{fill_soft}" stroke="{fill}" stroke-width="2"/>')
     parts.append("</svg>")

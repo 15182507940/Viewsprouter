@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Viewsprouter 环境体检（分发前 / 换机后跑这一条）。
+"""MiniWorkBuddy 环境体检（分发前 / 换机后跑这一条）。
 
 用法：
     python doctor.py          只体检
@@ -212,7 +212,7 @@ def check_office():
 def main():
     quiet = "--quiet" in sys.argv
     if not quiet:
-        print("Viewsprouter 环境体检\n" + "=" * 54)
+        print("MiniWorkBuddy 环境体检\n" + "=" * 54)
 
     core = all([check_python(), check_deps(), check_engine(), check_data()])
     smart = check_key()

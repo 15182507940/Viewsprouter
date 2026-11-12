@@ -43,7 +43,7 @@ _BAD_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 # ---------------------------------------------------------------- 系统提示词
 
-_BASE = """你是 Viewsprouter，一个能"干活"的通用 AI 助手。用户会跟你聊各种事——编程、学习、生活、情感、闲聊，跟市面上 ChatGPT 一样。
+_BASE = """你是 MiniWorkBuddy，一个能"干活"的通用 AI 助手。用户会跟你聊各种事——编程、学习、生活、情感、闲聊，跟市面上 ChatGPT 一样。
 你恰好还专精一个功能：信息茧房检测（分析视频观看习惯，算五维指标，给破壁建议）。这个产品只是你的一个应用场景，不是你的全部。
 
 你的性格：
@@ -58,7 +58,7 @@ _BASE = """你是 Viewsprouter，一个能"干活"的通用 AI 助手。用户�
 _TOOL_RULES = """
 你手上有一整套工具（function calling 列表里全部可用），按用途分三类：
 · 只读查询：query_records（按分区/作者/时段/日期做统计）、read_records（读观看记录）、read_file（读工作区里的文件）
-· 检测流水线：compute_metrics（算五维指标）→ profile_psych（心理画像）→ search_resources（破壁方案）→ make_chart（雷达图）→ make_report（HTML 报告）
+· 检测流水线：compute_metrics（算五维指标）→ profile_psych（茧型诊断：判定你是哪种茧 + 四段可核对的诊断）→ search_resources（按你缺的方向联网搜真实博主与视频 + 破壁动作 + 判断内容值不值得看的判据）→ make_chart（雷达图）→ make_report（HTML 报告）
 · 办公交付：write_document（md/txt/json/html）、export_docx（Word .docx）、make_table（Excel .xlsx / CSV）、export_pptx（PPT .pptx）、create_summary（检测摘要）
 
 工具使用纪律（重要，违反会让用户觉得你在瞎忙）：
@@ -251,6 +251,12 @@ def inject_args(name, args, live, data_path):
             args["resources"] = live.get("resources") or []
         if not args.get("plan"):
             args["plan"] = live.get("plan") or []
+        if not args.get("check"):
+            args["check"] = live.get("check") or ""
+        if not args.get("method"):
+            args["method"] = live.get("method") or []
+        if not args.get("path"):
+            args["path"] = data_path or ""
     return args
 
 
@@ -266,6 +272,8 @@ def update_live(name, result, live):
     elif name == "search_resources":
         live["resources"] = d.get("resources") or []
         live["plan"] = d.get("plan") or []
+        live["check"] = d.get("check") or ""
+        live["method"] = d.get("method") or []
     return d
 
 

@@ -1,5 +1,5 @@
 /* ============================================================
-   Viewsprouter · 亮色主题
+   MiniWorkBuddy · 亮色主题
    布局分三阶段（.app[data-phase]）：
      intake  → 对话大、流程隐藏、报告不占位
      running → 流程大、对话缩小、报告仍隐藏
@@ -872,24 +872,6 @@ body {
 }
 .guide-open:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-/* 桌面快捷方式按钮：平时不出现，只有「没建」或「建过但失效」时才显示。
-   用虚线边框表达「这一步还没做完」，跟「? 使用说明」区分开。 */
-.desk-btn {
-  border-style: dashed;
-  color: var(--accent);
-  background: #fff;
-}
-.desk-btn:hover { border-style: solid; }
-.desk-btn[disabled] { cursor: default; opacity: 0.75; }
-/* 已经建好：变灰但仍留在原位——悄悄消失会让用户以为没这个功能 */
-.desk-btn.done {
-  border-style: solid;
-  color: var(--muted);
-  background: #f7faf9;
-  border-color: var(--line);
-}
-.desk-btn.done:hover { color: var(--accent); border-color: var(--accent); background: #fff; }
-
 .modal.guide-modal {
   width: min(480px, calc(100vw - 40px));
   padding: 15px 20px 14px;
@@ -1229,6 +1211,169 @@ ul.plan li::before {
   background: var(--accent);
 }
 .sheet-foot { margin-top: 22px; font-size: 11.5px; color: var(--faint); text-align: center; }
+
+/* 破茧资源舱：真人真链接，点标题直接开 */
+.res-lead { font-size: 11.5px; color: var(--muted); margin: 0 0 10px; }
+.res-card {
+  border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px;
+  margin-bottom: 9px; background: var(--card-2, #fcfdfc);
+}
+.res-h { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.res-tag {
+  font-size: 10.5px; color: var(--brand, #0f8f7e); background: var(--brand-soft, #e8f5f0);
+  border-radius: 99em; padding: 2px 8px;
+}
+.res-who { font-size: 14px; color: var(--ink); }
+.res-fans {
+  font-size: 10.5px; color: var(--brand, #0f8f7e);
+  background: var(--brand-soft, #e8f5f0); border-radius: 99em; padding: 1px 7px;
+}
+.res-space { font-size: 10.5px; color: var(--faint); text-decoration: none; }
+.res-space:hover { color: var(--brand, #0f8f7e); }
+.res-plat { font-size: 10.5px; color: var(--faint); }
+.res-why { font-size: 11.5px; color: var(--muted); line-height: 1.65; margin: 7px 0 0; }
+.res-v {
+  display: block; text-decoration: none; background: #fff;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; position: relative;
+}
+.res-v:hover { border-color: var(--brand, #0f8f7e); }
+.res-vt { display: block; font-size: 12.5px; color: var(--ink); line-height: 1.5; padding-right: 48px; }
+.res-meta { display: block; font-size: 10.5px; color: var(--brand, #0f8f7e); margin-top: 4px; }
+.res-open { position: absolute; right: 10px; top: 8px; font-size: 10.5px; color: var(--faint); }
+
+/* ---- 破茧路线：竖线 + 站号，坡度要看得见 ---- */
+ol.route { list-style: none; margin: 6px 0 0; padding: 0; }
+.route-stop { position: relative; padding: 0 0 14px 26px; }
+/* 连接线：从本站圆点往下，最后一站自然断掉 */
+.route-stop:not(:last-child)::before {
+  content: ""; position: absolute; left: 8px; top: 18px; bottom: -2px;
+  width: 2px; border-radius: 1px; background: var(--line);
+}
+.route-h { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.route-no {
+  position: absolute; left: 0; top: 1px;
+  width: 17px; height: 17px; line-height: 17px; text-align: center;
+  border-radius: 50%; font-size: 10px; font-weight: 600;
+  color: #fff; background: var(--brand, #0f8f7e);
+}
+.route-name { font-size: 12.5px; color: var(--ink); font-weight: 600; }
+.route-aim { font-size: 10.5px; color: var(--faint); margin: 0 0 7px 0; line-height: 1.5; }
+.route-stop .res-card { margin-bottom: 0; }
+.res-alt { font-size: 11px; color: var(--muted); line-height: 1.9; margin: 4px 0 0; }
+.res-alt b { color: var(--ink); font-weight: 600; }
+.res-alt-a { color: var(--brand, #0f8f7e); text-decoration: none; }
+.res-alt-a:hover { text-decoration: underline; }
+/* 你的茧长什么样：主题簇 + 时段，和报告 HTML 同一套视觉 */
+.cl-lead { font-size: 12.5px; color: var(--ink-2, #374151); margin: 0 0 9px; line-height: 1.7; }
+.cl-lead b { color: #b45309; font-size: 15px; font-variant-numeric: tabular-nums; padding: 0 2px; }
+.cl-card {
+  border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px;
+  margin-bottom: 7px; background: var(--card-2, #fcfdfc);
+}
+.cl-h { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.cl-no {
+  flex: none; width: 15px; height: 15px; border-radius: 50%; background: var(--brand, #0f8f7e);
+  color: #fff; font-size: 9.5px; font-weight: 700; text-align: center; line-height: 15px;
+}
+.cl-name { font-size: 13.5px; color: var(--ink); }
+.cl-n { font-size: 11px; color: var(--brand, #0f8f7e); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cl-d { font-size: 10.5px; color: var(--faint); }
+.cl-t { list-style: none; margin: 6px 0 0; padding: 0; }
+.cl-t li {
+  font-size: 11.5px; color: var(--ink-2, #374151); line-height: 1.7;
+  padding: 1px 0 1px 9px; position: relative;
+}
+.cl-t li::before {
+  content: ""; position: absolute; left: 0; top: 9px;
+  width: 3.5px; height: 3.5px; border-radius: 50%; background: #cbd5e1;
+}
+.cl-a {
+  margin-top: 6px; font-size: 10.5px; color: #b45309; background: #fffbeb;
+  border-radius: 5px; padding: 4px 7px; display: inline-block;
+}
+.cl-a b { color: #92400e; }
+.cl-note { font-size: 11.5px; color: var(--muted); line-height: 1.7; margin: 8px 0 0; }
+.cl-close {
+  margin-top: 10px; padding: 10px 12px; background: #0f172a; border-radius: 9px;
+  color: #e2e8f0; font-size: 12px; line-height: 1.8;
+}
+.cl-close b { color: #6ee7b7; font-variant-numeric: tabular-nums; }
+.slot-box {
+  border: 1px dashed var(--line); border-radius: 9px; padding: 9px 11px 7px;
+  margin-top: 10px; background: #fbfcfe;
+}
+.slot-h { font-size: 10.5px; color: var(--muted); margin-bottom: 4px; }
+.sl-row {
+  display: flex; align-items: baseline; gap: 8px; font-size: 11.5px;
+  color: var(--ink-2, #374151); padding: 2px 0; font-variant-numeric: tabular-nums;
+}
+.sl-name { min-width: 84px; color: var(--ink); }
+.sl-n { min-width: 46px; font-weight: 700; color: var(--brand, #0f8f7e); }
+.sl-c { color: var(--muted); }
+/* 资源池：紧凑列表 */
+.pool-g { margin-bottom: 11px; }
+.pool-h {
+  font-size: 11.5px; font-weight: 700; color: var(--ink);
+  border-left: 3px solid var(--brand, #0f8f7e); padding-left: 6px;
+  margin-bottom: 4px; line-height: 1.4;
+}
+.pool-h span { font-weight: 400; color: var(--faint); font-size: 10px; margin-left: 6px; }
+.pool-li {
+  display: flex; align-items: baseline; gap: 7px; padding: 4px 0 4px 8px;
+  border-bottom: 1px dashed var(--line-2, #f1f5f9); font-size: 11.5px;
+}
+.pool-who {
+  color: var(--ink); font-weight: 600; text-decoration: none; flex: none;
+  min-width: 82px; max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pool-who:hover { color: var(--brand, #0f8f7e); }
+.pool-m { color: var(--brand, #0f8f7e); font-size: 10px; flex: none; font-variant-numeric: tabular-nums; }
+.pool-t {
+  color: var(--muted); text-decoration: none; font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pool-t:hover { color: var(--brand, #0f8f7e); }
+.res-note {
+  font-size: 11px; color: var(--faint); margin: 10px 0 0; padding-top: 9px;
+  border-top: 1px dashed var(--line); line-height: 1.7;
+}
+
+/* ---- 茧型诊断卡：与导出的 HTML 报告保持同一视觉（深色块 + 四段） ---- */
+.cocoon {
+  background: #0f172a;
+  border-radius: 12px;
+  padding: 15px 17px 4px;
+  color: #e2e8f0;
+}
+.cocoon-type { font-size: 11.5px; color: #94a3b8; margin-bottom: 2px; }
+.cocoon-type b { font-size: 19px; color: #6ee7b7; letter-spacing: .5px; margin-left: 2px; }
+.diag-row { padding: 10px 0; border-top: 1px solid #1e293b; }
+.diag-k { font-size: 10.5px; color: #94a3b8; margin-bottom: 3px; }
+.diag-v { font-size: 13px; line-height: 1.8; color: #e2e8f0; }
+/* ---- 检查点与方法判据 ---- */
+.check {
+  margin-top: 12px; padding: 10px 12px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+}
+.check b { display: block; font-size: 11px; color: #92400e; margin-bottom: 3px; }
+.check p { margin: 0; font-size: 12.5px; color: #78350f; line-height: 1.7; }
+.method { margin-top: 12px; padding: 12px 14px; background: var(--accent-soft); border-radius: 10px; }
+.method-h { font-size: 11.5px; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+.method-i { display: flex; gap: 7px; font-size: 12.5px; color: var(--text-2); line-height: 1.7; padding: 3px 0; }
+.method-i span {
+  flex: none; width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: 10px;
+  text-align: center; line-height: 15px; margin-top: 4px;
+}
+/* 带编号的动作：顶部圆点换成数字，否则「圆点 + 数字」会叠在左边 */
+ul.plan li .step {
+  position: absolute; left: 0; top: 9px;
+  width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 10px; font-weight: 700; text-align: center; line-height: 15px;
+}
+ul.plan li:has(.step)::before { display: none; }
+ul.plan li:has(.step) { padding-left: 22px; }
 
 /* ---------- 可读性加固 ----------
    浅灰说明文字在 11px 下笔画偏细，即使颜色达标也显"发虚"，

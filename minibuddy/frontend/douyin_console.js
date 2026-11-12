@@ -1,26 +1,26 @@
 /**
- * Viewsprouter · 抖音数据采集（控制台版）
+ * MiniWorkBuddy · 抖音数据采集（控制台版）
  *
  * 用法：在已打开的 douyin.com 页面按 F12 → Console → 粘贴本文件全部内容 → 回车。
  *
  * 它做什么：
  *   1. 判断你是否已登录抖音
- *   2. 没登录就把登录二维码读出来，送到本机运行的 Viewsprouter 页面上显示
+ *   2. 没登录就把登录二维码读出来，送到本机运行的 MiniWorkBuddy 页面上显示
  *   3. 你扫码后，调用「这个页面自己」的接口读观看历史 / 喜欢 / 收藏
- *   4. 把结果 POST 给本机的 Viewsprouter，自动入库
+ *   4. 把结果 POST 给本机的 MiniWorkBuddy，自动入库
  *
  * 它不做什么：
  *   · 不实现、不伪造任何请求签名（a_bogus 等）——签名由抖音页面自己的 SDK 补
  *   · 不构造接口地址以外的请求，不碰你的密码、手机号
  *   · 不把数据发往任何外部服务器，只发给 127.0.0.1
  *
- * 跨域失败时的兜底：自动下载一个 JSON 文件，拖回 Viewsprouter 页面即可。
+ * 跨域失败时的兜底：自动下载一个 JSON 文件，拖回 MiniWorkBuddy 页面即可。
  */
 (function () {
   'use strict';
 
   var API = 'http://127.0.0.1:8000';
-  var TAG = '[Viewsprouter]';
+  var TAG = '[MiniWorkBuddy]';
   if (window.__mwbDouyin) {
     console.log(TAG, '脚本已在运行，不重复加载');
     return;
@@ -37,7 +37,7 @@
   ].join(';');
 
   var title = document.createElement('div');
-  title.textContent = '正在连接 Viewsprouter…';
+  title.textContent = '正在连接 MiniWorkBuddy…';
   title.style.cssText = 'font-weight:600;margin-bottom:8px;font-size:13px';
 
   var logEl = document.createElement('div');
@@ -129,7 +129,7 @@
 
   var num = function (v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; };
 
-  // 采集时间范围（天）：0 = 全部。Viewsprouter 页面复制脚本时会把所选范围写进 __MW_DAYS__。
+  // 采集时间范围（天）：0 = 全部。MiniWorkBuddy 页面复制脚本时会把所选范围写进 __MW_DAYS__。
   var DAYS = (typeof window.__MW_DAYS__ === 'number' && window.__MW_DAYS__ > 0) ? window.__MW_DAYS__ : 0;
   var CUTOFF_TS = DAYS > 0 ? Math.floor(Date.now() / 1000) - DAYS * 86400 : 0;
   if (DAYS > 0) log('只采集最近 ' + DAYS + ' 天的观看历史');
@@ -328,7 +328,7 @@
           var qr = readQr();
           if (qr) {
             clearInterval(timer);
-            log('二维码已送出，请到 Viewsprouter 页面查看并扫码');
+            log('二维码已送出，请到 MiniWorkBuddy 页面查看并扫码');
             setTitle('请用抖音 App 扫码');
             post('/api/douyin/qr', { image: qr, source: 'console' })
               .catch(function () { log('⚠ 无法连接本机服务，二维码只在本页显示'); });
@@ -366,12 +366,12 @@
             ' / 收藏 ' + raw.favorite.length);
 
         var payload = normalize(raw);
-        setTitle('正在写入 Viewsprouter…');
+        setTitle('正在写入 MiniWorkBuddy…');
         return post('/api/douyin/collect', payload).then(function (r) {
           if (r && r.ok) {
-            setTitle('搞定，正在跳回 Viewsprouter…');
+            setTitle('搞定，正在跳回 MiniWorkBuddy…');
             log('✓ 已入库 ' + r.count + ' 条，' + (r.categories || '?') + ' 个分类');
-            log('1 秒后自动跳回 Viewsprouter 页面');
+            log('1 秒后自动跳回 MiniWorkBuddy 页面');
             // 采集完直接把当前标签页带回产品页，别让用户自己找回去
             setTimeout(function () {
               try { location.href = API + '/'; } catch (e) {}
@@ -387,7 +387,7 @@
           download(payload);
           setTitle('已下载数据文件');
           log('⚠ 无法直接写入（跨域被拦），已下载 JSON');
-          log('把它拖进 Viewsprouter 页面即可');
+          log('把它拖进 MiniWorkBuddy 页面即可');
           return null;
         });
       });

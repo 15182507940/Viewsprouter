@@ -1,4 +1,4 @@
-"""Viewsprouter 后端：Flask 路由层 + SSE 推送。
+"""MiniWorkBuddy 后端：Flask 路由层 + SSE 推送。
 
 端点：
   POST /api/task          提交身份+数据源，返回 task_id
@@ -416,7 +416,7 @@ def _restore_last_samples():
 _restore_last_samples()
 
 PRIVACY_TEXT = (
-    "Viewsprouter 隐私声明：\n"
+    "MiniWorkBuddy 隐私声明：\n"
     "1. 仅分析你本人的信息摄入习惯，不收集/存储/传播他人数据。\n"
     "2. 数据仅在本地分析，检测完成后自动删除，不上传第三方。\n"
     "3. 推荐浏览器插件方式（数据本地处理），Cookie 方式风险自担。\n"
@@ -461,7 +461,7 @@ def mock_plan(path, identity):
         {"thought": "推断心理画像", "tool": "profile_psych", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
         {"thought": "检索破壁资源", "tool": "search_resources", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
         {"thought": "生成雷达图", "tool": "make_chart", "args": {"metrics": "__prev__"}},
-        {"thought": "组装报告", "tool": "make_report", "args": {"metrics": "__prev__", "psych": "__prev__", "resources": "__prev__", "plan": "__prev__", "identity": identity}},
+        {"thought": "组装报告", "tool": "make_report", "args": {"metrics": "__prev__", "psych": "__prev__", "resources": "__prev__", "plan": "__prev__", "method": "__prev__", "check": "__prev__", "identity": identity, "path": path}},
         {"thought": "完成", "tool": "finish"},
     ]
 
@@ -561,6 +561,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0):
             elif tool_name == "search_resources":
                 ctx["resources"] = d.get("resources", [])
                 ctx["plan"] = d.get("plan", [])
+                ctx["check"] = d.get("check", "")
+                ctx["method"] = d.get("method", [])
             elif tool_name == "make_report":
                 rid = d.get("report_id", "")
                 if rid:
@@ -636,10 +638,13 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
     steps.append(("search_resources", _res))
     steps.append(("make_chart", _chart))
 
-    psych_text, resources, plan = "", [], []
+    psych_text, resources, plan, check, method = "", [], [], "", []
+    pool = []
     report_id = task_id
     def _report(): return tools["make_report"].run(
-        metrics=metrics, psych=psych_text, resources=resources, plan=plan, identity=identity, task_id=task_id)
+        metrics=metrics, psych=psych_text, resources=resources, plan=plan,
+        check=check, method=method, identity=identity, path=path, task_id=task_id,
+        pool=pool)
     steps.append(("make_report", _report))
 
     for i, (name, fn) in enumerate(steps):
@@ -653,6 +658,9 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
         if name == "search_resources" and result.get("ok"):
             resources = result["data"]["resources"]
             plan = result["data"]["plan"]
+            check = result["data"].get("check", "")
+            method = result["data"].get("method", [])
+            pool = result["data"].get("pool") or []
         if name == "make_report" and result.get("ok"):
             report_id = result["data"].get("report_id", "mock")
         q.put(("step_end", {
@@ -672,7 +680,8 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock"):
 
     chat_contexts[report_id] = {
         "metrics": metrics, "psych": psych_text,
-        "resources": resources, "plan": plan, "identity": identity,
+        "resources": resources, "plan": plan, "check": check, "method": method,
+        "identity": identity,
     }
     q.put(("done", {"summary": "MOCK 模式完成", "steps": len(steps), "report_id": report_id}))
 
@@ -836,6 +845,17 @@ def _dx_bullet(text, size=22, color="333333"):
     return _dx_p([_dx_run("· " + text, size=size, color=color)], after=40)
 
 
+def _cn_num(n):
+    """章节序号：1→一、2→二…（HTML 版是写死的中文序号，Word 版要跟它对齐）。"""
+    return "一二三四五六七八九十"[n - 1] if 1 <= n <= 10 else str(n)
+
+
+def _dx_title(t):
+    """标题加书名号；标题本身带《》时不再套一层。"""
+    t = str(t or "").strip()
+    return t if ("《" in t or "》" in t) else f"《{t}》"
+
+
 def _make_report_docx(meta, rid):
     """把报告结构化数据（meta）拼成 docx 的 document.xml。"""
     m = meta.get("metrics") or {}
@@ -885,19 +905,205 @@ def _make_report_docx(meta, rid):
         for it in cal:
             parts.append(_dx_bullet(str(it), size=17, color="666666"))
 
-    parts.append(_dx_p([_dx_run("二、心理画像（Agent 解读）", bold=True, size=28)], before=160, after=80))
-    parts.append(_dx_p([_dx_run(meta.get("psych", ""), size=21)], after=120))
+    # 「你的茧长什么样」：和网页版同一套证据——先说重复度，再说三件反复看的事，
+    # 最后是各时段的实际内容。Word 版是打印稿，标题必须写在纸面上，不能只说「这类内容」。
+    evd = meta.get("evidence") or {}
+    sec = 2
+    if evd:
+        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、你的茧长什么样", bold=True, size=28)],
+                           before=200, after=80))
+        total = evd.get("total") or 0
+        distinct = evd.get("distinct_titles") or 0
+        rep = evd.get("repeat_ratio") or 0
+        if total and distinct:
+            if rep >= 0.35:
+                lead = (f"{total} 条记录，只有 {distinct} 个不同的标题——"
+                        f"平均每个标题你看了 {total / distinct:.1f} 遍。")
+            else:
+                lead = f"{total} 条记录，覆盖 {distinct} 个不同标题，摊得比较开。"
+            parts.append(_dx_p([_dx_run(lead, size=20, color="374151")], after=60))
 
-    parts.append(_dx_p([_dx_run("三、破壁方案（可直接照做）", bold=True, size=28)], before=160, after=80))
-    for p in (meta.get("plan") or []):
-        parts.append(_dx_bullet(p))
-    parts.append(_dx_p([_dx_run("配套资源推荐：", size=20, color="666666")], before=120, after=40))
-    for r in (meta.get("resources") or []):
-        parts.append(_dx_p([_dx_run(str(r.get("who", "")) + "：", bold=True, size=21),
-                            _dx_run(str(r.get("what", "")) + "（" + str(r.get("why", "")) + "）",
-                                    size=21, color="555555")], after=40))
+        for i, c in enumerate([x for x in (evd.get("topic_clusters") or [])
+                               if (x.get("share") or 0) >= 0.05][:3], 1):
+            head = (f'{c.get("name","")}　{c.get("n",0)} 条 · {(c.get("share") or 0)*100:.0f}%'
+                    + (f'　{evd.get("days_span") or 0} 天里有 {c.get("days",0)} 天出现'
+                       if evd.get("days_span") else ""))
+            parts.append(_dx_p([_dx_run(f"{i}. ", bold=True, size=20, color="0F8F7E"),
+                                _dx_run(head, bold=True, size=21)], before=80, after=20))
+            for t in (c.get("titles") or [])[:3]:
+                parts.append(_dx_bullet(_dx_title(t), size=18, color="374151"))
+            au = [a for a in (c.get("authors") or []) if a]
+            if au:
+                who = (f"全部来自同一个人：{au[0]}" if c.get("author_n") == 1
+                       else "主要来自：" + "、".join(au[:2]))
+                parts.append(_dx_p([_dx_run(who, size=17, color="B45309")], after=30))
 
-    parts.append(_dx_p([_dx_run("Viewsprouter · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
+        slots = evd.get("hour_slots") or []
+        if slots:
+            parts.append(_dx_p([_dx_run("几点在看什么", bold=True, size=20, color="374151")],
+                               before=100, after=30))
+            for s in slots:
+                parts.append(_dx_bullet(f'{s.get("slot","")}：{s.get("n",0)} 条'
+                                        f'（{s.get("cat","")} {s.get("cat_n",0)} 条）', size=19))
+
+        clusters = [x for x in (evd.get("topic_clusters") or []) if (x.get("share") or 0) >= 0.05]
+        if clusters and slots:
+            cover = sum(x.get("n", 0) for x in clusters[:3])
+            names, seen = [], set()
+            for x in clusters[:3]:
+                for a in (x.get("authors") or []):
+                    if a and a not in seen:
+                        seen.add(a)
+                        names.append(a)
+            big = max(slots, key=lambda s: s.get("n", 0))
+            if cover >= total * 0.5 and names:
+                parts.append(_dx_p([_dx_run(
+                    f'所以你的茧不是「爱看{clusters[0].get("cats", ["某一类"])[0]}」这种笼统说法——'
+                    f'是 {len(names)} 个人、{len(clusters[:3])} 种东西，在 {big.get("slot","")} '
+                    f'反复出现，占了你这 {total} 条里的 {cover} 条。', size=20, color="0F172A")],
+                    before=100, after=60))
+        sec += 1
+
+    # 茧型诊断：Word 版按四段排开，不要糊成一大段——否则导出来又变成「一堆字」
+    pp = meta.get("psych_parts") or {}
+    if pp.get("TYPE"):
+        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、茧型诊断", bold=True, size=28)],
+                           before=200, after=80))
+        parts.append(_dx_p([_dx_run("你的茧型：", size=20, color="666666"),
+                            _dx_run(pp["TYPE"], bold=True, size=30, color="0F8F7E")], after=80))
+        for key, label in (("FINDING", "数据里最反常的一条"), ("COST", "它在让你失去什么"),
+                           ("MISMATCH", "你说的和数据哪里不一样"), ("TURN", "今晚先做这一件")):
+            if pp.get(key):
+                parts.append(_dx_p([_dx_run(label, bold=True, size=18, color="0F8F7E")],
+                                   before=100, after=20))
+                parts.append(_dx_p([_dx_run(pp[key], size=21)], after=80))
+    else:
+        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、心理画像（Agent 解读）", bold=True, size=28)],
+                           before=200, after=80))
+        parts.append(_dx_p([_dx_run(meta.get("psych", ""), size=21)], after=120))
+    sec += 1
+
+    parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、破壁方案（可直接照做）", bold=True, size=28)],
+                       before=200, after=80))
+    for i, p in enumerate((meta.get("plan") or []), 1):
+        parts.append(_dx_p([_dx_run(f"{i}. ", bold=True, size=21, color="0F8F7E"),
+                            _dx_run(p, size=21)], after=50))
+    if meta.get("check"):
+        parts.append(_dx_p([_dx_run("怎么知道这四条有没有用", bold=True, size=20, color="92400E")],
+                           before=140, after=30))
+        parts.append(_dx_p([_dx_run(meta["check"], size=21)], after=100))
+    if meta.get("method"):
+        parts.append(_dx_p([_dx_run("判断一条内容值不值得花时间", bold=True, size=20, color="0F8F7E")],
+                           before=140, after=30))
+        for i, x in enumerate(meta["method"], 1):
+            parts.append(_dx_p([_dx_run(f"{i}. ", bold=True, size=20, color="0F8F7E"),
+                                _dx_run(x, size=20)], after=40))
+    # 破茧路线：从用户现在的位置往外走，一站一站排。
+    # Word 版把链接写成可复制的纯文本——答辩现场是打印稿或投屏，
+    # 能看见 dot-com 比「点我」有用。
+    sec += 1
+    res_list = meta.get("resources") or []
+    real_res = [r for r in res_list if r.get("real") and not r.get("alt")]
+    alt_res = [r for r in res_list if r.get("real") and r.get("alt")]
+    real_res.sort(key=lambda r: r.get("step") or 9)
+    parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、破茧路线：{len(real_res)} 站，从你现在的位置往外走",
+                                bold=True, size=28)], before=200, after=60))
+    step_aim = {
+        1: "门槛最低：不换你爱看的形式，只换内容",
+        2: "同一个领域，从「看个热闹」到「看懂」",
+        3: "换的不再是题材，是解释世界的方式",
+        4: "你从没碰过的方向，多开一扇窗",
+        5: "万一前几站不合口味，从这里拐",
+    }
+    if real_res:
+        cached_all = all(r.get("cached") for r in real_res)
+        parts.append(_dx_p([_dx_run(("这次没连上外网，下面是之前搜到并缓存的结果，链接仍然是真的。"
+                                     if cached_all else
+                                     "下面不是推荐清单，是一条路：每一条都是 Agent 现场搜回来的，"
+                                     "粉丝数、播放量、收藏率都来自平台，链接可以直接打开。"),
+                                    size=18, color="666666")], after=100))
+        for i, r in enumerate(real_res, 1):
+            v = r.get("video") or {}
+            tag = str(r.get("step_label") or r.get("tag") or "")
+            parts.append(_dx_p([_dx_run(f"第 {r.get('step') or i} 站　", bold=True, size=21, color="0F8F7E"),
+                                _dx_run(str(r.get("who", "")), bold=True, size=22)],
+                               before=80, after=10))
+            if tag:
+                parts.append(_dx_p([_dx_run(tag, size=17, color="0F8F7E")], after=10))
+            if step_aim.get(r.get("step")):
+                parts.append(_dx_p([_dx_run(step_aim[r["step"]], size=17, color="999999")], after=20))
+            bits = []
+            if r.get("fans_text"):
+                bits.append(f'粉丝 {r["fans_text"]}')
+            if v.get("duration"):
+                bits.append(f'时长 {v["duration"]}')
+            if v.get("play_text"):
+                bits.append(f'{v["play_text"]}播放')
+            if v.get("fav_text"):
+                rate = v.get("fav_rate") or 0
+                bits.append(f'收藏 {v["fav_text"]}'
+                            + (f'（{rate * 100:.1f}%）' if rate else ""))
+            parts.append(_dx_p([_dx_run(_dx_title(v.get("title", "")), size=20),
+                                _dx_run("　" + " · ".join(bits), size=17, color="0F8F7E")],
+                               after=20))
+            if r.get("why"):
+                parts.append(_dx_p([_dx_run("为什么给你：" + str(r["why"]), size=19, color="374151")],
+                                   after=20))
+            if v.get("url"):
+                parts.append(_dx_p([_dx_run(f'视频：{v["url"]}', size=16, color="2563EB")], after=10))
+            if r.get("space"):
+                parts.append(_dx_p([_dx_run(f'主页：{r["space"]}', size=16, color="2563EB")], after=40))
+        if alt_res:
+            parts.append(_dx_p([_dx_run(f'不合口味就换——这一轮一共捞到 {len(real_res) + len(alt_res)} 位，'
+                                        f'下面这些也过了同样的筛子：', size=18, color="666666")],
+                               before=120, after=30))
+            for a in alt_res:
+                v = a.get("video") or {}
+                parts.append(_dx_bullet(f'{a.get("who", "")}｜{_dx_title(v.get("title", ""))}｜'
+                                        f'{v.get("duration", "")}｜{v.get("url", "")}',
+                                        size=17, color="555555"))
+    elif res_list:
+        parts.append(_dx_p([_dx_run("这次没连上外网，下面是去哪儿找的指引：",
+                                    size=18, color="666666")], after=60))
+        for r in res_list:
+            parts.append(_dx_p([_dx_run(str(r.get("who", "")) + "：", bold=True, size=21),
+                                _dx_run(str(r.get("what", "")) + "（" + str(r.get("why", "")) + "）",
+                                        size=21, color="555555")], after=40))
+
+    # 资源池：一条路之外的整张地图。Word 版把链接写成纯文本，打印出来也能抄。
+    pool = meta.get("pool") or []
+    pool_n = sum(len(g.get("items") or []) for g in pool)
+    if pool and pool_n >= 6:
+        sec += 1
+        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、资源池：{len(pool)} 个领域，{pool_n} 位",
+                                    bold=True, size=28)], before=200, after=60))
+        parts.append(_dx_p([_dx_run("上面那条路是「先看什么」，这里是一张地图——"
+                                    "哪一栏顺眼就从哪一栏开始。每一条都过了同一套筛子："
+                                    "百万级播放、收藏率 1% 以上、原创号、非时评非搬运。",
+                                    size=18, color="666666")], after=60))
+        for g in pool:
+            parts.append(_dx_p([_dx_run(f'{g.get("label", "")}（{len(g.get("items") or [])} 位）',
+                                        bold=True, size=21, color="0F8F7E")],
+                               before=100, after=30))
+            for it in g.get("items") or []:
+                v = it.get("video") or {}
+                bits = []
+                if it.get("fans_text"):
+                    bits.append(f'粉丝 {it["fans_text"]}')
+                if v.get("duration"):
+                    bits.append(v["duration"])
+                if v.get("play_text"):
+                    bits.append(f'{v["play_text"]}播放')
+                if v.get("fav_rate"):
+                    bits.append(f'收藏率 {v["fav_rate"] * 100:.1f}%')
+                parts.append(_dx_p([_dx_run(f'{it.get("who", "")}　', bold=True, size=19),
+                                    _dx_run(" · ".join(bits), size=16, color="0F8F7E")], after=10))
+                parts.append(_dx_p([_dx_run(_dx_title(v.get("title", "")), size=18, color="374151")],
+                                   after=10))
+                if v.get("url"):
+                    parts.append(_dx_p([_dx_run(v["url"], size=15, color="2563EB")], after=40))
+
+    parts.append(_dx_p([_dx_run("MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
                                 size=16, color="999999")], before=240))
     parts.append("</w:body>")
     doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -1596,7 +1802,7 @@ def _port_in_use(port):
     """探测本机端口是否已有服务在听（防止双开）。
 
     Windows 允许两个进程先后绑定同一端口而不报错（Werkzeug 未设独占标志），
-    两个 Viewsprouter 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
+    两个 MiniWorkBuddy 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
     「时好时坏、改了没生效」。启动前先探一下，直接拒绝双开。
     """
     import socket
@@ -1624,11 +1830,7 @@ def _startup_tool_check():
 
 
 # ---------------------------------------------------------------- 桌面快捷方式
-# 设计取舍：不做「启动时弹系统对话框问要不要建」。
-#   · 弹窗会和「零窗口静默启动 + 自动开浏览器」抢焦点，用户点一下先被问一句，体验是倒退的；
-#   · 拒绝标记要写进程序目录，解压到 Program Files 下写不进去，就会每次开机都问一遍。
-# 改成页面右上角一个按钮：想建就点，不想建就永远不打扰。代价是用户得自己看到它。
-_SHORTCUT_NAME = "View sprouter.lnk"   # 故意留一个空格：Windows 只在空格处换行，不加就是单行截断成 "Viewsprouter…"
+_SHORTCUT_NAME = "信息破茧.lnk"
 
 
 def _desktop_dir():
@@ -1647,131 +1849,57 @@ def _shortcut_path():
     return os.path.join(_desktop_dir(), _SHORTCUT_NAME)
 
 
-def _shortcut_target():
-    """快捷方式该指向什么：优先静默启动器（全程无黑框），没有才退回 run.bat。"""
-    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    silent = os.path.join(base, "启动.vbs")
-    return silent if os.path.exists(silent) else os.path.join(base, "run.bat")
-
-
-def _icon_path():
-    """嫩芽图标。源码目录和分发包里位置不一样，两处都找。"""
-    here = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    root = os.path.dirname(here)                            # 包根
-    for p in (os.path.join(root, "assets", "icon", "icon-N17.ico"),
-              os.path.join(here, "assets", "icon", "icon-N17.ico")):
-        if os.path.exists(p):
-            return p
-    return ""
-
-
-def _record_file():
-    """记录「上次把快捷方式指向了哪里」。
-
-    为什么不直接解析 .lnk：.lnk 是二进制 Shell Link 结构，解析它要写一堆偏移量；
-    用 PowerShell 读 COM 在这台机器上又拿不到返回（超时/编码问题）。
-    自己记一份 JSON 最省事：文件夹改名后当前位置和记录对不上，就能识别成「失效」。
-    """
-    base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    d = os.path.join(base, "Viewsprouter")
-    try:
-        os.makedirs(d, exist_ok=True)
-    except OSError:
-        pass
-    return os.path.join(d, "shortcut.json")
-
-
-def _load_record():
-    try:
-        with open(_record_file(), encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _save_record(lnk, target):
-    try:
-        with open(_record_file(), "w", encoding="utf-8") as f:
-            json.dump({"lnk": lnk, "target": target,
-                       "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
-                      f, ensure_ascii=False, indent=1)
-    except OSError as e:
-        print(f"[快捷方式] 记录写入失败（不影响使用）：{e}")
-
-
-def _norm(p):
-    return os.path.normcase(os.path.abspath(str(p or "")))
-
-
-# 改名前留下的桌面图标名。改名之后它们指向已不存在的路径，留着就是死链。
-_LEGACY_SHORTCUTS = ("信息破茧.lnk", "MiniWorkBuddy.lnk", "Viewsprout.lnk", "Viewsprouter.lnk")
-
-
-def _cleanup_legacy_shortcuts():
-    """只在用户主动创建/修复快捷方式时顺带清掉旧图标——不擅自动他的桌面。"""
-    desk = _desktop_dir()
-    for name in _LEGACY_SHORTCUTS:
-        p = os.path.join(desk, name)
-        if not os.path.exists(p):
-            continue
-        try:
-            os.remove(p)
-            print(f"[快捷方式] 已清理旧命名图标：{name}")
-        except OSError as e:
-            print(f"[快捷方式] 旧图标删不掉（不影响使用）：{name} {e}")
-
-
 def _make_shortcut():
     import subprocess
     base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    target = _shortcut_target()
-    icon = _icon_path() or target                          # 图标缺失就拿目标文件当图标，别让创建失败
-    lnk = _shortcut_path()
-    _cleanup_legacy_shortcuts()
+    root = os.path.dirname(base)                            # 信息破茧/
+    # 优先指向静默启动器：全程无黑框；没有它才退回 run.bat
+    silent = os.path.join(base, "启动.vbs")
+    target = silent if os.path.exists(silent) else os.path.join(base, "run.bat")
+    icon = os.path.join(root, "assets", "icon", "icon-N17.ico")
+    if not os.path.exists(icon):
+        icon = target                                       # 图标缺失时兜底，不让创建失败
     ps = ("$ws = New-Object -ComObject WScript.Shell; "
           "$s = $ws.CreateShortcut('{lnk}'); "
           "$s.TargetPath = '{tp}'; "
           "$s.WorkingDirectory = '{wd}'; "
           "$s.IconLocation = '{ic},0'; "
-          "$s.Description = 'Viewsprouter - 信息摄入分析'; "
-          "$s.Save()").format(lnk=lnk.replace("'", "''"), tp=target.replace("'", "''"),
-                              wd=base.replace("'", "''"), ic=icon.replace("'", "''"))
+          "$s.Description = '信息破茧 - 信息摄入分析'; "
+          "$s.Save()").format(lnk=_shortcut_path(), tp=target, wd=base, ic=icon)
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-Command", ps], check=True, timeout=30, capture_output=True)
-    _save_record(lnk, target)
-    print(f"[快捷方式] 已创建/更新 → {lnk}")
-    return lnk
+                    "-Command", ps], check=True, timeout=30)
 
 
-def _shortcut_state():
-    """桌面快捷方式的状态。
+def _ask_desktop_shortcut():
+    """启动时问一次要不要建桌面快捷方式（图标为嫩芽版）。
 
-    missing 桌面上没有；stale 有但指向别处（工程文件夹被改名/移动过就是这种，
-    这个项目一天改一次名，所以必须能识别出来）；ok 指向当前这份。
+    - 桌面上已有快捷方式：不再问
+    - 用户拒绝过（记录在 minibuddy/.shortcut_declined）：不再问
+    - 设了 MW_SKIP_SHORTCUT_ASK 环境变量：跳过（测试用）
     """
-    lnk = _shortcut_path()
-    want = _shortcut_target()
-    if not (os.path.exists(lnk) and os.path.getsize(lnk) > 0):
-        return {"state": "missing", "lnk": lnk, "want": want}
-    rec = _load_record()
-    same = (_norm(rec.get("lnk")) == _norm(lnk) and _norm(rec.get("target")) == _norm(want))
-    return {"state": "ok" if same else "stale", "lnk": lnk, "want": want,
-            "recorded": rec.get("target", "")}
-
-
-@app.route("/api/shortcut")
-def shortcut_status():
-    return jsonify(_shortcut_state())
-
-
-@app.route("/api/shortcut", methods=["POST"])
-def shortcut_create():
+    if os.getenv("MW_SKIP_SHORTCUT_ASK"):
+        return
+    if os.path.exists(_shortcut_path()):
+        return
+    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   ".shortcut_declined")):
+        return
     try:
-        _make_shortcut()
+        import ctypes
+        MB_YESNO, MB_ICONQ, MB_TOPMOST, IDYES = 0x04, 0x40, 0x40000, 6
+        r = ctypes.windll.user32.MessageBoxW(
+            0, "要在桌面创建「信息破茧」的快捷方式吗？\n"
+               "（嫩芽图标，双击即可打开，不用再找文件夹）",
+            "信息破茧", MB_YESNO | MB_ICONQ | MB_TOPMOST)
+        if r == IDYES:
+            _make_shortcut()
+            print(f"[快捷方式] 已创建 → {_shortcut_path()}")
+        else:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   ".shortcut_declined"), "w", encoding="utf-8") as f:
+                f.write("user declined\n")
     except Exception as e:
-        return jsonify({"ok": False, "error": "创建失败：%s" % e})
-    st = _shortcut_state()
-    return jsonify(dict(ok=(st["state"] == "ok"), **st))
+        print(f"[快捷方式] 处理失败（不影响启动）：{type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
@@ -1786,10 +1914,11 @@ if __name__ == "__main__":
         print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
         print("    换端口启动：set PORT=8011")
         raise SystemExit(1)
-    print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
+    print(f"MiniWorkBuddy 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
     try:
         import webbrowser
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     except Exception:
         pass
+    threading.Timer(1.2, _ask_desktop_shortcut).start()   # 弹窗不阻塞服务启动
     app.run(host="127.0.0.1", port=port, threaded=True)

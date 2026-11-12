@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Viewsprouter 改完发版
+title MiniWorkBuddy 改完发版
 cd /d "%~dp0"
 
 rem 说明：这里刻意不用 if ( ... ) 括号块。
