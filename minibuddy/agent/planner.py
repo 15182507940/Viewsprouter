@@ -7,7 +7,7 @@
 def plan(llm, task, identity):
     """返回步骤概览列表（字符串），供前端展示。失败时返回默认概览。"""
     if getattr(llm, "mock", False):
-        return ["读取记录", "计算六维指标", "心理画像推断", "破壁资源检索", "生成雷达图", "组装报告"]
+        return ["读取记录", "计算五维指标", "心理画像推断", "破壁资源检索", "生成雷达图", "组装报告"]
     try:
         msg = [
             {"role": "system", "content": (

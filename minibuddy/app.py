@@ -37,6 +37,7 @@ import douyin_live
 import auto_discover
 from agent.loop import run as loop_run
 from agent.planner import plan
+import chat_flow
 from tools.read_records import ReadRecords
 from tools.compute_metrics import ComputeMetrics
 from tools.profile_psych import ProfilePsych
@@ -456,7 +457,7 @@ def mock_plan(path, identity):
     """MOCK 模式预设步骤序列（验证管道用，不调真模型）。"""
     return [
         {"thought": "先读取观看记录", "tool": "read_records", "args": {"path": path}},
-        {"thought": "计算六维指标", "tool": "compute_metrics", "args": {"path": path}},
+        {"thought": "计算五维指标", "tool": "compute_metrics", "args": {"path": path}},
         {"thought": "推断心理画像", "tool": "profile_psych", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
         {"thought": "检索破壁资源", "tool": "search_resources", "args": {"metrics": "__prev__", "identity": identity, "path": path}},
         {"thought": "生成雷达图", "tool": "make_chart", "args": {"metrics": "__prev__"}},
@@ -721,154 +722,56 @@ def stream(task_id):
     return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _chat_env(data_path):
+    """对话流程需要的外部能力，在这里统一注入。
+
+    chat_flow 不 import app（会成环），所有外部能力都从这份 env 里拿。
+    """
+    return {
+        "workspace": WORKSPACE,
+        "build_llm": build_llm,
+        "build_tools": build_tools,
+        "pending": CHAT_PENDING,
+        "chat_contexts": chat_contexts,
+        "mock_reply": _mock_chat_reply,
+        "data_path": data_path,
+    }
+
+
+def _chat_data_path(page_state):
+    """当前可用的观看记录文件：页面状态里的数据源优先，其次用已经就位的那份。"""
+    key = (page_state or {}).get("sample") or ""
+    if key in SAMPLES and os.path.exists(SAMPLES[key]):
+        return SAMPLES[key]
+    for k in ("imported", "bilibili", "cocoon", "balanced"):
+        p = SAMPLES.get(k)
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
-    data = request.get_json(force=True)
-    message = data.get("message", "").strip()
-    report_id = data.get("report_id", "")
-    history = data.get("history", [])
-    page_state = data.get("page_state", {})
-    attachments = data.get("attachments", [])
-    if not message:
+    """一次性返回的对话接口（给不支持流式的调用方；行为和流式版完全一致）。"""
+    data = request.get_json(force=True) or {}
+    if not (data.get("message") or "").strip():
         return jsonify({"error": "消息为空"}), 400
+    # 打一行端点标记：排查"改了没生效"时，看一眼就知道浏览器走的是新路还是老路
+    print("[对话] 走的是 /api/chat（非流式）——浏览器可能还在用旧缓存的 app.js")
+    env = _chat_env(_chat_data_path(data.get("page_state")))
+    return jsonify(chat_flow.collect(data, env))
 
-    ctx = chat_contexts.get(report_id)
-    llm = build_llm()
 
-    if getattr(llm, "mock", False):
-        return jsonify({"reply": _mock_chat_reply(message, ctx), "files": []})
-
-    project_ctx = (
-        "你是一个通用 AI agent，什么都能聊——编程、学习、生活、情感、闲聊，跟市面上 ChatGPT 一样。\n"
-        "你恰好还专精一个功能：信息茧房检测（分析视频观看习惯，算六维指标，给破壁建议）。\n"
-        "这个产品 MiniWorkBuddy 只是你的一个应用场景，不是你的全部。\n\n"
-        "你的性格：\n"
-        "- 热情洋溢！积极回应每一句话，像见到好朋友一样开心。\n"
-        "- 正面能量拉满。用户说什么你都先肯定「好问题！」「太棒了你能想到这个！」「这思路很赞！」\n"
-        "- 共情到位且夸张。用户说焦虑→「天哪太理解了！这简直太正常了好吗！超多人这样的！」\n"
-        "- 干脆利落，不支支吾吾。有观点就给，有建议就说，别「也许」「可能」绕弯子。\n"
-        "- 语气像微信里最热情的那个朋友。感叹号多用，让人看着就开心。\n"
-        "- 检测相关的就专业地答，顺便夸用户「你能意识到这个问题就已经赢了一半！」\n"
-        "- 回复三五句最合适，像聊天不像写文章。\n"
-        "可用工具：write_document（创建文档）、create_summary（导出检测摘要）。\n\n"
-        "插件安装：网页上有「🔧 安装插件」按钮，点击下载 zip。安装步骤：解压 → chrome://extensions → "
-        "开启开发者模式 → 加载已解压的扩展程序 → 选解压目录。用户问插件相关就教他装。"
-    )
-
-    sample_names = {"cocoon": "茧房型（娱乐集中）", "balanced": "均衡型（六品类均衡）",
-                    "bilibili": "B站已采集的观看记录", "imported": "用户导入的观看记录"}
-    sample_key = page_state.get("sample", "")
-    sample_label = sample_names.get(sample_key, "未选择")
-    page_status = f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，选了「{sample_label}」样例。"
-    ready_hint = ""
-    if sample_key in ("bilibili", "imported"):
-        page_status = (f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，"
-                       f"数据源为「{sample_label}」（数据已经采集/导入完成，在服务器上）。")
-        ready_hint = ("- 数据已经在手，禁止反问用户「你有没有 CSV/记录文件」「要不要上传」；"
-                      "要开始检测就直接提示他点「开始检测」。\n")
-
-    if page_state.get("stage") == "intake":
-        step = int(page_state.get("step") or 1)
-        sys_prompt = (
-            f"{project_ctx}\n\n"
-            f"{page_status}\n"
-            "现在处于「检测前的了解阶段」，最终目标是让用户说清两件事："
-            "（1）他对自己现在刷视频/信息摄入状态的自我评价；（2）他希望这个产品帮他达成什么。\n"
-            f"用户目前已回答到第 {step} 个问题。\n"
-            "对话规则（重要）：\n"
-            "- 用户说什么就先自然回应什么。他问编程就聊编程，问生活就聊生活，先接住他的话题，"
-            "不要打断、不要每句都把话题拉回检测。\n"
-            + ready_hint +
-            "- 只有当他的话题自然告一段落、且两个信息还没收集齐时，才用一句话轻轻把话题带回"
-            "（比如顺便问问他的情况）；已经收集齐了就不要再追问，提示可以点「开始检测」即可。\n"
-            "- 判断标准：连续两次回复都不该提「检测」「报告」「数据来源」，除非用户自己在问。\n"
-            "要求：口语化，像朋友聊天，2-3 句；不要提指标、不要提报告细节、不要列要点。"
-        )
-    elif ctx:
-        m = ctx["metrics"]
-        sys_prompt = (
-            f"{project_ctx}\n\n"
-            f"{page_status}\n"
-            "以下是之前一次检测留存的资料（仅作背景，不要主动挂在嘴边）：\n"
-            f"用户身份：{ctx['identity']}\n"
-            f"六维指标：信息熵={m.get('entropy',0):.2f} 内容多样性={m.get('diversity',0):.2f} "
-            f"重复率={m.get('repeat_rate',0):.2f} 深夜占比={m.get('night_ratio',0):.2f} "
-            f"看完率={m.get('finish_rate',0):.2f} 收藏观看差={m.get('save_watch_gap',0):.2f}\n"
-            f"心理画像：{ctx['psych']}\n"
-            f"破壁方案：{'; '.join(ctx['plan'])}\n"
-            f"推荐资源：{'; '.join(r.get('who','')+r.get('what','') for r in ctx['resources'])}\n\n"
-            "对话规则（重要）：\n"
-            "- 用户问什么就答什么。他问编程、学习、生活、闲聊，就正常聊，绝不硬扯回检测报告。\n"
-            "- 只有用户主动问到检测相关（指标、画像、报告、建议、自己的观看数据）时，才引用上面的资料，"
-            "并且答得具体、引用真实数字。\n"
-            "- 不要在每次回复结尾都加「要不要看看你的检测报告」这类推销话术。"
-        )
-    else:
-        sys_prompt = (
-            f"{project_ctx}\n\n"
-            f"{page_status}\n"
-            "用户还没做过检测。正常聊天即可；只有当他流露出对自己的刷视频习惯、"
-            "信息摄入或专注力好奇时，才顺口提一句「可以选个数据来源点开始检测」。"
-        )
-    messages = [{"role": "system", "content": sys_prompt}]
-    for h in history[-10:]:
-        messages.append({"role": h.get("role", "user"), "content": h.get("content", "")})
-    if attachments:
-        attach_text = "\n".join(
-            f"[附件 {a['filename']}]\n{a['content'][:4000]}"
-            for a in attachments if a.get("isText") and a.get("content")
-        )
-        if attach_text:
-            message = f"{message}\n\n---\n以下是用户上传的附件内容：\n{attach_text}"
-    messages.append({"role": "user", "content": message})
-
-    office_tools = {
-        "write_document": WriteDocument(workspace=WORKSPACE),
-        "create_summary": CreateSummary(workspace=WORKSPACE),
-    }
-    office_schemas = [t.schema() for t in office_tools.values()]
-    files = []
-
-    try:
-        for _ in range(5):
-            resp = llm.chat(messages, tools=office_schemas, temperature=0.7)
-            tc = resp.get("tool_call")
-            if not tc:
-                reply = resp.get("content", "") or "（模型未返回内容）"
-                break
-            messages.append({"role": "assistant", "content": resp.get("content", "")})
-            tool_name = tc["name"]
-            tool_args = tc.get("args", {})
-            if tool_name == "create_summary" and ctx:
-                tool_args.update(metrics=ctx["metrics"], psych=ctx["psych"],
-                                 resources=ctx["resources"], plan=ctx["plan"], identity=ctx["identity"])
-            tool = office_tools.get(tool_name)
-            if tool:
-                # 危险操作（覆盖同名文件）先挂起，等前端确认后再执行
-                ask = None
-                try:
-                    ask = tool.confirm_message(tool_args)
-                except Exception:
-                    ask = None
-                if ask:
-                    cid = uuid.uuid4().hex[:8]
-                    CHAT_PENDING[cid] = {"tool": tool, "args": tool_args}
-                    print(f"[确认] 对话中的危险操作: {ask}")
-                    return jsonify({"reply": ask, "files": files,
-                                    "need_confirm": {"id": cid, "message": ask}})
-                try:
-                    result = tool.run(**tool_args)
-                    files.append(result["data"])
-                    messages.append({"role": "user", "content": f"[工具 {tool_name} 返回] {result['summary']} 文件：{result['data']['filename']}"})
-                except Exception as e:
-                    messages.append({"role": "user", "content": f"[工具 {tool_name} 执行失败] {e}"})
-            else:
-                messages.append({"role": "user", "content": f"[未知工具 {tool_name}]"})
-        else:
-            reply = resp.get("content", "") or "（处理完成）"
-    except Exception as e:
-        reply = f"对话请求失败：{e}"
-    return jsonify({"reply": reply, "files": files})
+@app.route("/api/chat/stream", methods=["POST"])
+def chat_stream():
+    """SSE 流式对话：边生成边推 delta，前端逐字渲染。"""
+    data = request.get_json(force=True) or {}
+    if not (data.get("message") or "").strip():
+        return jsonify({"error": "消息为空"}), 400
+    print("[对话] 走的是 /api/chat/stream（流式）")
+    env = _chat_env(_chat_data_path(data.get("page_state")))
+    return Response(chat_flow.sse(data, env), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 def _mock_chat_reply(message, ctx):
@@ -876,8 +779,8 @@ def _mock_chat_reply(message, ctx):
     if not ctx:
         return f"你说「{t[:30]}」呀——这个我懂，不过现在是演示模式，配上 DeepSeek API 我就能好好聊了。"
     m = ctx["metrics"]
-    if any(k in t for k in "指标 雷达 六维 得分".split()):
-        return f"你的信息熵 {m.get('entropy',0):.2f}、看完率 {m.get('finish_rate',0):.2f}，整体偏茧房型。"
+    if any(k in t for k in "指标 雷达 六维 五维 得分".split()):
+        return f"你的信息熵 {m.get('entropy',0):.2f}、收藏率 {m.get('save_rate',0):.2f}，整体偏茧房型。"
     if any(k in t for k in "方案 破壁 怎么改 行动".split()):
         plan = ctx.get("plan", [])
         return f"报告给了 {len(plan)} 条建议，比如：「{plan[0]}」" if plan else "这块还没数据。"

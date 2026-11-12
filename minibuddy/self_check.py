@@ -28,13 +28,21 @@ expected = [
     "minibuddy/agent/executor.py",
     "minibuddy/agent/planner.py",
     "minibuddy/agent/sources.py",
+    "minibuddy/chat_flow.py",
     "minibuddy/tools/base.py",
+    "minibuddy/tools/registry.py",
     "minibuddy/tools/read_records.py",
+    "minibuddy/tools/read_file.py",
+    "minibuddy/tools/query_records.py",
     "minibuddy/tools/compute_metrics.py",
     "minibuddy/tools/profile_psych.py",
     "minibuddy/tools/search_resources.py",
     "minibuddy/tools/make_chart.py",
     "minibuddy/tools/make_report.py",
+    "minibuddy/tools/make_table.py",
+    "minibuddy/tools/export_docx.py",
+    "minibuddy/tools/export_pptx.py",
+    "minibuddy/tools/office.py",
     "minibuddy/frontend/index.html",
     "minibuddy/frontend/style.css",
     "minibuddy/frontend/app.js",
@@ -43,11 +51,11 @@ expected = [
     "samples/demo_cocoon.csv",
     "samples/demo_balanced.csv",
     "samples/gen_samples.py",
-    "技术方案.md",
+    "docs/技术方案.md",
 ]
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 missing = [f for f in expected if not os.path.exists(os.path.join(root, f))]
-check("28 个核心文件齐全", len(missing) == 0, f"缺 {len(missing)} 个: {missing}" if missing else "")
+check(f"{len(expected)} 个核心文件齐全", len(missing) == 0, f"缺 {len(missing)} 个: {missing}" if missing else "")
 
 
 # ========== 2. Python 语法 ==========
@@ -160,15 +168,21 @@ else:
 
 
 # ========== 6. 工具三类覆盖 ==========
-print("\n[6] 工具三类覆盖")
+print("\n[6] 工具分类覆盖")
 tool_classes = {
-    "读文件": ["read_records"],
-    "算数据": ["compute_metrics", "profile_psych", "search_resources"],
+    "读文件": ["read_records", "read_file"],
+    "算数据": ["compute_metrics", "profile_psych", "search_resources", "query_records"],
     "出成品": ["make_chart", "make_report"],
+    "办公交付": ["write_document", "export_docx", "make_table", "export_pptx", "create_summary"],
 }
+# 按「注册表里真的能发现」来判，而不是看有没有同名 .py——
+# 一个 office.py 里可能定义好几个工具，按文件名判会误报
+from tools.registry import discover as _discover
+_registered = {c.name for c, _ in _discover()}
 for cat, tools in tool_classes.items():
-    ok = all(os.path.exists(f"tools/{t}.py") for t in tools)
-    check(f"{cat}类: {', '.join(tools)}", ok)
+    missing_tools = [t for t in tools if t not in _registered]
+    check(f"{cat}类: {', '.join(tools)}", not missing_tools,
+          f"未注册 {missing_tools}" if missing_tools else "")
 
 
 # ========== 7. 前端完整性 ==========
@@ -198,15 +212,16 @@ if os.path.exists(exe):
 # ========== 9. 运行全量测试 ==========
 print("\n[9] 全量测试")
 test_scripts = [
-    ("test_loop_mock.py", "主循环三红线"),
-    ("test_tools.py", "工具链全链路"),
-    ("test_backend.py", "后端路由+SSE"),
-    ("test_chat.py", "对话端点 /api/chat"),
-    ("test_bili_data.py", "B站数据链路（字段映射→CSV→引擎→报告）"),
-    ("test_robustness.py", "鲁棒性（坏数据/缺依赖必须明确失败）"),
-    ("test_confirm.py", "二次确认（拒绝/超时不误执行）"),
-    ("test_import.py", "导入记录（模板→导入→检测）"),
-    ("test_span.py", "时间跨度口径（1 天不能显示成 2 天）"),
+    ("tests/test_loop_mock.py", "主循环三红线"),
+    ("tests/test_tools.py", "工具链全链路"),
+    ("tests/test_backend.py", "后端路由+SSE"),
+    ("tests/test_chat.py", "对话端点 /api/chat"),
+    ("tests/test_chat_tools.py", "对话工具链（查数据/Word/Excel/流式）"),
+    ("tests/test_bili_data.py", "B站数据链路（字段映射→CSV→引擎→报告）"),
+    ("tests/test_robustness.py", "鲁棒性（坏数据/缺依赖必须明确失败）"),
+    ("tests/test_confirm.py", "二次确认（拒绝/超时不误执行）"),
+    ("tests/test_import.py", "导入记录（模板→导入→检测）"),
+    ("tests/test_span.py", "时间跨度口径（1 天不能显示成 2 天）"),
 ]
 all_test_ok = True
 for script, label in test_scripts:
@@ -225,6 +240,21 @@ for script, label in test_scripts:
         if r.stderr:
             print(f"      stderr: {r.stderr[:200]}")
 check("全量测试通过", all_test_ok)
+
+# 前端渲染逻辑（打字机 / 代码块）用 node 跑：直接从 app.js 抽源码，测的是线上那份
+import shutil as _shutil
+_node_tests = [
+    ("tests/test_typewriter.js", "前端渲染节奏（逐字出现 / done 等字打完 / 兜底不卡）"),
+    ("tests/test_rich_text.js", "回复渲染（代码块等宽 / 缩进保留 / 行内强调）"),
+]
+if _shutil.which("node"):
+    for _script, _label in _node_tests:
+        r = subprocess.run(["node", _script], capture_output=True,
+                           text=True, encoding="utf-8", cwd=".")
+        check(_label, r.returncode == 0,
+              (r.stderr or "").strip().split("\n")[0][:120] if r.returncode else "")
+else:
+    check("前端渲染（node 测试）", True, "跳过：本机没有 node")
 
 
 # ========== 10. Git 提交历史 ==========

@@ -42,6 +42,62 @@ class LLM:
             tc = {"name": call.function.name, "args": args}
         return {"content": msg.content or "", "tool_call": tc}
 
+    def chat_stream(self, messages, tools=None, temperature=0.3, on_delta=None):
+        """流式版 chat：边收边调 on_delta(text)，返回值与 chat() 完全一致。
+
+        为什么要返回同样的结构：上层（规划/执行/工具循环）不用区分流式与非流式，
+        只有「要不要实时显示文字」这一点不同。流式传输中途失败时退回非流式再试一次，
+        避免网络抖动让整轮对话直接失败。
+        """
+        if self.mock or on_delta is None:
+            r = self.chat(messages, tools=tools, temperature=temperature)
+            if on_delta and r.get("content"):
+                on_delta(r["content"])
+            return r
+
+        try:
+            stream = self.client.chat.completions.create(
+                model=self.model, messages=messages, tools=tools,
+                temperature=temperature, stream=True,
+            )
+            pieces, calls = [], {}
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+                text = getattr(delta, "content", None)
+                if text:
+                    pieces.append(text)
+                    try:
+                        on_delta(text)
+                    except Exception:
+                        pass          # 前端断开不该影响后端把话说完
+                for tcd in (getattr(delta, "tool_calls", None) or []):
+                    idx = getattr(tcd, "index", 0) or 0
+                    slot = calls.setdefault(idx, {"name": "", "args": ""})
+                    fn = getattr(tcd, "function", None)
+                    if fn is not None:
+                        if getattr(fn, "name", None):
+                            slot["name"] += fn.name
+                        if getattr(fn, "arguments", None):
+                            slot["args"] += fn.arguments
+            tc = None
+            if calls:
+                first = calls[min(calls)]
+                if first["name"]:
+                    try:
+                        args = json.loads(first["args"]) if first["args"].strip() else {}
+                    except (json.JSONDecodeError, TypeError):
+                        args = {}
+                    tc = {"name": first["name"], "args": args}
+            return {"content": "".join(pieces), "tool_call": tc}
+        except Exception as e:
+            print(f"[LLM] 流式失败，退回非流式：{type(e).__name__}: {e}")
+            return self.chat(messages, tools=tools, temperature=temperature)
+
     def set_mock_plan(self, steps):
         """注入 mock 步骤序列：[{thought, tool, args}, ...]。
         最后一个 tool 为 'finish' 时主循环结束。"""

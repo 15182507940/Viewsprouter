@@ -1221,6 +1221,11 @@
     make_report: ["组装报告", "拼装单文件 HTML"],
     write_document: ["生成文档", "落盘文档类成品"],
     create_summary: ["生成摘要", "基于检测结果生成结构化文档"],
+    export_docx: ["导出 Word", "Markdown → .docx"],
+    export_pptx: ["导出 PPT", "封面 + 要点 + 表格 → .pptx"],
+    make_table: ["生成表格", "结构化数据 → Excel / CSV"],
+    query_records: ["查询记录", "按分区/作者/时段做聚合统计"],
+    read_file: ["读文件", "读取工作区里的文本文件"],
     answer_user: ["回复用户", "直接用文字回答，不生成文件"],
     ask_user: ["向用户追问", "缺少关键信息，等待用户确认"],
     finish: ["完成", ""],
@@ -1890,30 +1895,218 @@
     if (el.intakeHint) el.intakeHint.textContent = n >= 2 ? "了解完成" : `已了解 ${n}/2`;
     const p = pushMsg("agent", "思考中", true);
 
+    const tw = makeTypewriter(p, el.chatLog, (t, streaming) => renderRich(p, t, streaming));
     let reply = "";
     if (ONLINE) {
       try {
-        const r = await fetch(API + "/api/chat", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: text, report_id: "", history: intakeHistory,
-            page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
-          }),
-        });
-        const d = await r.json();
+        // 了解阶段也走流式：用户打开页面第一眼看到的就是这里，
+        // 这段不流式的话，他眼里的「优化」等于没发生过。
+        const d = await chatStream({
+          message: text, report_id: "", history: intakeHistory,
+          page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
+        }, (t) => {
+          if (p.classList.contains("typing")) {
+            p.classList.remove("typing");
+            p.classList.add("streaming");
+            p.textContent = "";
+          }
+          tw.push(t);
+        }, null);
+        await tw.flush();
         reply = (d && d.reply) || "";
       } catch (e) { reply = ""; }
     }
     if (!reply) {
+      tw.finishNow();
       reply = n === 1 ? INTAKE.second(quoteOf(text)) : INTAKE.done();
     }
-    p.classList.remove("typing");
-    p.textContent = reply;
+    p.classList.remove("typing", "streaming");
+    renderRich(p, reply, false);
     intakeHistory.push({ role: "assistant", content: reply });
     el.chatLog.scrollTop = el.chatLog.scrollHeight;
     intakeBusy = false;
     renderQuick();
     updateStartState();
+  }
+
+  /* 流式对话：逐帧读 SSE，边收边渲染。
+     不用 EventSource：它只能 GET，发不了消息体；这里用 fetch + ReadableStream 手动解帧。 */
+  async function chatStream(payload, onDelta, onTool) {
+    console.log("[MiniWorkBuddy] → POST /api/chat/stream（流式）");
+    const r = await fetch(API + "/api/chat/stream", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder("utf-8");
+    let buf = "";
+    const out = { reply: "", files: [], need_confirm: null };
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let ev = "message", data = "";
+        frame.split("\n").forEach((line) => {
+          if (line.startsWith("event:")) ev = line.slice(6).trim();
+          else if (line.startsWith("data:")) data += line.slice(5).trim();
+        });
+        if (!data) continue;
+        let d = null;
+        try { d = JSON.parse(data); } catch (e) { continue; }
+        if (ev === "delta") {
+          out.reply += d.t || "";
+          if (onDelta) onDelta(d.t || "");
+        } else if (ev === "tool") {
+          if (onTool) onTool(d);
+        } else if (ev === "done") {
+          out.reply = d.reply || out.reply;
+          out.files = d.files || [];
+          out.need_confirm = d.need_confirm || null;
+        } else if (ev === "error") {
+          throw new Error(d.message || "对话失败");
+        }
+      }
+    }
+    return out;
+  }
+
+  /* ---------- 回复文本渲染 ----------
+     AI 会写代码，但以前整段塞在 <p> 里：三反引号照抄、正文字体导致缩进对不齐，
+     根本没法抄。这里把 ``` 代码块单独渲染成等宽块（带复制按钮），
+     行内 `code` 和 **加粗** 也顺带处理。全部走 textContent 赋值，不拼 HTML 字符串，避免注入。 */
+  function appendPlain(frag, text) {
+    if (!text) return;
+    // 先把 **加粗** 和 `行内代码` 切成片段，避免用 innerHTML 拼字符串
+    const span = document.createElement("span");
+    span.className = "txt";
+    const re = /(\*\*[^*]+\*\*|`[^`\n]+`)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) span.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const tok = m[0];
+      if (tok.startsWith("**")) {
+        const b = document.createElement("b");
+        b.textContent = tok.slice(2, -2);
+        span.appendChild(b);
+      } else {
+        const c = document.createElement("code");
+        c.className = "inline";
+        c.textContent = tok.slice(1, -1);
+        span.appendChild(c);
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) span.appendChild(document.createTextNode(text.slice(last)));
+    frag.appendChild(span);
+  }
+
+  function renderRich(pEl, raw, streaming) {
+    const text = raw || "";
+    const frag = document.createDocumentFragment();
+    // 按 ``` 切分：偶数段是普通文本，奇数段是代码块
+    const parts = text.split("```");
+    parts.forEach((seg, i) => {
+      if (i % 2 === 0) {
+        appendPlain(frag, seg);
+        return;
+      }
+      const closed = i < parts.length - 1;   // 后面还有 ``` 才算写完
+      if (!closed) {
+        // 还没收尾：先当普通文本显示，避免代码块边打边跳
+        appendPlain(frag, "```" + seg);
+        return;
+      }
+      // 第一行通常是语言标识（python / js …），不显示
+      const body = seg.replace(/^[a-zA-Z0-9_+#-]*\r?\n/, "");
+      const code = document.createElement("code");
+      code.className = "codeblock";
+      code.textContent = body.replace(/\n$/, "");
+      if (!streaming) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "code-copy";
+        btn.textContent = "复制";
+        btn.addEventListener("click", () => {
+          const done = () => {
+            btn.textContent = "已复制";
+            setTimeout(() => (btn.textContent = "复制"), 1200);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(code.textContent).then(done, done);
+          } else {
+            done();
+          }
+        });
+        code.appendChild(btn);
+      }
+      frag.appendChild(code);
+    });
+    if (streaming) {
+      const caret = document.createElement("span");
+      caret.className = "caret";
+      caret.textContent = "▍";
+      frag.appendChild(caret);
+    }
+    pEl.replaceChildren(frag);
+  }
+
+  /* 打字机：把流式送来的字先排队，再按固定节奏往气泡里放。
+     为什么需要它：模型的 chunk 大小不固定，一次可能送来一整句。
+     直接 textContent += t 会「唰」地整段出现——那才是"看着不像流式"的真正原因，
+     跟后端是不是流式没关系。这里把节奏控制权拿回前端：
+     积压越多放得越快，既明显又不拖沓（40 字/秒左右，接近人说话的观感）。
+     render 回调：每输出一批就重新渲染整段（含代码块），而不是简单 += 纯文本。 */
+  function makeTypewriter(pEl, scrollEl, render) {
+    const q = [];          // 待显示的字符队列（按码点拆，避免把 emoji 拆坏）
+    let timer = null;
+    let drained = null;    // 队列排空后要执行的回调（收尾等待用）
+    let shown = "";        // 已经显示出去的文本
+
+    // 节奏：常态约 30~75 字/秒（明显能看见一个字一个字往外冒），
+    // 只有积压特别多时才加速，免得长回复要等半天
+    const tickMs = (n) => (n < 40 ? 32 : n < 120 ? 26 : n < 300 ? 20 : 14);
+    const perTick = (n) => (n < 40 ? 1 : n < 120 ? 2 : n < 300 ? 3 : 6);
+
+    const step = () => {
+      if (!q.length) {
+        timer = null;
+        if (drained) { const f = drained; drained = null; f(); }
+        return;
+      }
+      shown += q.splice(0, perTick(q.length)).join("");
+      if (render) render(shown, true);
+      else pEl.textContent = shown;
+      if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+      timer = setTimeout(step, tickMs(q.length));
+    };
+
+    return {
+      text() { return shown; },
+      push(text) {
+        if (!text) return;
+        q.push(...Array.from(text));
+        if (!timer) timer = setTimeout(step, 0);
+      },
+      /* 队列排空后再 resolve：done 帧到了也要等字打完，否则会瞬间补全、前功尽弃 */
+      flush() {
+        return new Promise((resolve) => {
+          if (!q.length && !timer) return resolve();
+          drained = resolve;
+        });
+      },
+      /* 出错/兜底时立即放完，别让半截文字卡住 */
+      finishNow() {
+        q.length = 0;
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (drained) { const f = drained; drained = null; f(); }
+      },
+    };
   }
 
   function sendFree() {
@@ -1928,72 +2121,100 @@
     }
     pushMsg("user", text);
     const p = pushMsg("agent", "思考中", true);
-    if (ONLINE) {
-      chatHistory.push({ role: "user", content: text });
-      const attachments = pendingFiles.map((f) => ({ filename: f.filename, content: f.isText ? f.content : "[二进制文件]", isText: f.isText }));
-      pendingFiles = []; renderFileList();
-      fetch(API + "/api/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: text, report_id: lastReportId || "", history: chatHistory,
-          page_state: { sample: currentSample || "cocoon", analyzed: analyzed, identity: el.identityInput.placeholder },
-          attachments,
-        }),
-      })
-        .then((r) => r.json())
-        .then(async (d) => {
-          p.classList.remove("typing");
-          let data = d;
-          let reply = d.reply || "（无回复）";
-          p.textContent = reply;
-
-          // 危险操作：AI 要覆盖已有文件时，先问用户
-          if (d.need_confirm) {
-            const ok = await askConfirm(d.need_confirm.message,
-              { title: "覆盖文件确认", yes: "覆盖", no: "保留原文件" });
-            try {
-              const r2 = await fetch(API + "/api/chat/confirm", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: d.need_confirm.id, allow: ok }),
-              });
-              data = await r2.json();
-              reply = data.reply || (ok ? "已覆盖。" : "已取消。");
-            } catch (e) {
-              reply = "确认请求发送失败：" + e;
-            }
-            p.textContent = reply;
-          }
-
-          if (data.files && data.files.length > 0) {
-            const fd = document.createElement("div");
-            fd.style.cssText = "margin-top:8px;display:flex;flex-wrap:wrap;gap:8px";
-            for (const f of data.files) {
-              const a = document.createElement("a");
-              a.href = (ONLINE ? API : "") + f.url + "?download=1";
-              a.textContent = "📄 " + f.filename;
-              a.setAttribute("download", f.filename);
-              a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px;cursor:pointer";
-              fd.appendChild(a);
-            }
-            p.appendChild(fd);
-            const last = data.files[data.files.length - 1];
-            el.reportArea.innerHTML = `<iframe class="report-iframe" src="${ONLINE ? API : ""}/api/artifact/${last.filename}"></iframe>`;
-          }
-          chatHistory.push({ role: "assistant", content: reply });
-          el.chatLog.scrollTop = el.chatLog.scrollHeight;
-        })
-        .catch(() => {
-          p.classList.remove("typing");
-          p.textContent = agentReply(text);
-          el.chatLog.scrollTop = el.chatLog.scrollHeight;
-        });
-    } else {
+    if (!ONLINE) {
       setTimeout(() => {
         p.classList.remove("typing");
         p.textContent = agentReply(text);
         el.chatLog.scrollTop = el.chatLog.scrollHeight;
       }, 600 + Math.random() * 800);
+      return;
     }
+    chatHistory.push({ role: "user", content: text });
+    const attachments = pendingFiles.map((f) => ({ filename: f.filename, content: f.isText ? f.content : "[二进制文件]", isText: f.isText }));
+    pendingFiles = []; renderFileList();
+    const payload = {
+      message: text, report_id: lastReportId || "", history: chatHistory,
+      page_state: { sample: currentSample || "cocoon", analyzed: analyzed },
+      attachments,
+    };
+
+    // 工具调用的痕迹挂在气泡下方（一句话说清「刚才查了什么」），不打断正文
+    let toolBox = null;
+    const onTool = (d) => {
+      if (!toolBox) {
+        toolBox = document.createElement("div");
+        toolBox.className = "ai-tools";
+        (p.parentElement || p).appendChild(toolBox);
+      }
+      const chip = document.createElement("span");
+      chip.className = "ai-tool" + (d.ok ? "" : " fail");
+      const secs = d.duration_ms ? (d.duration_ms / 1000).toFixed(1) + "s" : "";
+      chip.textContent = (d.ok ? "✓ " : "✕ ") + (d.display || d.name) + (secs ? " · " + secs : "");
+      chip.title = d.summary || "";
+      toolBox.appendChild(chip);
+      el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    };
+
+    const tw = makeTypewriter(p, el.chatLog, (t, streaming) => renderRich(p, t, streaming));
+    chatStream(payload, (t) => {
+      if (p.classList.contains("typing")) {
+        p.classList.remove("typing");
+        p.classList.add("streaming");
+        p.textContent = "";
+      }
+      tw.push(t);
+    }, onTool)
+      .then(async (data) => {
+        await tw.flush();                 // 字打完再定稿，否则 done 一到就瞬间补全
+        p.classList.remove("typing", "streaming");
+        let reply = data.reply || "（无回复）";
+        renderRich(p, reply, false);
+
+        // 危险操作：AI 要覆盖已有文件时，先问用户
+        if (data.need_confirm) {
+          const ok = await askConfirm(data.need_confirm.message,
+            { title: "覆盖文件确认", yes: "覆盖", no: "保留原文件" });
+          try {
+            const r2 = await fetch(API + "/api/chat/confirm", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: data.need_confirm.id, allow: ok }),
+            });
+            const d2 = await r2.json();
+            reply = d2.reply || (ok ? "已覆盖。" : "已取消。");
+            if (d2.files) data.files = d2.files;
+          } catch (e) {
+            reply = "确认请求发送失败：" + e;
+          }
+          renderRich(p, reply, false);
+        }
+
+        if (data.files && data.files.length > 0) {
+          const fd = document.createElement("div");
+          fd.style.cssText = "margin-top:8px;display:flex;flex-wrap:wrap;gap:8px";
+          for (const f of data.files) {
+            const a = document.createElement("a");
+            a.href = (ONLINE ? API : "") + f.url + "?download=1";
+            a.textContent = "📄 " + f.filename;
+            a.setAttribute("download", f.filename);
+            a.style.cssText = "display:inline-block;padding:4px 12px;background:#e8f4f8;border-radius:6px;color:#1a73e8;text-decoration:none;font-size:13px;cursor:pointer";
+            fd.appendChild(a);
+          }
+          p.appendChild(fd);
+          const last = data.files[data.files.length - 1];
+          // 只有 HTML 才适合内嵌预览；Word/Excel 只能下载
+          if (/\.html?$/i.test(last.filename)) {
+            el.reportArea.innerHTML = `<iframe class="report-iframe" src="${ONLINE ? API : ""}/api/artifact/${last.filename}"></iframe>`;
+          }
+        }
+        chatHistory.push({ role: "assistant", content: reply });
+        el.chatLog.scrollTop = el.chatLog.scrollHeight;
+      })
+      .catch((e) => {
+        tw.finishNow();
+        p.classList.remove("typing", "streaming");
+        p.textContent = "对话暂时连不上（" + (e && e.message ? e.message : e) + "），稍后再试一次。";
+        el.chatLog.scrollTop = el.chatLog.scrollHeight;
+      });
   }
 
   function pct(v) { return Math.round(v * 100) + "%"; }
@@ -2028,6 +2249,129 @@
   pushMsg("agent", INTAKE.greeting);
   renderQuick();
   el.identityInput.focus();
+
+  /* ================= 新手引导（使用说明） =================
+     第一次进来的人不知道「数据从哪来、三栏各看什么、报告怎么读」，
+     所以做成一次性的分步说明：讲清三步操作 + 界面分区，关掉后不再自动弹，
+     随时可以从右上角「? 使用说明」重新打开。
+     没做成"贴一屏长文"：那种没人读；也没做成悬浮气泡引导：三栏都能拖拽，
+     气泡对准的元素一动就跑偏。 */
+  const GUIDE_KEY = "mw_guide_seen";
+  const GUIDE_STEPS = [
+    {
+      icon: "🎯",
+      title: "它是干什么的",
+      key: "看清<b>你每天在被什么内容喂</b>，然后告诉你怎么破。",
+      points: [
+        "读你的 B站 / 抖音观看记录",
+        "出一份 HTML 报告：看什么 · 几点看 · 重复多少",
+        "附一份破壁清单：接下来该看点别的什么",
+      ],
+    },
+    {
+      icon: "⚡",
+      title: "三步就出报告",
+      key: "<b>选数据源 → 点开始检测 → 看右栏报告</b>",
+      points: [
+        "左栏选一个数据源",
+        "点「开始检测」（赶时间可点「跳过对话」）",
+        "十几秒后，右栏出报告",
+      ],
+    },
+    {
+      icon: "📥",
+      title: "数据从哪来",
+      key: "点一下就行，<b>不用装插件，也不用自己导出文件</b>。",
+      points: [
+        "B站 / 抖音：点它 → 选范围 → 开始采集",
+        "首次要在 <code>edge://inspect</code> 勾一次「允许远程调试」",
+        "有导出文件就点「导入」；没数据就点「样例」先看效果",
+      ],
+    },
+    {
+      icon: "📊",
+      title: "报告怎么看",
+      key: "先看第一行：<b>这次分析的是哪段数据</b>（多少条、几天）。",
+      points: [
+        "五个数字：杂不杂 · 多不多 · 重不重复 · 几点刷 · 存不存",
+        "再往下：品类分布、时段分布",
+        "最有用的是破壁清单和 7 天建议",
+        "还想问，直接在左栏问它",
+      ],
+    },
+  ];
+
+  let guideIdx = 0;
+  const guideMask = $("guideMask");
+
+  function guidePaint() {
+    const st = GUIDE_STEPS[guideIdx];
+    $("guideStepNo").textContent = (guideIdx + 1) + " / " + GUIDE_STEPS.length;
+    $("guideBody").innerHTML =
+      '<div class="guide-head">' +
+        '<span class="guide-ico">' + st.icon + "</span>" +
+        '<h3 class="guide-h">' + st.title + "</h3>" +
+      "</div>" +
+      (st.key ? '<p class="guide-key">' + st.key + "</p>" : "") +
+      '<ul class="guide-list">' + st.points.map(function (t) { return "<li>" + t + "</li>"; }).join("") + "</ul>" +
+      (st.tip ? '<p class="guide-tip">' + st.tip + "</p>" : "");
+    $("guideBody").scrollTop = 0;
+    $("guideDots").innerHTML = GUIDE_STEPS.map(function (_, i) {
+      return '<i class="' + (i === guideIdx ? "on" : "") + '"></i>';
+    }).join("");
+    $("guidePrev").style.visibility = guideIdx === 0 ? "hidden" : "visible";
+    $("guideNext").textContent = guideIdx === GUIDE_STEPS.length - 1 ? "开始使用" : "下一步";
+  }
+
+  function openGuide() {
+    guideIdx = 0;
+    guidePaint();
+    guideMask.hidden = false;
+    setTimeout(function () { try { $("guideNext").focus(); } catch (e) {} }, 40);
+  }
+
+  function closeGuide() {
+    guideMask.hidden = true;
+    // 关过一次就不再自动弹；想再看走右上角的入口
+    try { localStorage.setItem(GUIDE_KEY, "1"); } catch (e) {}
+  }
+
+  if (guideMask) {
+    $("guideOpen").addEventListener("click", openGuide);
+    $("guideClose").addEventListener("click", closeGuide);
+    $("guideSkip").addEventListener("click", closeGuide);   // 跳过 = 关掉并记住，不再自动弹
+    $("guidePrev").addEventListener("click", function () {
+      if (guideIdx > 0) { guideIdx--; guidePaint(); }
+    });
+    $("guideNext").addEventListener("click", function () {
+      if (guideIdx < GUIDE_STEPS.length - 1) { guideIdx++; guidePaint(); }
+      else closeGuide();
+    });
+    // 点遮罩关掉（和别处弹窗一致）
+    guideMask.addEventListener("click", function (e) {
+      if (e.target === guideMask) closeGuide();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (guideMask.hidden) return;
+      if (e.key === "Escape") { closeGuide(); return; }
+      if (e.key === "ArrowRight" && guideIdx < GUIDE_STEPS.length - 1) { guideIdx++; guidePaint(); }
+      if (e.key === "ArrowLeft" && guideIdx > 0) { guideIdx--; guidePaint(); }
+    });
+
+    // ?guide=3 直接翻到第 3 页（投屏演示、截图用；不影响正常流程）
+    const guideWant = parseInt(_q.get("guide") || "0", 10);
+    if (guideWant >= 1 && guideWant <= GUIDE_STEPS.length) {
+      setTimeout(function () { openGuide(); guideIdx = guideWant - 1; guidePaint(); }, 200);
+    } else {
+      // 首次进入自动展示（投屏/回看报告的链接不打扰）
+      let guideSeen = null;
+      try { guideSeen = localStorage.getItem(GUIDE_KEY); } catch (e) {}
+      if (!guideSeen && _q.get("last") !== "1" && !_q.get("demo") && !_q.get("sample")) {
+        setTimeout(openGuide, 500);
+      }
+    }
+  }
+
 
   /* 刷新后回到上次那份报告。
      以前「当前报告」只存在内存变量里，一刷新右栏就是空白，看起来像报告丢了，

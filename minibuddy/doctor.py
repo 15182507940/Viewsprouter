@@ -34,7 +34,7 @@ def _w(text):
     n = 0
     for ch in str(text):
         n += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-    return str(text) + " " * max(0, 22 - n)
+    return str(text) + " " * max(2, 22 - n)
 
 
 def add(name, state, detail, fix=""):
@@ -175,6 +175,40 @@ def check_douyin():
     return True
 
 
+def check_office():
+    """Word / Excel / PPT 导出是不是真的能用：内存里各生成一份，校验是合法 zip 且含关键部件。
+
+    这一行以前直接照抄了 core 的结论——那不叫检查，绿了也可能是坏的导出。
+    现在真跑一次生成（不落盘、不占工作区），坏没坏当场看得出来。
+    """
+    import io
+    import zipfile
+    try:
+        pkg = os.path.join(ROOT, "minibuddy")
+        if pkg not in sys.path:
+            sys.path.insert(0, pkg)
+        from tools.export_docx import build_docx_bytes
+        from tools.make_table import build_xlsx_bytes
+        from tools.export_pptx import build_pptx_bytes, cover_slide
+
+        doc = zipfile.ZipFile(io.BytesIO(build_docx_bytes("# 体检\n\n- 一行正文\n")))
+        if "word/document.xml" not in doc.namelist():
+            raise RuntimeError("docx 缺 word/document.xml")
+        book = zipfile.ZipFile(io.BytesIO(build_xlsx_bytes(["列"], [["值"]])))
+        if "xl/worksheets/sheet1.xml" not in book.namelist():
+            raise RuntimeError("xlsx 缺 xl/worksheets/sheet1.xml")
+        slide = cover_slide("体检", "副标题", "0E7C66", "测试")
+        deck = zipfile.ZipFile(io.BytesIO(build_pptx_bytes([("cover", slide)], title="体检")))
+        if "ppt/presentation.xml" not in deck.namelist():
+            raise RuntimeError("pptx 缺 ppt/presentation.xml")
+    except Exception as e:
+        add("Word/Excel/PPT 导出", FAIL, "生成失败：%s: %s" % (type(e).__name__, e),
+            "确认 tools/ 下 export_docx.py、make_table.py、export_pptx.py 随包发出")
+        return False
+    add("Word/Excel/PPT 导出", OK, "docx / xlsx / pptx 均能生成（内存自测，不落盘）")
+    return True
+
+
 def main():
     quiet = "--quiet" in sys.argv
     if not quiet:
@@ -185,6 +219,7 @@ def main():
     check_port()
     check_bili_live()
     check_douyin()
+    office = check_office()
 
     if not quiet:
         print("\n逐项结果\n" + "-" * 54)
@@ -198,7 +233,7 @@ def main():
     matrix = [
         ("核心检测（读记录→五维指标→雷达图→报告）", core),
         ("智能分析（心理画像 / 破壁建议 / 对话追问）", core and smart),
-        ("Word / Excel 导出", core),
+        ("Word/Excel/PPT 导出", office),
         ("离线演示（不联网、不调模型）", core),
         ("B站采集", None),
         ("抖音实时采集", None),

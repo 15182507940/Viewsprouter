@@ -10,7 +10,7 @@ from .base import Tool
 
 class ComputeMetrics(Tool):
     name = "compute_metrics"
-    display_name = "计算六维指标"
+    display_name = "计算五维指标"
     category = "分析"
     description = "调用 C++ 引擎批量计算信息营养五维指标（信息熵/多样性/重复率/深夜占比/收藏率）"
     parameters = {

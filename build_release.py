@@ -249,6 +249,16 @@ def main():
                 full = os.path.join(base, f)
                 zf.write(full, os.path.join(NAME, os.path.relpath(full, OUT)))
     print("\n[√] %s  (%.1f MB)" % (zpath, os.path.getsize(zpath) / 1048576.0))
+
+    # 打完就清掉解包出来的中间目录：dist/ 里只留 zip，避免每次发版都多一份 1MB 的副本。
+    # 想保留就加 --keep（例如要进去检查某个文件）。
+    if ok and "--keep" not in sys.argv:
+        try:
+            shutil.rmtree(OUT)
+            print("[√] 已清理解包中间目录（dist 只留 zip；要保留请加 --keep）")
+        except OSError as e:
+            print("[!] 中间目录没删掉（不影响 zip）：%s" % e)
+
     print("\n发给别人时：让对方解压后双击「启动.bat」，"
           "第一次会装依赖；没有密钥就自动走离线演示。")
     return 0 if ok else 2

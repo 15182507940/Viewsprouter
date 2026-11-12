@@ -25,6 +25,7 @@
         </div>
       </div>
       <div class="topbar-right">
+        <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
         <span class="status-dot" id="statusDot"></span>
         <span class="status-text" id="statusText">先聊聊你的情况</span>
         <span class="badge" id="modeBadge">连接中…</span>
@@ -135,7 +136,7 @@
           <div class="dialog-input" id="dropZone">
             <div class="input-grip" title="拖动调整输入框高度" aria-hidden="true"></div>
             <div id="fileList" class="file-list"></div>
-            <textarea id="identityInput" rows="2" spellcheck="false" placeholder="说说你的情况，或者随时提问…"></textarea>
+            <textarea id="identityInput" rows="2" spellcheck="false" placeholder="说说你的情况，或者随时提问…也可以让我导出 Word / Excel"></textarea>
             <div class="input-actions">
               <input type="file" id="fileInput" multiple style="display:none">
               <input type="file" id="importInput" accept=".csv,.txt,.json" style="display:none">
@@ -235,6 +236,28 @@
           <button type="button" class="modal-btn primary" id="biliGoDy" hidden>开始采集（连接浏览器）</button>
         </div>
         <button type="button" class="modal-btn ghost" id="biliCancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新手引导：第一次进来自动弹出；关掉后可从右上角「? 使用说明」再打开 -->
+  <div class="modal-mask" id="guideMask" hidden>
+    <div class="modal guide-modal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+      <div class="guide-top">
+        <span class="guide-step-no" id="guideStepNo">1 / 5</span>
+        <button type="button" class="guide-x" id="guideClose" aria-label="关闭使用说明">×</button>
+      </div>
+      <div class="modal-title" id="guideTitle">先花一分钟，看清这里怎么用</div>
+      <div class="guide-body" id="guideBody"></div>
+      <div class="guide-foot">
+        <div class="guide-foot-left">
+          <div class="guide-dots" id="guideDots"></div>
+          <button type="button" class="guide-skip" id="guideSkip">跳过，直接使用</button>
+        </div>
+        <div class="guide-actions">
+          <button type="button" class="modal-btn ghost" id="guidePrev">上一步</button>
+          <button type="button" class="modal-btn primary" id="guideNext">下一步</button>
+        </div>
       </div>
     </div>
   </div>

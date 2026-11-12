@@ -8,6 +8,7 @@ _wt2
 # 运行产物
 minibuddy/.env
 minibuddy/workspace/
+minibuddy/logs/
 *.html.tmp
 cpp-engine/engine.exe
 cpp-engine/*.o

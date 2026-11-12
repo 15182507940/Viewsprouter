@@ -24,7 +24,7 @@ exit /b 1
 
 :step2
 echo.
-echo [2/3] 回归自检（33 项，约十几秒）
+echo [2/3] 回归自检（34 项，约十几秒）
 echo --------------------------------------------------
 pushd minibuddy
 python self_check.py

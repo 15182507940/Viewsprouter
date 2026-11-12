@@ -16,7 +16,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.getenv("PORT", "8000"))
-LOG = os.path.join(HERE, "backend.log")
+LOGDIR = os.path.join(HERE, "logs")
+LOG = os.path.join(LOGDIR, "backend.log")
+os.makedirs(LOGDIR, exist_ok=True)
 
 
 def port_open(port, timeout=0.4):

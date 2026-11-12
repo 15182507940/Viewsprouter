@@ -14,7 +14,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG = os.path.join(HERE, "backend.log")
+LOGDIR = os.path.join(HERE, "logs")
+LOG = os.path.join(LOGDIR, "backend.log")
+os.makedirs(LOGDIR, exist_ok=True)
 
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200

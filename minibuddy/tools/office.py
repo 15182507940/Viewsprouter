@@ -15,7 +15,8 @@ class WriteDocument(Tool):
     display_name = "写文档"
     category = "生成"
     needs = ("workspace",)
-    description = "创建文本文档并保存，支持 md/txt/csv/json/html 格式。返回文件名和下载链接。"
+    description = ("创建文本文档并保存，支持 md/txt/csv/json/html，以及代码文件（py/js/sh/css 等）。"
+                   "返回文件名和下载链接。")
     parameters = {
         "filename": {"type": "string", "description": "文件名（含扩展名，如 report.md）"},
         "content": {"type": "string", "description": "文件内容"},
@@ -64,7 +65,7 @@ class CreateSummary(Tool):
     display_name = "检测摘要"
     category = "生成"
     needs = ("workspace",)
-    description = "基于检测报告数据生成结构化摘要文档（Markdown），包含六维指标、心理画像、破壁方案。"
+    description = "基于检测报告数据生成结构化摘要文档（Markdown），包含五维指标、心理画像、破壁方案。"
     parameters = {
         "format": {"type": "string", "description": "输出格式：md 或 txt，默认 md"},
     }
@@ -90,21 +91,24 @@ class CreateSummary(Tool):
         metrics = metrics or {}
         resources = resources or []
         plan = plan or []
+        # 没有指标就别生成一份全 0 的摘要：宁可明确失败，也不交付假数据
+        if not metrics.get("total"):
+            return {"ok": False, "summary": "还没有可导出的检测结果，请先完成一次检测（或用 query_records 先查数据）。",
+                    "data": {}, "artifacts": []}
         ext = "txt" if format == "txt" else "md"
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
         lines = [
             f"# 信息茧房检测摘要 — {ts}",
             f"\n**用户身份**：{identity}\n",
-            "\n## 六维指标\n",
+            "\n## 五维指标\n",
             f"| 指标 | 数值 |",
             f"|------|------|",
             f"| 信息熵 | {metrics.get('entropy', 0):.2f} |",
             f"| 内容多样性 | {metrics.get('diversity', 0):.2f} |",
             f"| 重复率 | {metrics.get('repeat_rate', 0):.2f} |",
             f"| 深夜占比 | {metrics.get('night_ratio', 0):.2f} |",
-            f"| 看完率 | {metrics.get('finish_rate', 0):.2f} |",
-            f"| 收藏观看差 | {metrics.get('save_watch_gap', 0):.2f} |",
+            f"| 收藏率 | {metrics.get('save_rate', 0):.2f} |",
             f"| 总记录数 | {metrics.get('total', 0)} |",
             "\n## 心理画像\n",
             psych or "（暂无）",

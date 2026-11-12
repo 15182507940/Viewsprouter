@@ -121,7 +121,7 @@ python wait_port.py
 if errorlevel 1 goto bg_failed
 
 echo [OK] 后端已在后台运行: http://127.0.0.1:8000
-echo      日志: minibuddy\backend.log
+echo      日志: minibuddy\logs\backend.log
 echo      停止: 双击 停止服务.bat
 echo      想看实时打印: 双击 调试启动.bat
 ping -n 4 127.0.0.1 >nul
