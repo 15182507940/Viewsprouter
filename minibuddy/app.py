@@ -1,4 +1,4 @@
-"""MiniWorkBuddy 后端：Flask 路由层 + SSE 推送。
+"""Viewsprouter 后端：Flask 路由层 + SSE 推送。
 
 端点：
   POST /api/task          提交身份+数据源，返回 task_id
@@ -416,7 +416,7 @@ def _restore_last_samples():
 _restore_last_samples()
 
 PRIVACY_TEXT = (
-    "MiniWorkBuddy 隐私声明：\n"
+    "Viewsprouter 隐私声明：\n"
     "1. 仅分析你本人的信息摄入习惯，不收集/存储/传播他人数据。\n"
     "2. 数据仅在本地分析，检测完成后自动删除，不上传第三方。\n"
     "3. 推荐浏览器插件方式（数据本地处理），Cookie 方式风险自担。\n"
@@ -897,7 +897,7 @@ def _make_report_docx(meta, rid):
                             _dx_run(str(r.get("what", "")) + "（" + str(r.get("why", "")) + "）",
                                     size=21, color="555555")], after=40))
 
-    parts.append(_dx_p([_dx_run("MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
+    parts.append(_dx_p([_dx_run("Viewsprouter · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
                                 size=16, color="999999")], before=240))
     parts.append("</w:body>")
     doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -1596,7 +1596,7 @@ def _port_in_use(port):
     """探测本机端口是否已有服务在听（防止双开）。
 
     Windows 允许两个进程先后绑定同一端口而不报错（Werkzeug 未设独占标志），
-    两个 MiniWorkBuddy 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
+    两个 Viewsprouter 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
     「时好时坏、改了没生效」。启动前先探一下，直接拒绝双开。
     """
     import socket
@@ -1624,7 +1624,11 @@ def _startup_tool_check():
 
 
 # ---------------------------------------------------------------- 桌面快捷方式
-_SHORTCUT_NAME = "信息破茧.lnk"
+# 设计取舍：不做「启动时弹系统对话框问要不要建」。
+#   · 弹窗会和「零窗口静默启动 + 自动开浏览器」抢焦点，用户点一下先被问一句，体验是倒退的；
+#   · 拒绝标记要写进程序目录，解压到 Program Files 下写不进去，就会每次开机都问一遍。
+# 改成页面右上角一个按钮：想建就点，不想建就永远不打扰。代价是用户得自己看到它。
+_SHORTCUT_NAME = "View sprouter.lnk"   # 故意留一个空格：Windows 只在空格处换行，不加就是单行截断成 "Viewsprouter…"
 
 
 def _desktop_dir():
@@ -1643,57 +1647,131 @@ def _shortcut_path():
     return os.path.join(_desktop_dir(), _SHORTCUT_NAME)
 
 
+def _shortcut_target():
+    """快捷方式该指向什么：优先静默启动器（全程无黑框），没有才退回 run.bat。"""
+    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    silent = os.path.join(base, "启动.vbs")
+    return silent if os.path.exists(silent) else os.path.join(base, "run.bat")
+
+
+def _icon_path():
+    """嫩芽图标。源码目录和分发包里位置不一样，两处都找。"""
+    here = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    root = os.path.dirname(here)                            # 包根
+    for p in (os.path.join(root, "assets", "icon", "icon-N17.ico"),
+              os.path.join(here, "assets", "icon", "icon-N17.ico")):
+        if os.path.exists(p):
+            return p
+    return ""
+
+
+def _record_file():
+    """记录「上次把快捷方式指向了哪里」。
+
+    为什么不直接解析 .lnk：.lnk 是二进制 Shell Link 结构，解析它要写一堆偏移量；
+    用 PowerShell 读 COM 在这台机器上又拿不到返回（超时/编码问题）。
+    自己记一份 JSON 最省事：文件夹改名后当前位置和记录对不上，就能识别成「失效」。
+    """
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "Viewsprouter")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(d, "shortcut.json")
+
+
+def _load_record():
+    try:
+        with open(_record_file(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_record(lnk, target):
+    try:
+        with open(_record_file(), "w", encoding="utf-8") as f:
+            json.dump({"lnk": lnk, "target": target,
+                       "at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+                      f, ensure_ascii=False, indent=1)
+    except OSError as e:
+        print(f"[快捷方式] 记录写入失败（不影响使用）：{e}")
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(str(p or "")))
+
+
+# 改名前留下的桌面图标名。改名之后它们指向已不存在的路径，留着就是死链。
+_LEGACY_SHORTCUTS = ("信息破茧.lnk", "MiniWorkBuddy.lnk", "Viewsprout.lnk", "Viewsprouter.lnk")
+
+
+def _cleanup_legacy_shortcuts():
+    """只在用户主动创建/修复快捷方式时顺带清掉旧图标——不擅自动他的桌面。"""
+    desk = _desktop_dir()
+    for name in _LEGACY_SHORTCUTS:
+        p = os.path.join(desk, name)
+        if not os.path.exists(p):
+            continue
+        try:
+            os.remove(p)
+            print(f"[快捷方式] 已清理旧命名图标：{name}")
+        except OSError as e:
+            print(f"[快捷方式] 旧图标删不掉（不影响使用）：{name} {e}")
+
+
 def _make_shortcut():
     import subprocess
     base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    root = os.path.dirname(base)                            # 信息破茧/
-    # 优先指向静默启动器：全程无黑框；没有它才退回 run.bat
-    silent = os.path.join(base, "启动.vbs")
-    target = silent if os.path.exists(silent) else os.path.join(base, "run.bat")
-    icon = os.path.join(root, "assets", "icon", "icon-N17.ico")
-    if not os.path.exists(icon):
-        icon = target                                       # 图标缺失时兜底，不让创建失败
+    target = _shortcut_target()
+    icon = _icon_path() or target                          # 图标缺失就拿目标文件当图标，别让创建失败
+    lnk = _shortcut_path()
+    _cleanup_legacy_shortcuts()
     ps = ("$ws = New-Object -ComObject WScript.Shell; "
           "$s = $ws.CreateShortcut('{lnk}'); "
           "$s.TargetPath = '{tp}'; "
           "$s.WorkingDirectory = '{wd}'; "
           "$s.IconLocation = '{ic},0'; "
-          "$s.Description = '信息破茧 - 信息摄入分析'; "
-          "$s.Save()").format(lnk=_shortcut_path(), tp=target, wd=base, ic=icon)
+          "$s.Description = 'Viewsprouter - 信息摄入分析'; "
+          "$s.Save()").format(lnk=lnk.replace("'", "''"), tp=target.replace("'", "''"),
+                              wd=base.replace("'", "''"), ic=icon.replace("'", "''"))
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-Command", ps], check=True, timeout=30)
+                    "-Command", ps], check=True, timeout=30, capture_output=True)
+    _save_record(lnk, target)
+    print(f"[快捷方式] 已创建/更新 → {lnk}")
+    return lnk
 
 
-def _ask_desktop_shortcut():
-    """启动时问一次要不要建桌面快捷方式（图标为嫩芽版）。
+def _shortcut_state():
+    """桌面快捷方式的状态。
 
-    - 桌面上已有快捷方式：不再问
-    - 用户拒绝过（记录在 minibuddy/.shortcut_declined）：不再问
-    - 设了 MW_SKIP_SHORTCUT_ASK 环境变量：跳过（测试用）
+    missing 桌面上没有；stale 有但指向别处（工程文件夹被改名/移动过就是这种，
+    这个项目一天改一次名，所以必须能识别出来）；ok 指向当前这份。
     """
-    if os.getenv("MW_SKIP_SHORTCUT_ASK"):
-        return
-    if os.path.exists(_shortcut_path()):
-        return
-    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   ".shortcut_declined")):
-        return
+    lnk = _shortcut_path()
+    want = _shortcut_target()
+    if not (os.path.exists(lnk) and os.path.getsize(lnk) > 0):
+        return {"state": "missing", "lnk": lnk, "want": want}
+    rec = _load_record()
+    same = (_norm(rec.get("lnk")) == _norm(lnk) and _norm(rec.get("target")) == _norm(want))
+    return {"state": "ok" if same else "stale", "lnk": lnk, "want": want,
+            "recorded": rec.get("target", "")}
+
+
+@app.route("/api/shortcut")
+def shortcut_status():
+    return jsonify(_shortcut_state())
+
+
+@app.route("/api/shortcut", methods=["POST"])
+def shortcut_create():
     try:
-        import ctypes
-        MB_YESNO, MB_ICONQ, MB_TOPMOST, IDYES = 0x04, 0x40, 0x40000, 6
-        r = ctypes.windll.user32.MessageBoxW(
-            0, "要在桌面创建「信息破茧」的快捷方式吗？\n"
-               "（嫩芽图标，双击即可打开，不用再找文件夹）",
-            "信息破茧", MB_YESNO | MB_ICONQ | MB_TOPMOST)
-        if r == IDYES:
-            _make_shortcut()
-            print(f"[快捷方式] 已创建 → {_shortcut_path()}")
-        else:
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   ".shortcut_declined"), "w", encoding="utf-8") as f:
-                f.write("user declined\n")
+        _make_shortcut()
     except Exception as e:
-        print(f"[快捷方式] 处理失败（不影响启动）：{type(e).__name__}: {e}")
+        return jsonify({"ok": False, "error": "创建失败：%s" % e})
+    st = _shortcut_state()
+    return jsonify(dict(ok=(st["state"] == "ok"), **st))
 
 
 if __name__ == "__main__":
@@ -1708,11 +1786,10 @@ if __name__ == "__main__":
         print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
         print("    换端口启动：set PORT=8011")
         raise SystemExit(1)
-    print(f"MiniWorkBuddy 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
+    print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
     try:
         import webbrowser
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     except Exception:
         pass
-    threading.Timer(1.2, _ask_desktop_shortcut).start()   # 弹窗不阻塞服务启动
     app.run(host="127.0.0.1", port=port, threaded=True)

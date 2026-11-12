@@ -1,5 +1,5 @@
-// MiniWorkBuddy C++ 统计引擎
-// 读 CSV（9 列含表头）→ 算六维指标 → 吐 JSON 到 stdout
+// Viewsprouter C++ 统计引擎
+// 读 CSV（9 列含表头）→ 算五维指标 → 吐 JSON 到 stdout
 // 只用 C++ 标准库，不引第三方
 // 编译: g++ -O2 -std=c++17 main.cpp -o engine.exe
 // 调用: engine.exe < demo_cocoon.csv

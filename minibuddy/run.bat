@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
-title MiniWorkBuddy 信息茧房检测 Agent
+title Viewsprouter 信息茧房检测 Agent
 
 echo ============================================
-echo   MiniWorkBuddy 信息茧房检测 Agent
+echo   Viewsprouter 信息茧房检测 Agent
 echo   一键启动脚本
 echo ============================================
 echo.

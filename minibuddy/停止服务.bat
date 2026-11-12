@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title 停止 MiniWorkBuddy 后端
+title 停止 Viewsprouter 后端
 rem Background mode has no console to press Ctrl+C in, so here is a stop entry.
 cd /d "%~dp0"
 

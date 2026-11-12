@@ -224,5 +224,5 @@ class MakeReport(Tool):
 <p style="font-size:12px;color:#4b5563;margin:10px 0 4px">配套资源推荐：</p>
 <ul class="plan">{res_items}</ul>
 
-<div class="foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>
+<div class="foot">Viewsprouter · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>
 </div></body></html>""", meta

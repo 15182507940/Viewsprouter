@@ -1,4 +1,4 @@
-/* MiniWorkBuddy 信息茧房检测 Agent 前端
+/* Viewsprouter 信息茧房检测 Agent 前端
  * 有后端时用 SSE 接真实主循环；纯前端打开时降级 MOCK。
  */
 (function () {
@@ -66,14 +66,80 @@
     cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
+    deskBtn: $("deskBtn"),
   };
   let pendingFiles = [];
 
   if (ONLINE) {
     el.modeBadge.textContent = "已连接";
     fetch(API + "/api/task", { method: "OPTIONS" }).catch(() => {});
+    initDeskBtn();
   } else {
     el.modeBadge.textContent = "离线预览";
+  }
+
+  /* ================= 桌面快捷方式 =================
+     不放在启动时弹窗问（会跟自动打开的浏览器抢焦点，也打断静默启动），
+     而是顶栏一个按钮：需要才点。
+     状态有三种：没建 → “桌面图标”；建过但文件夹被改名/移动了 → “修复桌面图标”；
+     指向当前这份 → 直接隐藏，不占地方。 */
+  function initDeskBtn() {
+    const btn = el.deskBtn;
+    if (!btn) return;
+    let mode = "missing";
+
+    /* 三种状态都常驻显示，只有接口彻底挂掉才隐藏。
+       之前「已建好就隐藏」是错的：用户会以为根本没有这个功能——
+       他找不到入口，就是被这种「悄悄消失」坑的。 */
+    const paint = (state, busy) => {
+      if (busy) { btn.classList.remove("done"); btn.textContent = busy; return; }
+      mode = state;
+      btn.hidden = false;
+      btn.disabled = false;
+      btn.classList.toggle("done", state === "ok");
+      if (state === "ok") {
+        btn.textContent = "✓ 桌面图标";
+        btn.title = "桌面上已经有快捷方式了；点一下可以重建（比如文件夹又改名了）";
+      } else if (state === "stale") {
+        btn.textContent = "修复桌面图标";
+        btn.title = "文件夹位置变过了，点一下把快捷方式指到当前位置";
+      } else {
+        btn.textContent = "桌面图标";
+        btn.title = "在桌面创建一个打开本产品的快捷方式";
+      }
+    };
+
+    const refresh = () => {
+      fetch(API + "/api/shortcut")
+        .then((r) => r.json())
+        .then((d) => paint(d && d.state ? d.state : "missing"))
+        .catch(() => { btn.hidden = true; });
+    };
+
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      paint(mode, "创建中…");
+      fetch(API + "/api/shortcut", { method: "POST" })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d && d.ok) {
+            btn.textContent = "已放到桌面 ✓";
+            btn.classList.add("done");
+            setTimeout(() => paint("ok"), 2200);
+          } else {
+            paint(mode === "stale" ? "stale" : "missing", "创建失败");
+            btn.title = (d && d.error) || "创建失败，可能是权限或系统策略限制";
+            setTimeout(() => paint(mode), 2400);
+          }
+        })
+        .catch(() => {
+          paint("missing", "创建失败");
+          setTimeout(() => paint(mode), 2400);
+        });
+    });
+
+    refresh();
   }
 
   /* ================= 阶段控制 =================
@@ -316,7 +382,7 @@
     "📋 隐私声明与免责条款\n\n" +
     "1. 本工具仅用于分析你本人的信息摄入习惯，不收集、不存储、不传播他人数据。\n" +
     "2. 采集到的数据只在你自己电脑上分析；出报告后自动删除原始记录，只保留报告，不上传到任何第三方服务器。\n" +
-    "3. 推荐使用「浏览器插件」方式（数据在本地处理），Cookie 方式需你自行承担风险。\n" +
+    "3. 采集只读取你自己的观看记录，不读取私信、不关注他人账号、不改动你的账号。\n" +
     "4. 本工具不保存你的登录凭证，分析完毕即丢弃。\n" +
     "5. 你有权随时停止使用并要求删除数据。\n\n" +
     "点击「确定」表示你已阅读并同意以上条款。";
@@ -727,7 +793,7 @@
   }
 
   /* ---------- 采完立刻把浏览器还回本页 ----------
-     抖音会在你浏览器里另开标签页、B站插件在它自己的标签页里采集。
+     抖音会在你浏览器里另开标签页采集；B站是直连已登录的浏览器取数。
      跳到那边没问题，但不能把人扔在那儿：活干完（或干不成）马上切回来。 */
   let returningAt = 0;
   async function returnToApp(retry) {
@@ -753,7 +819,7 @@
     biliBtn.classList.add("active"); douyinBtn.classList.remove("active");
     openRangeModal("bili");
   });
-  /* ---------- 抖音扫码采集（浏览器插件协作） ---------- */
+  /* ---------- 抖音扫码采集（页面注入脚本协作） ---------- */
   const dyMask = $("dyMask"), dyQr = $("dyQr"), dyQrPh = $("dyQrPh");
   const dyTitle = $("dyTitle"), dySteps = $("dySteps");
   const dyCancel = $("dyCancel"), dyFallback = $("dyFallback");
@@ -787,13 +853,13 @@
       dyQrPh.textContent = s.error || s.message || "未知错误";
       dyFallback.hidden = false;
     }
-    // 迟迟等不到二维码：多半是没装采集助手
+    // 迟迟等不到二维码：多半是抖音页面还没跑采集脚本
     if (s.state === "waiting_qr" && dySecs > 22 && dyQr.hidden) {
       dyQrPh.textContent =
         "没有收到抖音的二维码。\n\n" +
-        "通常是浏览器里还没装「MiniWorkBuddy 数据采集助手」：\n" +
-        "点左栏「安装浏览器插件」→ 解压 → 扩展页加载已解压的文件夹 → 刷新抖音页重试。\n\n" +
-        "已经装了就关掉抖音标签页，重新点一次「抖音」。";
+        "最常见的原因是抖音页面还没跑采集脚本：\n" +
+        "在弹窗里点「复制采集脚本」→ 切到抖音页 → 按 F12 打开控制台 → 粘贴回车。\n\n" +
+        "另外确认抖音是登录状态；如果已经跑过脚本，关掉抖音页重新点一次「抖音」。";
       dyFallback.hidden = false;
     }
   }
@@ -810,7 +876,7 @@
       const s = await r.json();
       dyRender(s);
 
-      // 10 秒还没二维码 → 插件大概率没装，直接把备用路径摊开
+      // 10 秒还没二维码 → 采集脚本大概率还没跑，直接把备用路径摊开
       if (dySecs >= 10 && !s.qr && !dyAltOpened && s.state !== "ready" && s.state !== "error") {
         dyAltOpened = true;
         if (dyAltBody) dyAltBody.hidden = false;
@@ -819,7 +885,7 @@
           dyQrPh.textContent = "还没收到二维码";
         }
         if (dySteps) {
-          dySteps.textContent = "插件可能没装或没生效 —— 用下面那条路，不用装任何东西";
+          dySteps.textContent = "采集脚本可能还没跑 —— 用下面那条路，不用装任何东西";
         }
       }
 
@@ -1012,7 +1078,7 @@
     dyAltToggle.addEventListener("click", () => {
       dyAltBody.hidden = !dyAltBody.hidden;
       dyAltToggle.textContent = dyAltBody.hidden
-        ? "没装插件？点这里用另一条路"
+        ? "想自己跑一遍？点这里"
         : "收起";
     });
   }
@@ -1175,7 +1241,7 @@
   function pushMsg(who, text, typing) {
     const wrap = document.createElement("div");
     wrap.className = "msg " + who;
-    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "MiniWorkBuddy"}</div><p></p></div>`;
+    wrap.innerHTML = `<div class="msg-avatar">${who === "user" ? "你" : "BW"}</div><div class="msg-body"><div class="msg-name">${who === "user" ? "你" : "Viewsprouter"}</div><p></p></div>`;
     const pEl = wrap.querySelector("p");
     pEl.textContent = typing ? "思考中" : text;
     if (typing) pEl.classList.add("typing");
@@ -1468,7 +1534,7 @@
       <h4><span class="sec-no">2</span>数据画像</h4><table class="metrics">${rows}</table><p style="font-size:11.5px;color:#4b5563;margin-top:8px">品类：${dist}</p><p style="font-size:11.5px;color:#4b5563;margin-top:4px">判定：<b style="color:${s.verdict.tone==="good"?"#059669":"#d97706"}">${s.verdict.grade}</b>（${s.verdict.score}/100）</p>
       <h4><span class="sec-no">3</span>心理画像 <span style="font-size:9.5px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4><div class="insight"><span class="tag">AI 推断</span>${s.psych}</div>
       <h4><span class="sec-no">4</span>破壁方案</h4><ul class="plan">${plan}</ul><p style="font-size:11px;color:#4b5563;margin:10px 0 4px">配套资源：</p><ul class="plan">${res}</ul>
-      <div class="sheet-foot">MiniWorkBuddy · 演示数据（内置样例，非真实记录）</div>`;
+      <div class="sheet-foot">Viewsprouter · 演示数据（内置样例，非真实记录）</div>`;
     el.reportArea.innerHTML=""; el.reportArea.appendChild(sheet);
   }
   function downloadMockReport(s) {
@@ -1932,7 +1998,7 @@
   /* 流式对话：逐帧读 SSE，边收边渲染。
      不用 EventSource：它只能 GET，发不了消息体；这里用 fetch + ReadableStream 手动解帧。 */
   async function chatStream(payload, onDelta, onTool) {
-    console.log("[MiniWorkBuddy] → POST /api/chat/stream（流式）");
+    console.log("[Viewsprouter] → POST /api/chat/stream（流式）");
     const r = await fetch(API + "/api/chat/stream", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

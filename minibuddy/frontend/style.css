@@ -1,5 +1,5 @@
 /* ============================================================
-   MiniWorkBuddy · 亮色主题
+   Viewsprouter · 亮色主题
    布局分三阶段（.app[data-phase]）：
      intake  → 对话大、流程隐藏、报告不占位
      running → 流程大、对话缩小、报告仍隐藏
@@ -871,6 +871,24 @@ body {
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .guide-open:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* 桌面快捷方式按钮：平时不出现，只有「没建」或「建过但失效」时才显示。
+   用虚线边框表达「这一步还没做完」，跟「? 使用说明」区分开。 */
+.desk-btn {
+  border-style: dashed;
+  color: var(--accent);
+  background: #fff;
+}
+.desk-btn:hover { border-style: solid; }
+.desk-btn[disabled] { cursor: default; opacity: 0.75; }
+/* 已经建好：变灰但仍留在原位——悄悄消失会让用户以为没这个功能 */
+.desk-btn.done {
+  border-style: solid;
+  color: var(--muted);
+  background: #f7faf9;
+  border-color: var(--line);
+}
+.desk-btn.done:hover { color: var(--accent); border-color: var(--accent); background: #fff; }
 
 .modal.guide-modal {
   width: min(480px, calc(100vw - 40px));
