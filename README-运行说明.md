@@ -193,3 +193,13 @@ Viewsprouter/
 ```
 
 约定：**根目录只放入口和目录，零散文件一律归到 `docs/` 或 `minibuddy/tests/`**。
+
+---
+
+## 九、关于开发过程笔记与第三方工具
+
+本仓库历史中的 `demo/.workbuddy/memory/` 是 2026 年 10 月下旬的**开发过程笔记**，记录当时的调研与方案讨论，不是产品代码。笔记里提到的 `DouyinDataReview` 是第三方开源 Electron 工具，仅用于了解抖音导出数据的字段格式；**最终产品没有集成它，也没有复制它的代码或把它列入依赖**。
+
+产品源码为自研：规划—执行主循环、工具链、C++ 统计引擎、Flask 后端与前端都在本仓库内；`minibuddy/requirements.txt` 只有 flask / openai / python-dotenv / requests 四项，未使用 LangChain、AutoGen、CrewAI 等编排框架。
+
+历史中 `新增工具/` 目录下的采集样例数据与第三方工具文件**未纳入本仓库**，仓库内只保留对上述调研过程的文字记录。密钥、本机绝对路径与个人观看数据同样不在仓库中。
