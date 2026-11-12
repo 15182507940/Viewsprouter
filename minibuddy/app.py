@@ -1623,6 +1623,79 @@ def _startup_tool_check():
         print(f"[工具] 启动自检失败（不影响启动）：{type(e).__name__}: {e}")
 
 
+# ---------------------------------------------------------------- 桌面快捷方式
+_SHORTCUT_NAME = "信息破茧.lnk"
+
+
+def _desktop_dir():
+    """桌面真实位置（兼容 OneDrive 重定向）。"""
+    home = os.path.expanduser("~")
+    for p in (os.path.join(home, "Desktop"),
+              os.path.join(home, "OneDrive", "Desktop"),
+              os.path.join(home, "OneDrive", "桌面"),
+              os.path.join(home, "桌面")):
+        if os.path.isdir(p):
+            return p
+    return os.path.join(home, "Desktop")
+
+
+def _shortcut_path():
+    return os.path.join(_desktop_dir(), _SHORTCUT_NAME)
+
+
+def _make_shortcut():
+    import subprocess
+    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    root = os.path.dirname(base)                            # 信息破茧/
+    # 优先指向静默启动器：全程无黑框；没有它才退回 run.bat
+    silent = os.path.join(base, "启动.vbs")
+    target = silent if os.path.exists(silent) else os.path.join(base, "run.bat")
+    icon = os.path.join(root, "assets", "icon", "icon-N17.ico")
+    if not os.path.exists(icon):
+        icon = target                                       # 图标缺失时兜底，不让创建失败
+    ps = ("$ws = New-Object -ComObject WScript.Shell; "
+          "$s = $ws.CreateShortcut('{lnk}'); "
+          "$s.TargetPath = '{tp}'; "
+          "$s.WorkingDirectory = '{wd}'; "
+          "$s.IconLocation = '{ic},0'; "
+          "$s.Description = '信息破茧 - 信息摄入分析'; "
+          "$s.Save()").format(lnk=_shortcut_path(), tp=target, wd=base, ic=icon)
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-Command", ps], check=True, timeout=30)
+
+
+def _ask_desktop_shortcut():
+    """启动时问一次要不要建桌面快捷方式（图标为嫩芽版）。
+
+    - 桌面上已有快捷方式：不再问
+    - 用户拒绝过（记录在 minibuddy/.shortcut_declined）：不再问
+    - 设了 MW_SKIP_SHORTCUT_ASK 环境变量：跳过（测试用）
+    """
+    if os.getenv("MW_SKIP_SHORTCUT_ASK"):
+        return
+    if os.path.exists(_shortcut_path()):
+        return
+    if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   ".shortcut_declined")):
+        return
+    try:
+        import ctypes
+        MB_YESNO, MB_ICONQ, MB_TOPMOST, IDYES = 0x04, 0x40, 0x40000, 6
+        r = ctypes.windll.user32.MessageBoxW(
+            0, "要在桌面创建「信息破茧」的快捷方式吗？\n"
+               "（嫩芽图标，双击即可打开，不用再找文件夹）",
+            "信息破茧", MB_YESNO | MB_ICONQ | MB_TOPMOST)
+        if r == IDYES:
+            _make_shortcut()
+            print(f"[快捷方式] 已创建 → {_shortcut_path()}")
+        else:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   ".shortcut_declined"), "w", encoding="utf-8") as f:
+                f.write("user declined\n")
+    except Exception as e:
+        print(f"[快捷方式] 处理失败（不影响启动）：{type(e).__name__}: {e}")
+
+
 if __name__ == "__main__":
     _startup_tool_check()
     port = int(os.getenv("PORT", 8000))
@@ -1641,4 +1714,5 @@ if __name__ == "__main__":
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
     except Exception:
         pass
+    threading.Timer(1.2, _ask_desktop_shortcut).start()   # 弹窗不阻塞服务启动
     app.run(host="127.0.0.1", port=port, threaded=True)
