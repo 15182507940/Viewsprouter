@@ -20,7 +20,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ENGINE = os.path.join(ROOT, "cpp-engine", "engine.exe")
 SAMPLE = os.path.join(ROOT, "samples", "demo_cocoon.csv")
-ENV_FILE = os.path.join(HERE, ".env")
+# 钥匙只在工程目录之外的用户目录里，绝不从工程内 .env 读
+ENV_FILE = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                        "Viewsprouter", "key.env")
+EXAMPLE_FILE = os.path.join(HERE, "key.env.example")
 PORT = int(os.getenv("PORT", "8000"))
 
 OK, WARN, BAD, INFO = "✓", "△", "✗", "·"
@@ -121,25 +124,24 @@ def check_data():
 
 
 def check_key():
-    """有没有大模型密钥，决定「智能分析」是不是真的智能。"""
-    mock = os.getenv("MOCK_MODE", "").lower() == "true"
-    if mock:
-        add("大模型密钥", INFO, "MOCK_MODE=true（离线演示，不调模型）")
-        return False
+    """有没有大模型钥匙。只显示「有/无」，绝不回显 key 的任何内容。"""
+    if os.getenv("DEEPSEEK_API_KEY", "").strip():
+        add("大模型钥匙", OK, "已配置（来自环境变量）")
+        return True
     if not os.path.exists(ENV_FILE):
-        add("大模型密钥", WARN, "没有 .env",
-            "复制 .env.example 为 .env 并填 DEEPSEEK_API_KEY；不填则智能分析退化为模板")
+        add("大模型钥匙", WARN, "没有钥匙文件（软件会全锁死）",
+            r"把 key.env.example 复制到 %APPDATA%\Viewsprouter\key.env 并填入自己的 key")
         return False
     txt = io.open(ENV_FILE, encoding="utf-8", errors="ignore").read()
     key = ""
     for line in txt.splitlines():
         if line.strip().startswith("DEEPSEEK_API_KEY="):
             key = line.split("=", 1)[1].strip()
-    if not key or "在此填入" in key or key.endswith("***"):
-        add("大模型密钥", WARN, ".env 里密钥为空或仍是占位符",
-            "填真实 DEEPSEEK_API_KEY（你的 key 不要发给别人，让对方自己填）")
+    if not key or "在此填入" in key or "在此" in key or key.endswith("***"):
+        add("大模型钥匙", WARN, "钥匙文件里密钥为空或仍是占位符（软件会全锁死）",
+            "填入自己的 DEEPSEEK_API_KEY 后重启；钥匙不要发给任何人")
         return False
-    add("大模型密钥", OK, "已配置（%s…）" % key[:6])
+    add("大模型钥匙", OK, "已配置（钥匙文件有效，内容不显示）")
     return True
 
 
@@ -231,10 +233,9 @@ def main():
     # ---- 功能可用性矩阵：把「缺什么」翻译成「哪个功能没了」 ----
     print("\n功能可用性\n" + "-" * 54)
     matrix = [
-        ("核心检测（读记录→五维指标→雷达图→报告）", core),
+        ("核心检测（读记录→五维指标→雷达图→报告）", core and smart),
         ("智能分析（心理画像 / 破壁建议 / 对话追问）", core and smart),
-        ("Word/Excel/PPT 导出", office),
-        ("离线演示（不联网、不调模型）", core),
+        ("Word/Excel/PPT 导出", office and smart),
         ("B站采集", None),
         ("抖音实时采集", None),
     ]
@@ -245,12 +246,15 @@ def main():
 
     print()
     if not core:
-        print("结论：核心链路跑不通 —— 上面标 ✗ 的项必须修完，否则对方看到的是「没功能」。")
+        print("结论：核心链路跑不通 —— 上面标 ✗ 的项必须修完。")
         return 1
     if not smart:
-        print("结论：能演示，但「智能分析」会退化成模板/离线数据。要真分析就把 .env 填上。")
+        print("结论：没有钥匙，软件打开后所有功能锁定（弹窗不可关闭、不能出报告）。")
+        print(r"      按 key.env.example 说明把钥匙放到 %APPDATA%\Viewsprouter\key.env 后重启。")
+        print("      发干净包给别人时这是正常状态，不是故障。")
         return 0
-    print("结论：本机功能齐全，可以直接打分发包（python build_release.py）。")
+    print("结论：AI 已就绪，本机功能齐全。")
+    print("      注意：钥匙在本机 %APPDATA%\\Viewsprouter\\key.env，不随源码发出去。")
     return 0
 
 

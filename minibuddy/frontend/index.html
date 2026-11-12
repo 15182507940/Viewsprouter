@@ -7,6 +7,75 @@
   <link rel="stylesheet" href="style.css?v=202611081300">
 </head>
 <body>
+  <!-- 无钥匙全锁死：默认可见、纯 HTML + 内联样式，不依赖 JS 加载。
+       没有关闭按钮；只有 app.js 收到 /api/ai-status 的 ai_ready=true、
+       或弹窗内填 key 经 /api/activate-key 真实验证通过后才解锁。
+       即使有人 F12 删掉这个 DOM，后端 before_request 仍会拒绝所有 /api/*。 -->
+  <div id="aiLockOverlay" role="alertdialog" aria-modal="true" aria-labelledby="aiLockTitle"
+       style="position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;
+              justify-content:center;padding:24px;background:rgba(15,23,42,.72);
+              font-family:'PingFang SC','Microsoft YaHei',sans-serif;">
+    <div style="width:100%;max-width:460px;background:#fff;border-radius:14px;
+                padding:28px 30px 26px;box-shadow:0 24px 60px rgba(0,0,0,.3);
+                color:#1f2937;text-align:left;">
+      <div style="font-size:12px;letter-spacing:.14em;color:#0f8f7e;font-weight:700;margin-bottom:10px;">
+        VIEWSPROUTER · 启动检查
+      </div>
+      <h2 id="aiLockTitle" style="margin:0 0 12px;font-size:22px;color:#111827;">没有接入 API</h2>
+      <p style="margin:0 0 14px;font-size:14px;line-height:1.8;color:#4b5563;">
+        本产品需要大模型 API key 才能运行。当前未检测到钥匙，<b style="color:#b45309;">所有功能已锁定</b>，
+        不能采集、不能检测、不能生成报告。
+      </p>
+      <!-- 填 key 激活：后端先验证（真调一次 DeepSeek），通过才写钥匙文件并解锁 -->
+      <div style="background:#f6f8fb;border:1px solid #e5e7eb;border-left:3px solid #0f8f7e;
+                  border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.7;color:#374151;">
+        <label for="aiKeyInput" style="display:block;font-weight:600;margin-bottom:6px;">
+          粘贴你的 DeepSeek API key 激活
+        </label>
+        <div style="display:flex;gap:8px;margin-bottom:6px;">
+          <input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false"
+                 placeholder="sk-…（platform.deepseek.com 申请）"
+                 style="flex:1;min-width:0;padding:8px 10px;border:1px solid #d1d5db;border-radius:6px;
+                        font-size:13px;font-family:Consolas,monospace;color:#111827;background:#fff;">
+          <button type="button" id="aiKeySubmit"
+                  style="flex-shrink:0;padding:8px 16px;border:0;border-radius:6px;cursor:pointer;
+                         background:#0f8f7e;color:#fff;font-size:13px;font-weight:600;">验证并激活</button>
+        </div>
+        <div id="aiKeyMsg" role="status" style="min-height:18px;font-size:12px;line-height:1.6;color:#b45309;"></div>
+        <div style="font-size:12px;color:#9ca3af;line-height:1.7;">
+          key 会先经 DeepSeek 真实验证，<b>验证通过才保存</b>并解锁；失败则不会保存任何内容。
+          没有账号？到 <a href="https://platform.deepseek.com" target="_blank" rel="noopener"
+          style="color:#0f8f7e;">platform.deepseek.com</a> 免费申请。
+        </div>
+      </div>
+      <!-- 一键打开钥匙目录 + 重新检测：放弹窗正面（不折叠），手动放文件 / 查看钥匙都在这 -->
+      <div style="margin-top:12px;display:flex;align-items:center;gap:10px;">
+        <button type="button" id="aiKeyOpenFolder"
+                style="flex-shrink:0;padding:7px 14px;border:1px solid #d1d5db;border-radius:6px;cursor:pointer;
+                       background:#fff;color:#374151;font-size:12.5px;">📂 打开钥匙目录</button>
+        <button type="button" id="aiKeyReload"
+                style="flex-shrink:0;padding:7px 14px;border:1px solid #0f8f7e;border-radius:6px;cursor:pointer;
+                       background:#fff;color:#0f8f7e;font-size:12.5px;font-weight:600;">↻ 我已放好，重新检测</button>
+        <span id="aiKeyReloadMsg" style="font-size:12px;color:#9ca3af;line-height:1.5;">
+          放好 key.env 后点右边按钮，无需重启</span>
+      </div>
+      <details style="margin-top:12px;font-size:12px;color:#6b7280;">
+        <summary style="cursor:pointer;user-select:none;">手动放钥匙文件的步骤（适合批量部署）</summary>
+        <div style="background:#f6f8fb;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;
+                    font-size:13px;line-height:1.9;color:#374151;margin-top:8px;">
+          点上面的「📂 打开钥匙目录」，把
+          <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">minibuddy\key.env.example</code>
+          复制进去，改名为 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">key.env</code>，
+          用记事本把 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">DEEPSEEK_API_KEY=</code>
+          后面填成你自己的 key，保存后点「↻ 我已放好，重新检测」即可解锁（不用重启软件）。
+        </div>
+      </details>
+      <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;line-height:1.7;">
+        出于安全，软件本身不内置任何密钥，钥匙文件也不随安装包分发。<br>
+        不使用本产品请直接关闭本窗口。
+      </p>
+    </div>
+  </div>
   <div class="app" data-phase="intake">
     <header class="topbar">
       <div class="brand">
@@ -27,6 +96,8 @@
       <div class="topbar-right">
         <button type="button" class="guide-open desk-btn" id="deskBtn" hidden
                 title="在桌面创建一个打开本产品的快捷方式">桌面图标</button>
+        <button type="button" class="guide-open" id="keyFolderBtn"
+                title="打开本机钥匙目录（%APPDATA%\Viewsprouter）">📂 钥匙</button>
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
         <div class="layout-wrap">
           <button type="button" class="guide-open" id="layoutBtn" title="自由调整各个板块的大小"
@@ -313,7 +384,7 @@
     </div>
   </div>
 
-  <script src="motion.js?v=202611081300"></script>
-  <script src="app.js?v=202611081300"></script>
+  <script src="motion.js?v=202611092057"></script>
+  <script src="app.js?v=202611092057"></script>
 </body>
 </html>

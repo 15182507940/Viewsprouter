@@ -24,7 +24,7 @@
     cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
-    deskBtn: $("deskBtn"),
+    deskBtn: $("deskBtn"), keyFolderBtn: $("keyFolderBtn"),
     layoutBtn: $("layoutBtn"), layoutMenu: $("layoutMenu"),
     sideToggleBtn: $("sideToggleBtn"), layoutResetBtn: $("layoutResetBtn"),
   };
@@ -42,6 +42,171 @@
     initDeskBtn();
   } else {
     el.modeBadge.textContent = "离线预览";
+  }
+
+  /* ================= 启动钥匙检查：没有 API 就全锁死 =================
+     遮罩在 index.html 里默认可见（不依赖本文件是否加载成功）。这里只在
+     后端 /api/ai-status 明确返回 ai_ready=true 时才解锁，任何异常都保持锁死。
+     锁死页里也可以直接填 key：走 /api/activate-key 先验证后解锁。
+     后端 before_request 另有一道独立拦截，删掉 DOM 也调不动 /api/*。 */
+  (function initAiGate() {
+    const overlay = $("aiLockOverlay");
+    const appEl = document.querySelector(".app");
+    if (!overlay) return;
+    let unlocked = false;
+
+    // 解锁动作：解锁成功（启动检查通过 / 填 key 激活成功）共用这一段
+    const unlockUi = () => {
+      unlocked = true;
+      if (el.modeBadge) el.modeBadge.textContent = "已连接";
+      if (appEl) {
+        appEl.removeAttribute("inert");
+        appEl.removeAttribute("aria-hidden");
+        appEl.style.pointerEvents = "";
+        appEl.style.userSelect = "";
+      }
+      overlay.remove();
+    };
+
+    const lockNow = () => {
+      if (appEl) {
+        appEl.setAttribute("inert", "");           // 整块界面不可聚焦、不可点击
+        appEl.setAttribute("aria-hidden", "true");
+        appEl.style.pointerEvents = "none";
+        appEl.style.userSelect = "none";
+      }
+      if (el.modeBadge) el.modeBadge.textContent = "未接入 API";
+      // 遮罩本身没有任何关闭入口；这里再挡掉 ESC / 回车 / 空格，避免误以为能关。
+      // 例外：事件源在激活表单里（输入框/按钮）要放行，否则回车提交会被这里拦死。
+      window.addEventListener("keydown", (e) => {
+        if (unlocked) return;
+        const t = e.target;
+        const inForm = !!(t && (t.id === "aiKeyInput" || t.id === "aiKeySubmit" ||
+                                t.id === "aiKeyOpenFolder" || t.id === "aiKeyReload"));
+        if (!inForm && (e.key === "Escape" || e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
+    };
+    lockNow();
+
+    // 防 F12 手动删遮罩：被移走就立刻放回去（后端仍独立锁着，双保险）
+    try {
+      new MutationObserver(() => {
+        if (!unlocked && overlay.parentNode !== document.body) {
+          document.body.insertBefore(overlay, document.body.firstChild);
+        }
+      }).observe(document.body, { childList: true });
+    } catch (e) { /* 老浏览器不支持就只靠后端拦截 */ }
+
+    if (!ONLINE) return;                 // file:// 直接打开也保持锁死
+
+    /* ---- 弹窗内「↻ 我已放好，重新检测」：手放 key.env 后无重启解锁 ---- */
+    const reloadBtn = $("aiKeyReload"), reloadMsg = $("aiKeyReloadMsg");
+    if (reloadBtn) {
+      reloadBtn.addEventListener("click", async () => {
+        reloadBtn.disabled = true;
+        if (reloadMsg) { reloadMsg.textContent = "正在重新检测…"; reloadMsg.style.color = "#9ca3af"; }
+        try {
+          const r = await fetch(API + "/api/reload-key", { method: "POST" });
+          const d = await r.json().catch(() => null);
+          if (d && d.ok && d.ai_ready) {
+            if (reloadMsg) { reloadMsg.textContent = "检测到钥匙"; reloadMsg.style.color = "#0f8f7e"; }
+            unlockUi();
+            return;
+          }
+          if (reloadMsg) { reloadMsg.textContent = (d && d.message) || "没检测到有效钥匙"; reloadMsg.style.color = "#b45309"; }
+        } catch (e) {
+          if (reloadMsg) { reloadMsg.textContent = "连不上本机服务，请确认由 启动.bat 打开"; reloadMsg.style.color = "#b45309"; }
+        }
+        reloadBtn.disabled = false;      // 失败才恢复按钮；成功已整页解锁
+      });
+    }
+
+    /* ---- 弹窗内「📂 打开钥匙目录」：借后端打开本机文件夹 ---- */
+    const openFolderBtn = $("aiKeyOpenFolder");
+    if (openFolderBtn) {
+      openFolderBtn.addEventListener("click", async () => {
+        openFolderBtn.disabled = true;
+        try {
+          const r = await fetch(API + "/api/open-key-folder", { method: "POST" });
+          const d = await r.json().catch(() => null);
+          if (!d || !d.ok) setMsg((d && d.message) || "打开失败，请手动前往 %APPDATA%\\Viewsprouter");
+        } catch (e) { /* 打不开也不阻塞激活主流程 */ }
+        openFolderBtn.disabled = false;
+      });
+    }
+
+    /* ---- 弹窗内「填 key 激活」：先验证再解锁，失败留在锁死页 ---- */
+    const keyInput = $("aiKeyInput"), keyBtn = $("aiKeySubmit"), keyMsg = $("aiKeyMsg");
+    if (keyInput && keyBtn && keyMsg) {
+      const setMsg = (text, isErr) => {
+        keyMsg.textContent = text || "";
+        keyMsg.style.color = isErr === false ? "#0f8f7e" : "#b45309";
+      };
+      const submit = async () => {
+        const key = keyInput.value.trim();
+        if (!key) { setMsg("请先粘贴你的 API key"); keyInput.focus(); return; }
+        keyBtn.disabled = true;
+        keyInput.disabled = true;
+        setMsg("正在向 DeepSeek 验证…（几秒钟）");
+        try {
+          const r = await fetch(API + "/api/activate-key", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key }),
+          });
+          const d = await r.json().catch(() => null);
+          if (r.ok && d && d.ok && d.ai_ready) {
+            setMsg("验证通过，已解锁", false);
+            unlockUi();                     // 与启动检查同一套解锁动作
+          } else if (d && d.ok && !d.ai_ready) {
+            // 极少见：写盘成功但本进程没读到，重启兜底
+            setMsg("已保存钥匙，请关闭本软件后重新打开", false);
+          } else {
+            setMsg((d && d.message) || "验证未通过，请检查 key 后重试");
+          }
+        } catch (e) {
+          setMsg("网络错误：连不上本机验证服务，请确认软件由 启动.bat/启动.vbs 打开");
+        } finally {
+          keyBtn.disabled = false;
+          keyInput.disabled = false;
+        }
+      };
+      keyBtn.addEventListener("click", submit);
+      keyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submit(); }
+      });
+    }
+
+    fetch(API + "/api/ai-status", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d || !d.ai_ready) return;  // 没钥匙：什么都不做，遮罩留着（弹窗内可激活）
+        unlockUi();
+      })
+      .catch(() => {});                // 后端没连上：同样保持锁死
+  })();
+
+  /* ================= 主界面「📂 钥匙」按钮 =================
+     借后端打开本机钥匙目录：查看/手动编辑 key.env、排查「明明配了却没解锁」。
+     掉线时把失败原因写在按钮 title 上，不弹窗打断。 */
+  if (el.keyFolderBtn) {
+    el.keyFolderBtn.addEventListener("click", async () => {
+      const btn = el.keyFolderBtn;
+      btn.disabled = true;
+      const old = btn.title;
+      try {
+        const r = await fetch(API + "/api/open-key-folder", { method: "POST" });
+        const d = await r.json().catch(() => null);
+        if (d && !d.ok) btn.title = d.message || "打开失败";
+      } catch (e) {
+        btn.title = "连不上后端，无法打开钥匙目录";
+      }
+      btn.disabled = false;
+      setTimeout(() => { btn.title = old; }, 4000);
+    });
   }
 
   /* ================= 桌面快捷方式 =================

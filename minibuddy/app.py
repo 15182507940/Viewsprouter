@@ -21,12 +21,51 @@ import threading
 import datetime
 import tempfile
 
+import requests
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify, Response, send_from_directory
 
-load_dotenv()
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+# ---------------------------------------------------------------------------
+# 钥匙：只从「工程目录之外」的用户目录读取，绝不在工程里找 .env。
+# 这样整个工程目录可以随便打包、随便传、随便 git add，都带不走密钥。
+# 环境变量 DEEPSEEK_API_KEY 优先级更高（自己写测试/别人填自己的 key 用），
+# load_dotenv(override=False) 保证它不会被文件覆盖。
+# ---------------------------------------------------------------------------
+def _key_file():
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Viewsprouter", "key.env")
+
+
+KEY_FILE = _key_file()
+PLACEHOLDER = ("sk-在此", "在此填入", "your-key", "yourkey", "***")
+
+
+def _load_key_file():
+    """显式加载单一路径；不再用无参 load_dotenv()（那会从运行目录向上翻 .env）。"""
+    try:
+        if os.path.isfile(KEY_FILE):
+            load_dotenv(KEY_FILE, override=False)
+    except Exception:
+        pass
+
+
+def api_key():
+    """返回可用的 key；空 / 占位符一律视为没有。绝不打印、绝不回显。"""
+    k = (os.getenv("DEEPSEEK_API_KEY") or "").strip().strip('"\'')
+    if not k or any(p in k for p in PLACEHOLDER):
+        return ""
+    return k
+
+
+def ai_ready():
+    """有没有可用的大模型凭据——决定软件是「可用」还是「全锁死」。"""
+    return bool(api_key())
+
+
+_load_key_file()
 sys.path.insert(0, HERE)
 
 from agent.llm import LLM
@@ -50,7 +89,14 @@ from tools.answer import AnswerUser, AskUser
 SAMPLES = {}
 WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
-MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
+
+# MOCK 只给本地 tests/ 与 self_check.py 用：必须同时满足
+#   ① 源码树里有 .devmode 标记（该文件不进 git、不进发布包）
+#   ② 显式设了 MOCK_MODE=true
+# 发布包里没有 .devmode，所以别人就算设 MOCK_MODE=true 也绕不过「无钥匙全锁死」。
+DEV_MARK = os.path.join(HERE, ".devmode")
+MOCK_MODE = (os.path.isfile(DEV_MARK)
+             and os.getenv("MOCK_MODE", "false").lower() == "true")
 
 
 # 时间范围裁剪产生的副本：{源}_last{N}d.csv
@@ -326,6 +372,167 @@ def _write_bili_csv(rows):
 
 
 app = Flask(__name__, static_folder="frontend", static_url_path="")
+
+
+# ---------------------------------------------------------------------------
+# 无钥匙全锁死：只要没有可用的 API key，所有干活接口一律拒绝。
+# 前端的不可关闭弹窗只是「看得见的拒绝」，真正的锁在这里 ——
+# 否则按 F12 删掉遮罩 DOM 就能绕过。静态资源与下面两个查询接口放行：
+#   /api/ai-status  前端查状态（用来决定要不要显示弹窗）
+#   /api/alive      心跳（不干活，放行以免控制台刷错误）
+#   /api/activate-key 锁死弹窗里填 key 激活：先真实验证，通过才写钥匙文件
+#   /api/open-key-folder 打开钥匙目录（锁死态也要能开，否则按钮调不到）
+#   /api/reload-key   手动放好 key.env 后重读钥匙文件，读到就当场解锁
+# ---------------------------------------------------------------------------
+_GATE_ALLOW = {"/api/ai-status", "/api/alive", "/api/activate-key", "/api/open-key-folder", "/api/reload-key"}
+
+
+@app.before_request
+def _lock_gate():
+    if ai_ready() or MOCK_MODE:
+        return None
+    path = request.path or ""
+    if not path.startswith("/api/") or path in _GATE_ALLOW:
+        return None
+    return jsonify({
+        "ok": False, "locked": True,
+        "message": "没有接入 API：需要本机钥匙文件才能使用，所有功能已锁定",
+    }), 403
+
+
+@app.route("/api/ai-status")
+def api_ai_status():
+    """只回报有/无，绝不回显 key 的任何内容。"""
+    ready = ai_ready() or MOCK_MODE
+    return jsonify({
+        "ai_ready": ready,
+        "locked": not ready,
+        "key_path_hint": r"%APPDATA%\Viewsprouter\key.env",
+        "message": "" if ready else "没有检测到钥匙文件，请放入你自己的 API key 后重启软件",
+    })
+
+
+# ---------------------------------------------------------------------------
+# 激活接口：锁死弹窗里填 key → 先真实验证 → 通过才写入钥匙文件并解锁。
+# 安全设计：
+#   1. 验证不通过，key 绝不落盘（留在内存里，请求结束就丢）
+#   2. 验证走 DeepSeek 免费接口 GET /models（一次 GET，不产生对话计费）
+#   3. 任何响应（成功/失败）都绝不回显 key 本体，只回报结论
+#   4. 锁死态下本接口也在 _GATE_ALLOW 白名单里，否则弹窗根本调不到它
+# ---------------------------------------------------------------------------
+_KEY_RE = re.compile(r"^sk-[A-Za-z0-9]{20,}$")
+
+
+def _verify_key_remote(key, timeout=12):
+    """拿 key 真实调一次 DeepSeek，返回 (ok, 用户可读的失败原因)。
+    成功与否都不打印、不记录 key 本体。"""
+    base = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+    try:
+        resp = requests.get(
+            base + "/models",
+            headers={"Authorization": "Bearer " + key},
+            timeout=timeout,
+        )
+    except requests.exceptions.Timeout:
+        return False, "验证超时：连不上 DeepSeek（检查网络后重试）"
+    except requests.exceptions.RequestException:
+        return False, "网络错误：无法连接 DeepSeek 验证服务，请检查本机网络"
+
+    if resp.status_code == 200:
+        return True, ""
+    if resp.status_code == 401:
+        return False, "key 无效：DeepSeek 拒绝了这把钥匙（401），请检查是否复制完整"
+    if resp.status_code == 402:
+        return False, "账户余额不足（402）：DeepSeek 要求先充值才能调用"
+    return False, f"验证失败：DeepSeek 返回 HTTP {resp.status_code}"
+
+
+@app.route("/api/activate-key", methods=["POST"])
+def api_activate_key():
+    """先验证再落盘：验证失败什么都不写，前端留在锁死页。"""
+    # MOCK 模式下不需要激活（本来就全解锁），直接说明即可
+    if MOCK_MODE:
+        return jsonify({"ok": True, "verified": True,
+                        "message": "当前是本地演示模式，无需激活"})
+
+    data = request.get_json(silent=True) or {}
+    key = (data.get("key") or "").strip().strip('"\'')
+
+    # 1) 格式预检：占位符 / 空值 / 形状不对的直接拒，不打扰远端
+    if not key or any(p in key for p in PLACEHOLDER):
+        return jsonify({"ok": False, "verified": False,
+                        "message": "请先粘贴你的 DeepSeek API key（以 sk- 开头）"}), 400
+    if not _KEY_RE.match(key):
+        return jsonify({"ok": False, "verified": False,
+                        "message": "格式不对：key 应为 sk- 开头、20 位以上字母数字，请检查是否复制完整"}), 400
+
+    # 2) 真实验证：拿去 DeepSeek 试一次，失败不落盘
+    ok, why = _verify_key_remote(key)
+    if not ok:
+        return jsonify({"ok": False, "verified": False, "message": why}), 400
+
+    # 3) 验证通过才写入钥匙文件（固定单一位置，与启动加载逻辑一致）
+    key_path = KEY_FILE
+    try:
+        os.makedirs(os.path.dirname(key_path), exist_ok=True)
+        with open(key_path, "w", encoding="utf-8") as f:
+            f.write('DEEPSEEK_API_KEY="%s"\n' % key)
+    except OSError as e:
+        return jsonify({"ok": False, "verified": True,
+                        "message": "key 验证通过，但本机写入钥匙文件失败（%s），请手动写入 %s"
+                                   % (e.strerror or e, key_path)}), 500
+
+    # 4) 当场生效：直接注入本进程环境变量，立刻解锁（不用重启软件）
+    os.environ["DEEPSEEK_API_KEY"] = key
+    ready = ai_ready()
+    return jsonify({"ok": True, "verified": True, "ai_ready": ready,
+                    "message": "验证通过，已解锁" if ready else "验证通过但解锁失败，请重启软件"})
+
+
+@app.route("/api/open-key-folder", methods=["POST"])
+def api_open_key_folder():
+    """在本机资源管理器里打开钥匙目录（%APPDATA%\\Viewsprouter）。
+    目录不存在就先建好再打开，保证用户看到的是空目录而不是报错。
+    浏览器从 http 页面打不开 file:// 链接，所以必须借后端 os.startfile。"""
+    folder = os.path.dirname(KEY_FILE)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if hasattr(os, "startfile"):        # Windows
+            os.startfile(folder)
+        else:                                # 非 Windows 兜底
+            import subprocess
+            subprocess.Popen(["xdg-open", folder])
+        return jsonify({"ok": True, "path": folder,
+                        "message": "已在资源管理器打开钥匙目录"})
+    except OSError as e:
+        return jsonify({"ok": False, "path": folder,
+                        "message": "打开失败（%s），请手动前往：%s" % (e, folder)}), 500
+
+
+@app.route("/api/reload-key", methods=["POST"])
+def api_reload_key():
+    """手动放好 key.env 后重读钥匙文件，读到有效 key 就当场解锁（不用重启）。
+    只重读文件、不调远端——文件里的 key 是否真能用，由第一次真实调用见分晓；
+    与 /api/activate-key 分工：那个是「新 key 先验证再落盘」，这个是「文件已在盘上，读进来」。"""
+    # 先清掉本进程里上一轮读到的值：load_dotenv(override=False) 不会覆盖已存在的
+    # 环境变量，不清的话「用户改了 key.env 内容再点重新检测」永远读不到新值。
+    # 注意不能清用户在系统级设的 DEEPSEEK_API_KEY（那种本来就该优先）——
+    # 但进程内无法区分来源，折衷：只在「文件存在」时清，环境变量优先场景不走文件。
+    if os.path.isfile(KEY_FILE):
+        os.environ.pop("DEEPSEEK_API_KEY", None)
+    _load_key_file()
+    ready = ai_ready() or MOCK_MODE
+    if ready:
+        msg = "检测到钥匙，已解锁"
+    elif os.path.isfile(KEY_FILE):
+        msg = ("钥匙文件存在但内容无效：用记事本打开 key.env，"
+               "确认 DEEPSEEK_API_KEY= 后面是 sk- 开头的真实 key（不能是占位文字）")
+    else:
+        msg = ("没检测到 key.env：请确认文件名是 key.env——"
+               "注意别被记事本存成了 key.env.txt（在资源管理器打开「文件扩展名」显示检查）")
+    return jsonify({"ok": True, "ai_ready": ready, "message": msg})
+
+
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 LAST_RUN = {"task": "", "summary": ""}  # 跨轮记忆：上一轮任务与结果摘要（多轮上下文）
@@ -421,6 +628,26 @@ def _restore_last_samples():
 
 _restore_last_samples()
 
+
+def _register_demo_samples_for_tests():
+    """仅本地 MOCK 测试时注册两份对比样例。
+
+    测试脚本会直接 POST {"sample": "cocoon"/"balanced"}，而产品运行时的
+    SAMPLES 只由「用户主动采集/导入」填入 —— 两者不能混为一谈。
+    只在 MOCK_MODE（且需 .devmode 标记）下注册，产品运行、发布包里一律不注册，
+    所以不会出现「没采集就能拿旧数据出报告」。
+    """
+    if not MOCK_MODE:
+        return
+    root = os.path.dirname(HERE)
+    for key, fname in (("cocoon", "demo_cocoon.csv"), ("balanced", "demo_balanced.csv")):
+        p = os.path.join(root, "samples", fname)
+        if os.path.isfile(p):
+            SAMPLES[key] = p
+
+
+_register_demo_samples_for_tests()
+
 PRIVACY_TEXT = (
     "Viewsprouter 隐私声明：\n"
     "1. 仅分析你本人的信息摄入习惯，不收集/存储/传播他人数据。\n"
@@ -432,11 +659,16 @@ PRIVACY_TEXT = (
 
 
 def build_llm():
-    if MOCK_MODE or not os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_API_KEY", "").startswith("sk-在此"):
+    # 只有本地开发测试（.devmode + MOCK_MODE=true）才允许 mock。
+    # 产品运行时没有钥匙就绝不能返回 mock —— 否则「没 AI 干不了活」形同虚设。
+    if MOCK_MODE:
         return LLM(mock=True)
+    key = api_key()
+    if not key:
+        raise RuntimeError("未接入 API：没有可用的大模型钥匙")
     return LLM(
         mock=False,
-        api_key=os.getenv("DEEPSEEK_API_KEY"),
+        api_key=key,
         base_url=os.getenv("DEEPSEEK_BASE_URL"),
         model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
     )
@@ -2058,7 +2290,13 @@ if __name__ == "__main__":
         print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
         print("    换端口启动：set PORT=8011")
         raise SystemExit(1)
-    print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  (MOCK_MODE={MOCK_MODE})")
+    if ai_ready():
+        _state = "AI 已就绪"
+    elif MOCK_MODE:
+        _state = "开发测试模式（MOCK，仅本地源码树可用）"
+    else:
+        _state = "未接入 API：所有功能已锁定，请放入钥匙文件后重启"
+    print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  ({_state})")
     try:
         import webbrowser
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()

@@ -1,0 +1,34 @@
+# ===== 密钥：绝不进仓库 =====
+.env
+key.env
+*.key
+minibuddy/.env
+minibuddy/key.env
+
+# 开发标记：只在本地源码树存在，用于允许测试跑 MOCK。
+# 发布包与仓库都不带它，所以公开包里 MOCK_MODE=true 也失效。
+.devmode
+minibuddy/.devmode
+
+# ===== 运行产物 / 用户数据 =====
+# 注意：不能写 workspace/（会连目录一起忽略，下面两个 ! 例外就失效了），
+# 这两份种子缓存是断网演示要用的，必须能进仓库。
+logs/
+*.log
+minibuddy/workspace/*
+!minibuddy/workspace/hunt_cache.seed.json
+!minibuddy/workspace/up_fans.seed.json
+
+# ===== 打包产物 / 备份 / 缓存 =====
+dist/
+_bak-*/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.tmp
+*.bak
+
+# ===== 系统 =====
+.DS_Store
+Thumbs.db
