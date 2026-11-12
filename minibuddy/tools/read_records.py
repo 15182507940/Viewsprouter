@@ -8,6 +8,9 @@ REQUIRED_FIELDS = ["title", "platform", "category", "duration_sec",
 
 class ReadRecords(Tool):
     name = "read_records"
+    display_name = "读取观看记录"
+    category = "数据"
+    needs = ("default_path",)
     description = "读取观看记录 CSV 文件，解析并校验 9 个字段完整性，返回记录列表"
     parameters = {
         "path": {"type": "string", "description": "CSV 文件路径"},

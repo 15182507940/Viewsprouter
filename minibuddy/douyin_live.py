@@ -133,7 +133,8 @@ _PAGE_JS = r"""
   };
   const itemTs = (it) => {
     let ts = Number(pick(it, 'watch_time', 0)) || Number(pick(it, 'view_time', 0)) ||
-             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0));
+             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0)) ||
+             Number(pick(it, 'like_time', 0));
     if (ts > 1e12) ts = Math.floor(ts / 1000);
     return ts;
   };
@@ -186,14 +187,30 @@ _PAGE_JS = r"""
     }
   }
 
+  // 点赞列表：接口不给「点赞时间」，但翻页游标就是点赞时间轴（毫秒）——实测第 1 页
+  // 游标≈当前时刻、逐页平滑递减，而同页视频的 create_time 是乱序（9月/10月混排），
+  // 证明排序依据是点赞时间而非发布时间。所以和观看历史用同一套区间插值补时间。
+  // 精度：一页 20 条摊在一个游标区间内（通常几分钟~几小时），算时段/跨度足够；
+  // 报告里会标注「点赞时间为按游标推算的近似值」，不假装是精确时间。
+  if (src === 'liked' && list.length) {
+    const maxC = num(d && d.max_cursor);
+    if (maxC > 1e12 && !itemTs(list[0])) {
+      const prevMs = (S.cursor && S.cursor > 1e12) ? S.cursor : Date.now();
+      const span = Math.max(60000, prevMs - maxC);
+      const n = list.length;
+      list.forEach((it, i) => {
+        const t = prevMs - span * (i + 0.5) / n;
+        it.like_time = Math.floor(t / 1000);
+      });
+    }
+  }
+
   // 时间范围对三类都生效，但三类能用的时间字段不一样（实测结论）：
-  //  · 观看历史：上面已按游标补出观看时间 → 按「你看的那天」筛；
-  //  · 点赞 / 收藏：接口只给视频的 create_time（发布时间），**没有点赞/收藏时间**，
-  //    所以只能按「视频发布时间」筛。这点必须如实写在界面上，不能假装是行为时间。
-  //  · 点赞列表的游标虽是毫秒时间戳，但不随"最近 N 天"变化（1/7/30 天拿到条数一样），
-  //    拿它当时间轴是错的，已弃用。
+  //  · 观看历史：按游标补出观看时间 → 按「你看的那天」筛；
+  //  · 点赞：按游标补出点赞时间 → 按「你点赞的那天」筛；
+  //  · 收藏：接口已废（listcollection 返回 Unsupported path），只留兜底，按发布时间筛。
   const cutoff = S.cutoff || 0;
-  const byPublish = (src !== 'history');       // 点赞/收藏 → 用发布时间
+  const byPublish = (src === 'favorite');       // 只有收藏退化为按发布时间
   const pubTs = (it) => {
     const aw = (it && it.aweme_info) ? it.aweme_info : (it || {});
     let ts = Number(pick(aw, 'create_time', 0)) || Number(pick(it, 'create_time', 0)) || 0;
@@ -225,9 +242,9 @@ _PAGE_JS = r"""
   }
   else if (cutoff && timedN && pageMinTs < cutoff) stop = 'cutoff';
 
-  const nextCursor = src === 'favorite'
-    ? (num(d && d.cursor) || num(d && d.max_cursor))
-    : num(d && d.max_cursor);
+  // 翻页游标字段：观看历史与点赞接口实测都回 max_cursor（点赞不回 cursor），
+  // 收藏接口两种都见过，所以几个都读一遍做兼容，谁有值用谁。
+  const nextCursor = num(d && d.max_cursor) || num(d && d.cursor);
   if (!stop && (!nextCursor || nextCursor === S.cursor)) stop = 'no_cursor';
 
   // dup/error 这两页的数据不可信不收；整页出界（dropPage）也不收；其余（含 end/cutoff/no_cursor）都收
@@ -237,6 +254,7 @@ _PAGE_JS = r"""
     window.__MW_RAW[src] = window.__MW_RAW[src].concat(kept);
   }
   window.__MW_RAW.diag.push({ label: src, page: S.page, cursor: S.cursor,
+    next: nextCursor, keys: d ? Object.keys(d).slice(0, 12) : undefined,
     got: list.length, kept: kept.length, more: d && d.has_more,
     code: d && d.status_code, msg: d && d.status_msg,
     dup: Boolean(firstId && firstId === S.lastFirstId),
@@ -265,11 +283,11 @@ _FINALIZE_JS = r"""
       const n = t && (t.hashtag_name || t.tag_name || t.tagName);
       if (n) topics.push(String(n).replace(/^#/, ''));
     }
-    // 观看时间：接口给的五花八门，都拿不到就留空。
-    // 绝不能拿 create_time（发布时间）冒充观看时间——那会把「今天看的 2020 年视频」
-    // 记成 2020 年看的，时间分布整段失真。
+    // 行为时间：观看历史/点赞都在拉页阶段按游标补好了（watch_time / like_time），
+    // 接口自带的 watch_time/view_time 有就用。绝不拿 create_time（发布时间）冒充。
     let ts = Number(pick(it, 'watch_time', 0)) || Number(pick(it, 'view_time', 0)) ||
-             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0));
+             Number(pick(it, 'last_view_time', 0)) || Number(pick(it, 'update_time', 0)) ||
+             Number(pick(it, 'like_time', 0));
     if (ts > 1e12) ts = Math.floor(ts / 1000);
     // 时长：抖音 aweme 的 video.duration 是**毫秒**，直接当秒用会得到 141067 秒这种数
     const durRaw = Number(pick(aw, 'video.duration', 0)) || Number(pick(aw, 'duration', 0)) || 0;
@@ -468,14 +486,20 @@ def drop_session():
 # ---------------------------------------------------------------- 采集进度
 # 采集要十几秒到一分钟，界面靠轮询这个状态给用户画进度条。
 # B站 Cookie 方式的翻页（app.py）也写同一个状态，前端只认这一个接口。
-_PROGRESS = {"pct": 0, "stage": "", "detail": "", "ts": 0.0, "active": False}
+_PROGRESS = {"pct": 0, "stage": "", "detail": "", "ts": 0.0, "active": False,
+             "started": 0.0}   # started 给前端算「预计还需多久」
 _PROGRESS_LOCK = threading.Lock()
 
 
 def set_progress(pct, stage, detail=""):
     with _PROGRESS_LOCK:
+        now = time.time()
+        # 只有「上一轮已经结束（active=False）」才重置起点，
+        # 否则同一轮里每次调用都会把起点推到当下，预计剩余时间永远是 0。
+        started = now if not _PROGRESS.get("active") else (_PROGRESS.get("started") or now)
         _PROGRESS.update({"pct": max(0, min(100, int(pct))), "stage": stage,
-                          "detail": detail, "ts": time.time(), "active": True})
+                          "detail": detail, "ts": now, "active": True,
+                          "started": started})
 
 
 def finish_progress(ok=True, detail=""):
@@ -488,7 +512,32 @@ def finish_progress(ok=True, detail=""):
 
 def get_progress():
     with _PROGRESS_LOCK:
-        return dict(_PROGRESS)
+        d = dict(_PROGRESS)
+    st = d.get("started") or 0
+    d["elapsed"] = round(time.time() - st, 1) if st else 0
+    return d
+
+
+# ---------------------------------------------------------------- 取消采集
+# 抖音点赞翻几百上千页要几分钟。以前只有「等」和「关窗口」两个选择，
+# 关窗口等于中断进程、已采的数据全丢。这里给一个协作式的取消标志：
+# 翻页循环每轮看一眼，收到取消就带着已采到的数据收尾（不丢已采部分）。
+_CANCEL = threading.Event()
+
+
+def request_cancel():
+    """前端点「取消采集」时调用。只置标志，不杀线程。"""
+    _CANCEL.set()
+    return True
+
+
+def clear_cancel():
+    """每次真正开始采集前清一次，避免上一次的取消影响这一次。"""
+    _CANCEL.clear()
+
+
+def is_cancelled():
+    return _CANCEL.is_set()
 
 
 def _pick_endpoint(browser_id=None):
@@ -560,6 +609,7 @@ def collect(browser_id=None, open_if_missing=True, days=0):
     """
     if not _COLLECT_LOCK.acquire(timeout=300):
         return None, "上一次采集还在进行，请等它结束（或几秒后再点一次）", {"busy": True}
+    clear_cancel()          # 每次新采集从干净状态开始，别被上一次的取消影响
     try:
         last = (None, "", {})
         for attempt in (1, 2):
@@ -567,6 +617,8 @@ def collect(browser_id=None, open_if_missing=True, days=0):
             if not err:
                 return payload, None, info
             last = (payload, err, info)
+            if _CANCEL.is_set():
+                break       # 用户主动取消，不必再重连重试
             low = str(err).lower()
             if attempt == 1 and any(h in low for h in _CONN_ERR_HINTS):
                 print(f"[抖音·实时] 连接已失效（{err}），丢弃连接重连后重试")
@@ -678,23 +730,50 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
             set_progress(13, "identity", "已切回本页，正在后台读取抖音数据…")
 
         # —— 阶段二：逐页拉取三个列表（每页更新一次进度）——
-        # exp_pages 是给进度条用的预期页数（抖音 history 接口实测只放行约 490 条≈25 页，
-        # liked 每 18 条一页）。翻超了进度就停在段尾等收尾，不会倒退。
+        # exp_pages 是给进度条用的预期页数（history 实测只放行约 490 条≈25 页，
+        # liked 每页约 19 条）。翻超了进度就停在段尾等收尾，不会倒退。
+        #
+        # liked 页数上限必须跟着用户选的范围走：每页约 19 条、重度用户一天点 200 个赞
+        # ≈ 11 页/天（实测 7 天 = 1413 条 / 76 页）。固定 300 页只装得下约 5700 条，
+        # 总点赞 5 万量级的账号选 30 天就会撞上限被截断（30 天约 320 页）。
+        # 现在按天给 35 页（≈3 倍余量）：7 天 305 页、30 天 1110 页。
+        # 封顶 1500 页 ≈ 2.8 万条 ≈ 近 5 个月——5 万条点赞全部翻完要 2500 页，
+        # 纯逐页翻 15 分钟以上，对茧房判断也没有增量信息，所以到顶就停并明确提示。
+        # 选了范围时真正的刹车是 cutoff（翻到 N 天前就停），页数只是保险丝。
+        liked_pages = max(120, min(1500, days_i * 35 + 60)) if days_i > 0 else 1500
+        liked_exp = max(76, days_i * 12) if days_i > 0 else 600
         client.eval("window.__MW_RAW = undefined; 'ok'", session)
         SOURCES = [
-            ("history", 120, 25, 13, 55),
-            ("liked",   60, 62, 55, 76),
-            ("favorite", 30, 25, 76, 79),
+            # (源, 页数上限, 进度条预期页数, 进度起点, 进度终点, 时间预算秒)
+            ("history", 120, 25, 13, 55, 300),
+            ("liked", liked_pages, liked_exp, 55, 76, 900),
+            ("favorite", 30, 25, 76, 79, 300),
         ]
         labels = {"history": "观看历史", "liked": "喜欢的视频", "favorite": "收藏"}
         diag_summary = []
-        for src, max_pages, exp_pages, p0, p1 in SOURCES:
+        for src, max_pages, exp_pages, p0, p1, budget in SOURCES:
             if src == "liked" and not sec_uid:
                 continue
+            # 用户点了「取消采集」：剩下的源整段跳过，已采的部分照常入库
+            if _CANCEL.is_set():
+                diag_summary.append({"label": src, "stop": "cancelled", "total": 0, "pages": 0})
+                print(f"[抖音·实时] {labels[src]}：用户取消，未开始读取")
+                break
             t_src = time.time()
             cursor, last_first, page, kept_total = 0, "", 0, 0
             stop_reason = "max_pages"
             while page < max_pages:
+                # 取消要在一页之内响应：点赞翻一页约 0.3s，用户点了取消不该再等几分钟
+                if _CANCEL.is_set():
+                    stop_reason = "cancelled"
+                    print(f"[抖音·实时] {labels[src]}：用户取消，按已取 {kept_total} 条收尾")
+                    break
+                # 时间预算兜底：点赞翻上千页要几分钟，万一接口异常一直给新游标，
+                # 不能让用户干等。超时就带着已拿到的数据收尾。
+                if time.time() - t_src > budget:
+                    stop_reason = "time_budget"
+                    print(f"[抖音·实时] {labels[src]}：超过 {budget}s 预算，按已取 {kept_total} 条收尾")
+                    break
                 state = {"source": src, "cursor": cursor, "lastFirstId": last_first,
                          "cutoff": cutoff_ts, "secUid": sec_uid, "page": page}
                 js = _PAGE_JS.replace("__STATE__", json.dumps(state), 1)
@@ -720,8 +799,12 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
             used = round(time.time() - t_src, 1)
             diag_summary.append({"label": src, "stop": stop_reason, "total": kept_total,
                                  "pages": page, "sec": used})
-            print(f"[抖音·实时] {labels[src]}：{kept_total} 条 / {page} 页 / {used}s")
-            set_progress(p1, src, "%s读取完成：%d 条" % (labels[src], kept_total))
+            print(f"[抖音·实时] {labels[src]}：{kept_total} 条 / {page} 页 / {used}s / stop={stop_reason}")
+            # 撞上限要明说：否则用户以为「最近 90 天」只有这么多，其实是没翻到底。
+            tip = ""
+            if stop_reason in ("max_pages", "time_budget"):
+                tip = "（已到本次翻页上限 %d 页，更早的记录未采集）" % page
+            set_progress(p1, src, "%s读取完成：%d 条%s" % (labels[src], kept_total, tip))
 
         # —— 阶段三：转换 / 去重 / 无数据时的登录判定 ——
         set_progress(82, "convert", "正在整理与去重…")
@@ -779,6 +862,8 @@ def _collect_once(browser_id=None, open_if_missing=True, days=0):
         return data, None, {"browser": b["label"], "counts": counts, "port": ep["port"],
                             "days": days_i, "cutoff": cutoff_ts,
                             "favorite_unsupported": fav_broken,
+                            # 用户中途点了取消：数据是「已采到的部分」，前端要照实说明
+                            "cancelled": _CANCEL.is_set(),
                             "elapsed": round(time.time() - t_collect0, 1),
                             "diag": data.get("diag"), "profile": data.get("profileProbe"),
                             "stop": _diag_summary(data.get("diag")),

@@ -54,6 +54,97 @@ WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
 MOCK_MODE = os.getenv("MOCK_MODE", "false").lower() == "true"
 
+
+# 时间范围裁剪产生的副本：{源}_last{N}d.csv
+_LASTD_RE = re.compile(r"^(?P<base>.+)_last\d+d\.csv$")
+
+
+def _purge_derived(base, keep=None):
+    """删掉同一数据源下其它时间范围的裁剪副本。
+
+    每换一个范围就多落一份 *_last{N}d.csv，内容几乎一样、而且同样是真实观看记录。
+    不清理会越堆越多（7 天 / 30 天 / 90 天各一份），隐私上也说不清「到底删干净没有」。
+    保留 keep（本次要用的那份），其余删掉。
+    """
+    removed = []
+    keep_abs = os.path.abspath(keep) if keep else None
+    try:
+        names = os.listdir(WORKSPACE)
+    except OSError:
+        return removed
+    for fn in names:
+        m = _LASTD_RE.match(fn)
+        if not m or m.group("base") != base:
+            continue
+        p = os.path.join(WORKSPACE, fn)
+        if keep_abs and os.path.abspath(p) == keep_abs:
+            continue
+        try:
+            os.remove(p)
+            removed.append(fn)
+        except OSError:
+            pass
+    if removed:
+        print(f"[范围] 清理旧的范围副本：{'、'.join(removed)}")
+    return removed
+
+
+def _filter_csv_by_days(src, days):
+    """按「最近 N 天」裁剪观看记录 CSV，返回 (可用路径, 保留条数, 原条数, 是否有时间戳, 说明)。
+
+    设计要点：
+    - 有观看时间的来源（B站/导入的完整 CSV）：真的按 watched_at 过滤，落一个临时 CSV，
+      让下游所有工具（C++ 引擎、证据、报告）都只看到范围内数据；
+    - 没有观看时间的来源（抖音历史接口不下发时间）：无法按时间裁剪，原样使用并在
+      任务文本里说明，绝不按条数假装裁剪（那会让报告说假话）；
+    - days<=0（全部历史）：直接返回原文件，零开销。
+    """
+    import csv as _csv
+    if not days or days <= 0:
+        return src, None, None, None, ""
+    try:
+        with open(src, encoding="utf-8-sig") as f:
+            rows = list(_csv.DictReader(f))
+    except Exception as e:
+        return src, None, None, None, f"读取失败，按全量处理（{e}）"
+    if not rows:
+        return src, None, None, None, ""
+    cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+    kept, no_time = [], 0
+    for r in rows:
+        wt = (r.get("watched_at") or "").strip()
+        dt = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                dt = datetime.datetime.strptime(wt[:19] if len(wt) >= 19 else wt, fmt)
+                break
+            except ValueError:
+                continue
+        if dt is None:
+            no_time += 1
+            continue
+        if dt >= cutoff:
+            kept.append(r)
+    # 一条都没有时间戳 → 该来源无法按时间过滤（抖音就是这种情况）
+    if no_time == len(rows):
+        return src, None, len(rows), False, "该数据源不提供观看时间，无法按时间范围裁剪，已按全部记录分析"
+    base = os.path.splitext(os.path.basename(src))[0]
+    out = os.path.join(WORKSPACE, f"{base}_last{days}d.csv")
+    _purge_derived(base, keep=out)      # 只留这一次要用的那份
+    try:
+        fields = list(rows[0].keys())
+        with open(out, "w", encoding="utf-8-sig", newline="") as f:
+            w = _csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(kept)
+    except Exception as e:
+        return src, None, len(rows), None, f"裁剪结果写入失败，按全量处理（{e}）"
+    note = f"已按最近 {days} 天裁剪：{len(rows)} 条 → {len(kept)} 条"
+    if no_time:
+        note += f"（另有 {no_time} 条缺观看时间，未计入）"
+    print(f"[范围] {note}")
+    return out, len(kept), len(rows), True, note
+
 # 「最近一次数据落到本机」的记号：B站插件/粘贴脚本在自己那一步把数据 POST 进来，
 # 产品页看不到那个请求，只能靠这个计数器变化判断「采完了」，好立刻把视线切回来。
 _ACTIVITY = {"seq": 0, "source": "", "count": 0, "ts": 0.0}
@@ -211,6 +302,7 @@ def _write_bili_csv(rows):
         w.writeheader()
         w.writerows(rows)
     SAMPLES["bilibili"] = path
+    _purge_derived("bilibili_records")   # 旧范围裁出来的副本对新数据没意义，删掉
     sav = sum(1 for r in rows if r.get("saved") == 1)
     cats = len({r.get("category") for r in rows})
     auth = len({r.get("author") for r in rows})
@@ -498,19 +590,20 @@ def build_llm():
 
 
 def build_tools(llm, default_path=None):
-    return {
-        # default_path：本次任务的数据文件。模型自己瞎猜路径时用它兜底
-        "read_records": ReadRecords(default_path=default_path),
-        "compute_metrics": ComputeMetrics(),
-        "profile_psych": ProfilePsych(llm=llm),
-        "search_resources": SearchResources(llm=llm),
-        "make_chart": MakeChart(),
-        "make_report": MakeReport(workspace=WORKSPACE),
-        "write_document": WriteDocument(workspace=WORKSPACE),
-        "create_summary": CreateSummary(workspace=WORKSPACE),
-        "answer_user": AnswerUser(),
-        "ask_user": AskUser(),
-    }
+    """装配工具：tools/ 目录里自动发现的全部装上，这里不再逐个点名。
+
+    以前是一张硬编码 dict，加一个工具要同时改 import 和这张表（漏一处就不生效）。
+    现在只要往 tools/ 丢一个继承 Tool 的文件，启动就自动出现——这是「技能插件化」的实现，
+    答辩时可以现场加一个文件验证，不用改主程序。
+    """
+    from tools.registry import build as _discover
+    tools, _meta = _discover({
+        "llm": llm,
+        "workspace": WORKSPACE,
+        "default_path": default_path,   # 模型瞎猜路径时用它兜底
+    })
+    print(f"[工具] 自动发现 {len(tools)} 个：{'、'.join(tools)}")
+    return tools
 
 
 def mock_plan(path, identity):
@@ -546,12 +639,28 @@ def _brief_args(args, limit=200):
     return txt[:limit]
 
 
-def run_agent(task_id, user_task, identity, sample, q):
+def run_agent(task_id, user_task, identity, sample, q, days=0):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
+    days：用户在界面上选的采集范围（近 N 天，0=全部历史）。有观看时间的来源
+          会真的裁剪出子集 CSV，保证「选 7 天就只分析 7 天」。
     """
     path = SAMPLES.get(sample, SAMPLES["cocoon"])
+    # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
+    range_note = ""
+    if days and days > 0:
+        path, kept, total, has_time, note = _filter_csv_by_days(path, days)
+        range_note = note or f"只看最近 {days} 天"
+        if has_time is False:
+            q.put(("agent", {"message": f"提示：{note}。"}))
+        elif kept == 0:
+            # 范围内一条都没有：说清楚，而不是拿全量数据凑数
+            q.put(("failed", {"message": (f"最近 {days} 天没有观看记录（原始 {total} 条都早于 "
+                                          f"{days} 天前）。请换一个更大的时间范围，或选「全部历史」。")}))
+            return
+        elif kept is not None:
+            q.put(("agent", {"message": f"按你选的范围筛选：{note}。"}))
     llm = build_llm()
     tools = build_tools(llm, default_path=path)
     exe = Executor(tools)
@@ -559,7 +668,9 @@ def run_agent(task_id, user_task, identity, sample, q):
     # 任务文本必须带上真实数据文件路径：否则模型读记录时只能自己编路径，
     # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
     user_part = (user_task or "").strip() or "分析我的观看记录"
-    base_task = f"数据文件：{path}\n用户任务：{user_part}"
+    base_task = f"数据文件：{path}（已就绪，直接分析，不要再问用户要文件）\n用户任务：{user_part}"
+    if range_note:
+        base_task = f"数据范围：{range_note}\n{base_task}"
     if LAST_RUN["summary"]:
         task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
                      f"本轮用户任务：{base_task}")
@@ -732,7 +843,12 @@ def create_task():
     task_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     q = queue.Queue()
     tasks[task_id] = q
-    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q), daemon=True).start()
+    # 【范围】用户界面上选的时间范围（近 N 天），0/缺省 = 全部历史
+    try:
+        days = int(data.get("days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q, days), daemon=True).start()
     return jsonify({"task_id": task_id})
 
 
@@ -789,20 +905,30 @@ def chat():
         "开启开发者模式 → 加载已解压的扩展程序 → 选解压目录。用户问插件相关就教他装。"
     )
 
-    sample_names = {"cocoon": "茧房型（娱乐集中）", "balanced": "均衡型（六品类均衡）"}
-    sample_label = sample_names.get(page_state.get("sample", ""), "未选择")
+    sample_names = {"cocoon": "茧房型（娱乐集中）", "balanced": "均衡型（六品类均衡）",
+                    "bilibili": "B站已采集的观看记录", "imported": "用户导入的观看记录"}
+    sample_key = page_state.get("sample", "")
+    sample_label = sample_names.get(sample_key, "未选择")
     page_status = f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，选了「{sample_label}」样例。"
+    ready_hint = ""
+    if sample_key in ("bilibili", "imported"):
+        page_status = (f"当前网页状态：用户{'已检测' if page_state.get('analyzed') else '还未检测'}，"
+                       f"数据源为「{sample_label}」（数据已经采集/导入完成，在服务器上）。")
+        ready_hint = ("- 数据已经在手，禁止反问用户「你有没有 CSV/记录文件」「要不要上传」；"
+                      "要开始检测就直接提示他点「开始检测」。\n")
 
     if page_state.get("stage") == "intake":
         step = int(page_state.get("step") or 1)
         sys_prompt = (
             f"{project_ctx}\n\n"
+            f"{page_status}\n"
             "现在处于「检测前的了解阶段」，最终目标是让用户说清两件事："
             "（1）他对自己现在刷视频/信息摄入状态的自我评价；（2）他希望这个产品帮他达成什么。\n"
             f"用户目前已回答到第 {step} 个问题。\n"
             "对话规则（重要）：\n"
             "- 用户说什么就先自然回应什么。他问编程就聊编程，问生活就聊生活，先接住他的话题，"
             "不要打断、不要每句都把话题拉回检测。\n"
+            + ready_hint +
             "- 只有当他的话题自然告一段落、且两个信息还没收集齐时，才用一句话轻轻把话题带回"
             "（比如顺便问问他的情况）；已经收集齐了就不要再追问，提示可以点「开始检测」即可。\n"
             "- 判断标准：连续两次回复都不该提「检测」「报告」「数据来源」，除非用户自己在问。\n"
@@ -917,6 +1043,140 @@ def _mock_chat_reply(message, ctx):
 def artifact(filename):
     download = request.args.get("download", "")
     return send_from_directory(WORKSPACE, filename, as_attachment=bool(download))
+
+
+# ===== Word (.docx) 报告导出 =====
+# 手写最小 OOXML，不引入 python-docx 依赖：
+# 一个 .docx 就是 zip，内含 [Content_Types].xml + _rels/.rels + word/document.xml。
+# WPS / Word / LibreOffice 都能直接打开编辑。
+
+_DOCX_CT = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"""
+
+_DOCX_RELS = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+
+def _dx_esc(s):
+    return (str(s or "").replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _dx_run(text, bold=False, size=22, color="000000"):
+    rpr = f'<w:rPr><w:b/><w:color w:val="{color}"/><w:sz w:val="{size}"/></w:rPr>' if bold else \
+          f'<w:rPr><w:color w:val="{color}"/><w:sz w:val="{size}"/></w:rPr>'
+    return f'<w:r>{rpr}<w:t xml:space="preserve">{_dx_esc(text)}</w:t></w:r>'
+
+
+def _dx_p(runs, before=60, after=60):
+    body = "".join(runs) if isinstance(runs, list) else runs
+    return (f'<w:p><w:pPr><w:spacing w:before="{before}" w:after="{after}"/></w:pPr>{body}</w:p>')
+
+
+def _dx_bullet(text, size=22, color="333333"):
+    return _dx_p([_dx_run("· " + text, size=size, color=color)], after=40)
+
+
+def _make_report_docx(meta, rid):
+    """把报告结构化数据（meta）拼成 docx 的 document.xml。"""
+    m = meta.get("metrics") or {}
+    score = meta.get("score", "-")
+    grade = meta.get("grade", "-")
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    ident = meta.get("identity") or "匿名"
+
+    parts = [f'<w:body><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>']
+    parts.append(_dx_p([_dx_run("信息茧房检测报告", bold=True, size=44)], before=200, after=120))
+    parts.append(_dx_p([_dx_run(f"受访人：{_dx_esc(ident)}　生成时间：{now}", size=18, color="666666")]))
+    parts.append(_dx_p([_dx_run(f"总体判定：{grade}（得分 {score} / 100）",
+                                bold=True, size=26,
+                                color="059669" if grade == "信息均衡" else "D97706")], after=160))
+
+    # 维度指标表（维度名跟着 make_chart.DIMS 走，五维/六维都自适应）
+    from tools.make_chart import DIMS as _DIMS, health_values as _hv
+    vals = _hv(m)
+    tbl_rows = ""
+    for i, label in enumerate(_DIMS):
+        v = vals[i] if i < len(vals) else 0
+        tbl_rows += ('<w:tr>'
+                     + '<w:tc><w:tcPr><w:w w:w="2800" w:type="dxa"/></w:tcPr>'
+                       + _dx_p([_dx_run(label, bold=True, size=20)], after=0) + '</w:tc>'
+                     + '<w:tc><w:tcPr><w:w w:w="6400" w:type="dxa"/></w:tcPr>'
+                       + _dx_p([_dx_run("█" * max(1, round(v * 20)), color="059669", size=20),
+                                _dx_run(f"  {round(v*100)}%", bold=True, size=20)], after=0) + '</w:tc>'
+                     + '</w:tr>')
+    parts.append('<w:tbl><w:tblPr><w:tblBorders>'
+                 + '<w:top w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '<w:left w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '<w:bottom w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '<w:right w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '<w:insideH w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '<w:insideV w:val="single" w:sz="4" w:color="E5E7EB"/>'
+                 + '</w:tblBorders></w:tblPr>' + tbl_rows + '</w:tbl>')
+
+    parts.append(_dx_p([_dx_run("一、数据画像", bold=True, size=28)], before=240, after=80))
+    parts.append(_dx_p([_dx_run(f"品类分布：{meta.get('dist_str','')}", size=20)], after=40))
+    if meta.get("src_line"):
+        parts.append(_dx_p([_dx_run(meta["src_line"], size=18, color="666666")], after=120))
+    # 数据构成与口径：HTML 版有这一段，Word 版不能少——答辩时看的多半是 Word
+    cal = meta.get("cal_items") or []
+    if cal:
+        parts.append(_dx_p([_dx_run("数据构成与采集口径", bold=True, size=20, color="374151")],
+                           before=100, after=40))
+        for it in cal:
+            parts.append(_dx_bullet(str(it), size=17, color="666666"))
+
+    parts.append(_dx_p([_dx_run("二、心理画像（Agent 解读）", bold=True, size=28)], before=160, after=80))
+    parts.append(_dx_p([_dx_run(meta.get("psych", ""), size=21)], after=120))
+
+    parts.append(_dx_p([_dx_run("三、破壁方案（可直接照做）", bold=True, size=28)], before=160, after=80))
+    for p in (meta.get("plan") or []):
+        parts.append(_dx_bullet(p))
+    parts.append(_dx_p([_dx_run("配套资源推荐：", size=20, color="666666")], before=120, after=40))
+    for r in (meta.get("resources") or []):
+        parts.append(_dx_p([_dx_run(str(r.get("who", "")) + "：", bold=True, size=21),
+                            _dx_run(str(r.get("what", "")) + "（" + str(r.get("why", "")) + "）",
+                                    size=21, color="555555")], after=40))
+
+    parts.append(_dx_p([_dx_run("MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成",
+                                size=16, color="999999")], before=240))
+    parts.append("</w:body>")
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           + "".join(parts) + "</w:document>")
+    return doc
+
+
+@app.route("/api/report/<rid>.docx")
+def report_docx(rid):
+    import re as _re, io, zipfile
+    if not _re.fullmatch(r"[A-Za-z0-9_\-]+", rid):
+        return jsonify({"ok": False, "error": "无效的报告 ID"})
+    meta_path = os.path.join(WORKSPACE, f"{rid}.json")
+    if not os.path.exists(meta_path):
+        return jsonify({"ok": False,
+                        "error": "这份报告没有 Word 版数据（旧版生成的报告不支持导出），请重新检测一次"})
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", _DOCX_CT)
+            zf.writestr("_rels/.rels", _DOCX_RELS)
+            zf.writestr("word/document.xml", _make_report_docx(meta, rid))
+        buf.seek(0)
+        return Response(buf.getvalue(),
+                        mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition":
+                                 f"attachment; filename=minibuddy-report-{rid}.docx"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Word 版生成失败：{e}"})
 
 
 @app.route("/api/extension")
@@ -1218,6 +1478,7 @@ def _ingest(text, label):
         w.writeheader()
         w.writerows(rows)
     SAMPLES["imported"] = path
+    _purge_derived("imported_records")   # 同上：新采集进来，旧范围副本作废
 
     dates = sorted(r["watched_at"][:10] for r in rows if r.get("watched_at"))
     span = ""
@@ -1343,6 +1604,15 @@ def douyin_live_collect():
     except (TypeError, ValueError):
         days = 0
     payload, err, info = douyin_live.collect(browser_id, days=days)
+    # 把逐页诊断落盘：翻页游标、每页条数、interface 返回的字段名都在里面。
+    # 出问题（比如点赞只抓到一页）时不用让用户重采一遍，直接看这个文件就行。
+    try:
+        _diag = (info or {}).get("diag") or []
+        if _diag:
+            with open(os.path.join(WORKSPACE, "douyin_diag.json"), "w", encoding="utf-8") as fh:
+                json.dump(_diag, fh, ensure_ascii=False, indent=1)
+    except Exception as _e:
+        print(f"[抖音·实时] 诊断落盘失败：{_e}")
     if err:
         print(f"[抖音·实时] 失败：{err}")
         return jsonify({"ok": False, "error": err, **info})
@@ -1360,6 +1630,18 @@ def douyin_live_collect():
 def collect_progress():
     """采集进度：前端在等待采集返回期间轮询这个接口画进度条。"""
     return jsonify(douyin_live.get_progress())
+
+
+@app.route("/api/collect/cancel", methods=["POST"])
+def collect_cancel():
+    """取消正在进行的采集。
+
+    协作式取消：只置标志，翻页循环在下一轮自己停，已采到的数据照常入库。
+    不杀线程的原因是杀不干净——CDP 会话留着会让下一次采集撞上「上一次还在进行」。
+    """
+    douyin_live.request_cancel()
+    print("[采集] 收到取消请求，将在当前页读完后停止")
+    return jsonify({"ok": True, "message": "已请求取消，当前这页读完就停"})
 
 
 @app.route("/api/focus", methods=["POST"])
@@ -1441,25 +1723,141 @@ def privacy():
     return jsonify({"notice": PRIVACY_TEXT})
 
 
+_REPORT_ID_RE = re.compile(r"^\d{8}-\d{6}(-[0-9a-fA-F]{4})?$")
+
+
+@app.route("/api/reports")
+def list_reports():
+    """历史报告列表（按生成时间倒序）。
+
+    为什么要这个：用户经常「先看 7 天、再看 30 天」，两份报告要能来回切着看。
+    以前界面上只留最近一份，旧报告文件其实还在 workspace 里，但用户找不到。
+    """
+    try:
+        names = os.listdir(WORKSPACE)
+    except OSError:
+        names = []
+    items = []
+    for fn in names:
+        if not fn.endswith(".html"):
+            continue
+        rid = fn[:-5]
+        if not _REPORT_ID_RE.match(rid):
+            continue
+        p = os.path.join(WORKSPACE, fn)
+        meta = {}
+        jp = os.path.join(WORKSPACE, rid + ".json")
+        if os.path.exists(jp):
+            try:
+                with open(jp, encoding="utf-8") as fh:
+                    meta = json.load(fh) or {}
+            except Exception:
+                meta = {}
+        try:
+            mt = int(os.path.getmtime(p))
+        except OSError:
+            continue
+        items.append({
+            "rid": rid,
+            "mtime": mt,
+            "label": time.strftime("%m-%d %H:%M", time.localtime(mt)),
+            "score": meta.get("score"),
+            "grade": meta.get("grade") or "",
+            "src": (meta.get("src_line") or "")[:64],
+        })
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return jsonify({"items": items[:40], "count": len(items)})
+
+
+@app.route("/api/data-status")
+def data_status():
+    """本机还留着哪些采集/导入的原始数据。
+
+    数据保留策略改成「留到下次采集」之后，覆盖前必须先告诉用户会丢什么，
+    所以前端在开始采集前会先问一句这个接口。
+    """
+    out = {"has": False, "files": [], "rows": {}}
+    for fname in ("bilibili_records.csv", "imported_records.csv"):
+        p = os.path.join(WORKSPACE, fname)
+        if not (os.path.exists(p) and os.path.getsize(p) > 0):
+            continue
+        n = 0
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                n = max(0, sum(1 for _ in fh) - 1)
+        except Exception:
+            pass
+        out["files"].append(fname)
+        out["rows"][fname] = n
+        out["has"] = True
+    # 清空弹窗要按类别算「勾了会删掉多少」，所以派生副本和报告的数量也一起给
+    out["derived"] = 0
+    out["reports"] = 0
+    try:
+        for fn in os.listdir(WORKSPACE):
+            if _LASTD_RE.match(fn) or fn.endswith(".csv.bak"):
+                out["derived"] += 1
+            elif fn.endswith(".html") and _REPORT_ID_RE.match(fn[:-5]):
+                out["reports"] += 1
+    except OSError:
+        pass
+    return jsonify(out)
+
+
 @app.route("/api/cleanup", methods=["POST"])
 def cleanup():
-    """检测完成后删除用户数据（报告保留）。
+    """删除本机的采集数据，删哪几类由前端勾选决定。
 
-    用户要求「默认每次采集后删除」，所以前端不再弹确认框，检测完成即清理。
-    只删采集/导入进来的原始记录，绝不碰报告（*.html）。
+    cats 可选值：
+      records  采集/导入进来的原始 CSV
+      derived  按时间范围裁剪出的副本（*_last7d.csv 之类）与 *.csv.bak
+      reports  历史报告（{rid}.html / {rid}.json）
+    不传 cats 时保持旧行为：只删 records + derived，绝不碰报告。
     """
+    body = request.get_json(silent=True) or {}
+    cats = body.get("cats")
+    if not isinstance(cats, list) or not cats:
+        cats = ["records", "derived"]
     removed = []
-    for key, needle in (("bilibili", "bilibili_records"), ("imported", "imported_records")):
-        p = SAMPLES.get(key)
-        if p and os.path.exists(p) and needle in os.path.basename(p):
+
+    if "records" in cats:
+        for key, needle in (("bilibili", "bilibili_records"), ("imported", "imported_records")):
+            p = SAMPLES.get(key)
+            if p and os.path.exists(p) and needle in os.path.basename(p):
+                try:
+                    os.remove(p)
+                    removed.append(os.path.basename(p))
+                    print(f"已删除用户数据：{p}")
+                except OSError:
+                    pass
+                SAMPLES.pop(key, None)
+
+    # 派生副本里同样是真实观看记录，以前只删主文件，这些留着的和没删一样。
+    if "derived" in cats:
+        for fn in os.listdir(WORKSPACE) if os.path.isdir(WORKSPACE) else []:
+            if not (_LASTD_RE.match(fn) or fn in ("bilibili_records.csv.bak", "imported_records.csv.bak")):
+                continue
             try:
-                os.remove(p)
-                removed.append(os.path.basename(p))
-                print(f"已删除用户数据：{p}")
+                os.remove(os.path.join(WORKSPACE, fn))
+                removed.append(fn)
             except OSError:
                 pass
-            SAMPLES.pop(key, None)
-    return jsonify({"ok": True, "removed": removed})
+
+    # 报告默认不删：删了就没法回看，也毁掉答辩素材，要让用户自己勾。
+    if "reports" in cats:
+        for fn in os.listdir(WORKSPACE) if os.path.isdir(WORKSPACE) else []:
+            rid = fn.rsplit(".", 1)[0]
+            if not _REPORT_ID_RE.match(rid):
+                continue
+            if not fn.endswith((".html", ".json")):
+                continue
+            try:
+                os.remove(os.path.join(WORKSPACE, fn))
+                removed.append(fn)
+            except OSError:
+                pass
+
+    return jsonify({"ok": True, "removed": removed, "cats": cats})
 
 
 @app.route("/")
@@ -1550,7 +1948,26 @@ def _port_in_use(port):
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _startup_tool_check():
+    """启动自检：把自动发现的工具清单打出来。
+
+    为什么放在启动而不是等第一次检测：
+    1. 演示「技能插件化」时，拷一个文件进 tools/、重启，日志立刻能看到数量变化，
+       不用先跑一遍检测；
+    2. 工具模块写错（语法/导入错误）在启动时就暴露，而不是等用户点检测才炸。
+    这里只做发现、不实例化——构建 LLM 客户端有副作用，不该在启动时跑。
+    """
+    try:
+        from tools.registry import discover
+        pairs = discover()
+        names = [c.name for c, _ in pairs]
+        print(f"[工具] 启动自检：发现 {len(names)} 个 → {'、'.join(names)}")
+    except Exception as e:
+        print(f"[工具] 启动自检失败（不影响启动）：{type(e).__name__}: {e}")
+
+
 if __name__ == "__main__":
+    _startup_tool_check()
     port = int(os.getenv("PORT", 8000))
     if _port_in_use(port):
         old = _kill_old_instance(port)

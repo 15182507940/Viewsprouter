@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MiniWorkBuddy · 信息茧房检测</title>
-  <link rel="stylesheet" href="style.css?v=20261025d">
+  <link rel="stylesheet" href="style.css?v=20261026a">
 </head>
 <body>
   <div class="app" data-phase="intake">
@@ -60,6 +60,16 @@
                 <span class="source-txt"><b>导入</b></span>
               </button>
             </div>
+            <!-- 样例其实有两种：茧房型 / 均衡型。之前用 window.confirm 让用户「确定=茧房、取消=均衡」，
+                 没人看得懂「取消」居然也是一种选择，改成展开两张卡片。 -->
+            <div class="sample-pick" id="samplePick" hidden>
+              <button type="button" class="sample-opt" data-sample="cocoon">
+                <b>茧房型</b><em>娱乐占 83% · 深夜刷 · 收藏失控</em>
+              </button>
+              <button type="button" class="sample-opt" data-sample="balanced">
+                <b>均衡型</b><em>六分区均衡 · 时段分散 · 收藏克制</em>
+              </button>
+            </div>
           </div>
           <button type="button" class="link-btn" id="tmplLink">下载导入模板 CSV</button>
         </div>
@@ -76,7 +86,8 @@
 
         <div class="side-block">
           <button type="button" class="ghost-btn block" id="installExtBtn">🔧 安装B站采集插件</button>
-          <p class="side-note">数据只在本机分析，检测完成后可一键删除原始记录。</p>
+          <p class="side-note" id="dataNote">数据只在本机分析；原始记录默认保留，可随时清空。</p>
+          <button type="button" class="link-btn" id="clearDataBtn">清空已采集的数据</button>
         </div>
       </aside>
 
@@ -99,6 +110,10 @@
             </div>
             <div class="cprog-track"><i class="cprog-fill" id="cprogFill"></i></div>
             <div class="cprog-detail" id="cprogDetail">准备中…</div>
+            <div class="cprog-actions">
+              <button type="button" class="ghost-btn cprog-btn" id="cprogCancelBtn" hidden>取消采集</button>
+              <button type="button" class="ghost-btn cprog-btn" id="cprogRetryBtn" hidden>重试</button>
+            </div>
           </div>
 
           <div class="timeline" id="timeline">
@@ -136,9 +151,15 @@
 
       <!-- 右：报告（检测完成后才出现） -->
       <section class="col report-col" id="reportCol">
-        <div class="col-head">
+        <div class="col-head report-head">
           <h2>检测报告</h2>
-          <button type="button" id="downloadBtn" class="ghost-btn" disabled>下载报告</button>
+          <select id="reportPick" class="ghost-select" title="切换查看之前生成的报告" hidden></select>
+          <button type="button" id="expandReportBtn" class="ghost-btn" disabled
+                  title="收起左右两栏，把报告放大到整屏">放大</button>
+          <button type="button" id="openReportBtn" class="ghost-btn" disabled
+                  title="在新标签页打开完整报告">新窗口</button>
+          <button type="button" id="downloadWordBtn" class="ghost-btn" disabled>Word 版</button>
+          <button type="button" id="downloadBtn" class="ghost-btn" disabled>下载</button>
         </div>
         <div class="report-area" id="reportArea">
           <div class="report-empty">
@@ -183,23 +204,27 @@
   </div>
 
   <div class="modal-mask" id="biliMask" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="biliTitle">
+    <div class="modal bili-modal" role="dialog" aria-modal="true" aria-labelledby="biliTitle">
       <div class="modal-title" id="biliTitle">采集 B站观看记录</div>
       <div class="modal-body bili-modal-body">
         <p class="bili-lead" id="biliLead">先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。</p>
-        <div class="range-grid" id="biliRangeGrid">
-          <button type="button" class="range-card" data-days="7">
-            <b>近 7 天</b><em>最快 · 记录较少</em>
-          </button>
-          <button type="button" class="range-card active" data-days="30">
-            <b>近 30 天</b><em>推荐 · 速度与数据兼顾</em>
-          </button>
-          <button type="button" class="range-card" data-days="90">
-            <b>近 90 天</b><em>较慢 · 覆盖更全</em>
-          </button>
-          <button type="button" class="range-card" data-days="0">
-            <b>全部历史</b><em>最慢 · 记录很多时耗时明显</em>
-          </button>
+        <p class="bili-limit" id="biliLimit"></p>
+        <!-- 竖向滚轮：中间一格是当前选择，上下两格按距离缩小淡出，
+             滑到底会被刻度吸住（scroll-snap）。上方大字跟着滚轮一起变。 -->
+        <div class="range-pick">
+          <div class="range-now" aria-live="polite">
+            <b id="rangeNowValue">近 30 天</b>
+            <em id="rangeNowHint">推荐 · 速度与数据兼顾</em>
+          </div>
+          <div class="range-wheel-wrap">
+            <div class="range-wheel" id="biliRangeGrid" role="listbox" aria-label="选择采集时间范围">
+              <button type="button" class="range-row" data-days="7" role="option">近 7 天</button>
+              <button type="button" class="range-row active" data-days="30" role="option">近 30 天</button>
+              <button type="button" class="range-row" data-days="90" role="option">近 90 天</button>
+              <button type="button" class="range-row" data-days="0" role="option">全部历史</button>
+            </div>
+          </div>
+          <p class="range-tip">上下滚动切换，也可以直接点一格</p>
         </div>
       </div>
       <div class="modal-actions bili-actions">
@@ -224,6 +249,43 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261025d"></script>
+  <!-- 清空数据：删什么由用户自己勾，父级「全部删除」和子项双向联动 -->
+  <div class="modal-mask" id="cleanMask" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cleanTitle">
+      <div class="modal-title" id="cleanTitle">清空本机数据</div>
+      <div class="modal-body">
+        <p class="clean-lead">勾选要删掉的东西。删完要重新采集才能再检测。</p>
+        <!-- 勾一下就跟着变：勾了什么，这里立刻算清「删几类、多少东西」 -->
+        <div class="clean-sum" id="cleanSum" aria-live="polite">
+          <b id="cleanSumN">0</b><span>类将被删除</span>
+          <em id="cleanSumDetail"></em>
+        </div>
+        <label class="check-row check-parent">
+          <input type="checkbox" id="cleanAll" checked>
+          <span>全部删除</span>
+        </label>
+        <div class="check-kids" id="cleanKids">
+          <label class="check-row">
+            <input type="checkbox" data-cat="records" checked>
+            <span>采集 / 导入的原始记录</span><em>CSV</em>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" data-cat="derived" checked>
+            <span>按时间范围裁剪的副本</span><em>CSV</em>
+          </label>
+          <label class="check-row">
+            <input type="checkbox" data-cat="reports">
+            <span>历史报告</span><em>HTML</em>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="modal-btn ghost" id="cleanNo">取消</button>
+        <button type="button" class="modal-btn danger" id="cleanYes">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=20261026a"></script>
 </body>
 </html>

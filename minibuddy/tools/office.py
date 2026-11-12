@@ -4,9 +4,17 @@ import json
 import datetime
 from .base import Tool
 
+try:
+    from sandbox import check as _sandbox_check
+except ImportError:                    # 以 minibuddy.tools 包形式导入时
+    from ..sandbox import check as _sandbox_check
+
 
 class WriteDocument(Tool):
     name = "write_document"
+    display_name = "写文档"
+    category = "生成"
+    needs = ("workspace",)
     description = "创建文本文档并保存，支持 md/txt/csv/json/html 格式。返回文件名和下载链接。"
     parameters = {
         "filename": {"type": "string", "description": "文件名（含扩展名，如 report.md）"},
@@ -18,20 +26,29 @@ class WriteDocument(Tool):
 
     def confirm_message(self, args):
         """同名文件已存在 → 覆盖前必须让用户确认。"""
-        filename = os.path.basename((args or {}).get("filename") or "")
-        if not filename:
-            return None
-        path = os.path.join(self.workspace, filename)
+        filename = (args or {}).get("filename") or ""
+        path, err = _sandbox_check(self.workspace, filename)
+        if err or not path:
+            return None      # 越界路径由 run() 直接拒绝，不必先问用户「要不要覆盖」
         if os.path.exists(path) and os.path.getsize(path) > 0:
-            return f"workspace 里已经有「{filename}」了，继续会覆盖原文件，是否覆盖？"
+            return f"workspace 里已经有「{os.path.basename(path)}」了，继续会覆盖原文件，是否覆盖？"
         return None
 
     def run(self, filename="", content="", **_):
         if not filename:
             ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
             filename = f"document-{ts}.md"
-        filename = os.path.basename(filename)
-        path = os.path.join(self.workspace, filename)
+        # 目录沙箱：只允许写到 workspace 内。越界不静默改名，直接拒绝，
+        # 让模型看到原因后自己换成合法文件名（这才是「失败重试」该演示的场景）。
+        path, err = _sandbox_check(self.workspace, filename)
+        if err:
+            return {
+                "ok": False,
+                "summary": f"写入被沙箱拦下：{err}",
+                "data": {"error": "sandbox"},
+                "artifacts": [],
+            }
+        filename = os.path.basename(path)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content or "")
         return {
@@ -44,6 +61,9 @@ class WriteDocument(Tool):
 
 class CreateSummary(Tool):
     name = "create_summary"
+    display_name = "检测摘要"
+    category = "生成"
+    needs = ("workspace",)
     description = "基于检测报告数据生成结构化摘要文档（Markdown），包含六维指标、心理画像、破壁方案。"
     parameters = {
         "format": {"type": "string", "description": "输出格式：md 或 txt，默认 md"},

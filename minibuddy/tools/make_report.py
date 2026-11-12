@@ -1,5 +1,6 @@
 """make_report：拼装单文件 HTML 检测报告（内联 CSS+SVG，离线可看）。覆盖「出成品」类。"""
 import os
+import json
 import time
 import datetime
 from .base import Tool
@@ -8,6 +9,9 @@ from .make_chart import radar_svg, health_values, DIMS
 
 class MakeReport(Tool):
     name = "make_report"
+    display_name = "检测报告"
+    category = "生成"
+    needs = ("workspace",)
     description = "把指标/心理画像/破壁方案拼装为单文件 HTML 检测报告，落盘到 workspace"
     parameters = {
         "metrics": {"type": "object", "description": "五维指标"},
@@ -25,7 +29,7 @@ class MakeReport(Tool):
         metrics = metrics or {}
         resources = resources or []
         plan = plan or []
-        html = self._build_html(metrics, psych, resources, plan, identity)
+        html, meta = self._build_html(metrics, psych, resources, plan, identity)
         os.makedirs(self.workspace, exist_ok=True)
         rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(self.workspace, f"{rid}.html")
@@ -38,6 +42,11 @@ class MakeReport(Tool):
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, path)
+                # 同步落一份结构化数据，供 Word 版导出（/api/report/<rid>.docx）使用
+                meta.update({"identity": identity, "metrics": metrics,
+                             "psych": psych, "resources": resources, "plan": plan})
+                with open(os.path.join(self.workspace, f"{rid}.json"), "w", encoding="utf-8") as f:
+                    json.dump(meta, f, ensure_ascii=False, indent=1)
                 last_err = None
                 break
             except PermissionError as e:
@@ -94,13 +103,33 @@ class MakeReport(Tool):
             src_bits.append(span)
         src_line = "数据来源：" + " · ".join(src_bits)
 
-        # 时间口径要写清楚，否则「近 7 天」和「全部」为什么不同没法解释：
-        # 抖音不提供点赞/收藏时间，点赞只能按视频发布时间算，收藏不参与时段统计。
+        # 时间口径 + 数据构成要写清楚，否则「选了 30 天，观看记录怎么只有 1 天」没法解释：
+        # 各平台保留窗口不同（抖音观看历史接口只回最近约 500 条），这不是我们的 bug。
+        SRC_NAME = {"history": "观看历史", "like": "点赞", "favorite": "收藏"}
+        comp_items = []
+        for d in (m.get("source_stats") or []):
+            nm = SRC_NAME.get(d.get("source"), d.get("source") or "记录")
+            # 纯文本（不带标签）：这段同时给 HTML 和 Word 用，Word 里不能有 <b>
+            seg = f"{nm} {d.get('n', 0)} 条"
+            if d.get("days"):
+                seg += f"，覆盖 {d['days']} 天（{d.get('first', '')} ~ {d.get('last', '')}）"
+            comp_items.append(seg)
+
+        cal_items = []
+        if comp_items:
+            cal_items.append("这次一共拿到这些记录——" + "；".join(comp_items) + "。")
         if "抖音" in _plats:
-            note_line = ("时间口径：浏览记录按观看时间；点赞记录按视频发布时间"
-                         "（平台不提供点赞时间）；收藏记录不参与时段统计。")
+            cal_items.append("抖音的观看历史只给最近 500 条左右，你刷得勤的话，500 条也就一天多。"
+                             "所以选 30 天，观看记录也不会变多，真正把时间拉长的是点赞。")
+            cal_items.append("抖音没给每一条点赞的具体时间，只有翻页的先后顺序，"
+                             "时间是按这个顺序推算的，差个几分钟到几十分钟，看整体趋势够用。"
+                             "同一个视频你既刷到又点过赞，会算成两行。")
+            cal_items.append("收藏的时间抖音也没给，所以收藏不算进时段统计。")
         else:
-            note_line = "时间口径：观看与收藏均为平台记录的真实时间。"
+            cal_items.append("时间用的是平台自己记的，没有推算。")
+
+        cal_html = ('<div class="self-note"><b>数据构成与采集口径</b><ul>'
+                    + "".join(f"<li>{x}</li>" for x in cal_items) + "</ul></div>")
 
         device_dist = m.get("device_dist") or {}
         device_line = ""
@@ -126,6 +155,12 @@ class MakeReport(Tool):
             f'<span style="color:#4b5563">({r.get("why","")})</span></li>'
             for r in resources
         )
+
+        meta = {"score": score, "grade": grade, "worst_dim": DIMS[worst_i],
+                "worst_val": round(worst, 3), "avg": round(avg, 3),
+                "cat_dist": cat_dist, "dist_str": dist_str, "src_line": src_line,
+                # Word 版导出（app.py 的 _make_report_docx）靠这两项补同样的段落
+                "cal_items": cal_items, "source_stats": m.get("source_stats") or []}
 
         style = """
         body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f6;margin:0;padding:40px 16px}
@@ -179,7 +214,7 @@ class MakeReport(Tool):
 <p style="font-size:12.5px;color:#4b5563;margin-top:4px">总体判定：<b style="color:{"#059669" if is_good else "#d97706"}">{grade}</b>（得分 {score} / 100）</p>
 <p style="font-size:12.5px;color:{"#d97706" if worst < 0.35 else "#4b5563"};margin-top:4px">最短板：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　判定按短板优先，单项过低时不做「均衡」结论' if worst < 0.35 else ''}</p>
 <p class="src">{src_line}</p>
-<p class="src" style="opacity:.75;margin-top:2px">{note_line}</p>
+{cal_html}
 
 <h4>三、心理画像（Agent 解读）<span style="font-size:10px;color:#6d28d9;border:1px solid #6d28d955;border-radius:99em;padding:1px 7px;margin-left:4px">★核心</span></h4>
 <div class="insight"><span class="tag">AI 推断</span>{psych}</div>
@@ -190,4 +225,4 @@ class MakeReport(Tool):
 <ul class="plan">{res_items}</ul>
 
 <div class="foot">MiniWorkBuddy · 信息茧房检测 Agent · 本报告由 Agent 自主拆解步骤、调用工具生成</div>
-</div></body></html>"""
+</div></body></html>""", meta

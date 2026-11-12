@@ -2,10 +2,13 @@
 
 
 class Tool:
-    name = ""
+    name = ""                 # 模型看到的函数名，全局唯一
+    display_name = ""         # 界面上展示的中文名（缺省用 name）
+    category = ""             # 数据 / 分析 / 生成 / 交互（缺省「其他」）
     description = ""
     parameters = {}
     needs_confirm = False
+    needs = ()                # 要注入的依赖，见 registry.DEPS
 
     def schema(self):
         return {

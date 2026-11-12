@@ -55,6 +55,9 @@
     chatLog: $("chatLog"), identityInput: $("identityInput"), startBtn: $("startBtn"),
     timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
     sendBtn: $("sendBtn"), reportArea: $("reportArea"), downloadBtn: $("downloadBtn"),
+    downloadWordBtn: $("downloadWordBtn"),
+    expandReportBtn: $("expandReportBtn"), openReportBtn: $("openReportBtn"),
+    samplePick: $("samplePick"), reportPick: $("reportPick"), clearDataBtn: $("clearDataBtn"),
     statusText: $("statusText"), statusDot: document.querySelector(".status-dot"),
     modeBadge: $("modeBadge"), startHint: $("startHint"), intakeHint: $("intakeHint"),
     reportCol: $("reportCol"), quickReplies: $("quickReplies"), skipIntake: $("skipIntake"),
@@ -62,6 +65,7 @@
     fileInput: $("fileInput"), uploadBtn: $("uploadBtn"), fileList: $("fileList"), dropZone: $("dropZone"),
     cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
+    cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
   };
   let pendingFiles = [];
 
@@ -79,10 +83,88 @@
      分栏宽度全部交给 CSS（.app[data-phase]），不再用拖拽改内联样式。
   */
   const appEl = document.querySelector(".app");
+  function exitReportFocus() {
+    if (!appEl || !appEl.classList.contains("report-focus")) return;
+    appEl.classList.remove("report-focus");
+    if (el.expandReportBtn) el.expandReportBtn.textContent = "放大";
+  }
   function setPhase(p) {
     if (!appEl) return;
     appEl.setAttribute("data-phase", p);
+    if (p !== "done") exitReportFocus();   // 重新开跑时退出「只看报告」，否则左右栏被藏着
   }
+
+  /* ================= 两个交互小工具 =================
+     ① 完成反馈按钮：收缩 → 打勾 → 迸开（照参考片的编排）
+        · 按下后药丸宽度收成和高度一样、圆角 50%，按钮自己变成一个圆
+        · 圆里先转一圈细环表示「在忙」，完成时环换成对勾，一笔画出来
+        · 紧接着一圈小粒子沿圆周迸开，然后展开回原来的文字
+     宽度收缩会把右边几个按钮一起拽过来，所以先插一个等宽空位把位置占住。 */
+  var FB_TICK = '<svg class="fb-tick" viewBox="0 0 24 24" aria-hidden="true">'
+    + '<path d="M5.6 12.7 L9.9 16.9 L18.4 7.7"/></svg>';
+
+  function btnPending(btn) {
+    if (!btn || btn.dataset.fbbusy) return null;
+    btn.dataset.fbbusy = "1";
+    var reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    var label = btn.textContent.trim();
+    var w0 = btn.offsetWidth, h0 = btn.offsetHeight;
+    if (!w0 || !h0) { delete btn.dataset.fbbusy; return null; }   // 还没布局出来，别硬来
+
+    // 圆直径：跟着按钮行高走，略大一点才有「浮出来」的重量感，但不至于压住分隔线
+    var d = Math.max(30, Math.round(h0 * 1.12));
+    var dots = "";
+    for (var i = 0; i < 10; i++) {
+      dots += '<i class="fb-dot" style="--a:' + (i * 36) + 'deg;--i:' + i
+        + ";--h:" + Math.round(d / 2 + 4) + 'px"></i>';
+    }
+    btn.innerHTML = '<span class="fb-label">' + label + "</span>"
+      + '<span class="fb-orb" style="--d:' + d + 'px">'
+      + '<span class="fb-ring"></span>' + FB_TICK + dots + "</span>";
+    btn.classList.add("fb-morph");
+    btn.setAttribute("aria-busy", "true");
+    btn.title = label;
+
+    var restored = false;
+    function restore() {
+      if (restored) return;
+      restored = true;
+      btn.classList.remove("fb-morph", "fb-ok", "fb-burst");
+      btn.removeAttribute("aria-busy");
+      setTimeout(function () {
+        btn.textContent = label;
+        delete btn.dataset.fbbusy;
+      }, reduce ? 0 : 180);
+    }
+
+    return function done(doneText, hold) {
+      btn.classList.add("fb-ok");                       // 环 → 勾（勾自己描出来）
+      if (!reduce) setTimeout(function () { btn.classList.add("fb-burst"); }, 110);
+      setTimeout(restore, (hold || 1200) + (reduce ? 0 : 180));
+      if (doneText) btn.title = doneText;
+    };
+  }
+
+  /* ⑥ 圆形扩散转场：从触发点漫开一层淡色，界面切换正好发生在被盖住的那一瞬间。
+     半径现算（点到四角最远的那个角），不能用百分比——长页面盖不住。 */
+  function circleReveal(x, y, fn) {
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) { fn(); return; }
+    var veil = document.createElement("div");
+    veil.className = "circle-veil";
+    var r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    veil.style.setProperty("--cx", x + "px");
+    veil.style.setProperty("--cy", y + "px");
+    veil.style.setProperty("--r", r + "px");
+    document.body.appendChild(veil);
+    requestAnimationFrame(function () { veil.classList.add("grow"); });
+    var fired = false;
+    var once = function () { if (!fired) { fired = true; fn(); } };
+    setTimeout(once, 160);
+    setTimeout(function () { veil.classList.add("fade"); }, 300);
+    setTimeout(function () { once(); veil.remove(); }, 560);
+  }
+
 
   /* ================= 拖动调整各框边界 =================
      side / report：左右拖（改 flex-basis）
@@ -167,6 +249,9 @@
   }
   const talkMemory = { lastTopic: "", lastReply: "" };
   let lastReportId = null;
+  // 上次数据究竟怎么来的（抖音浏览器采集 / 扫码 / 用户导入）。
+  // 后端统一按 imported 入库，前端如果只写「导入的记录」，用户会以为他传了个 CSV。
+  let lastImportedLabel = "";
 
   let chatHistory = [];
 
@@ -178,34 +263,57 @@
     balanced: "均衡型 · 180 条 · 6 分区均衡 · 收藏克制",
   };
 
-  /* 离线演示入口：不联网、不登录，直接用仓库里的样例 CSV 跑完整链路 */
+  /* 离线演示入口：不联网、不登录，直接用仓库里的样例 CSV 跑完整链路。
+     两种样例以前靠 window.confirm 二选一（确定=茧房型、取消=均衡型），
+     用户很难理解「取消」居然也是一种选择，改成点开两张卡片直接选。 */
+  const samplePick = $("samplePick");
+  function loadSample(key) {
+    currentSample = key;
+    dataReady = true;
+    analyzed = false;
+    updateStartState();
+    el.statusText.textContent = "样例数据已载入";
+    sampleBtn.classList.add("active");
+    biliBtn.classList.remove("active");
+    douyinBtn.classList.remove("active");
+    if (samplePick) { samplePick.hidden = true; samplePick.classList.remove("open"); }
+    sampleBtn.classList.remove("picking");
+    pushMsg("agent",
+      `已载入内置样例：${SAMPLE_INFO[key]}。\n` +
+      `数据来自仓库 samples/ 目录，用于离线演示和现场兜底。` +
+      (intakeAnswers.length >= 2 ? "可以直接点「开始检测」了。" : "先在对话里说说你的情况，聊完就能开始。"));
+  }
   if (sampleBtn) {
     sampleBtn.addEventListener("click", () => {
       if (!checkPrivacy()) return;
-      const cocoon = window.confirm(
-        "用内置样例数据演示（不联网、不需要登录B站）：\n\n" +
-        "「确定」= 茧房型（娱乐集中 + 深夜刷 + 收藏失控）\n" +
-        "「取消」= 均衡型（多分区 + 时段分散 + 收藏克制）"
-      );
-      currentSample = cocoon ? "cocoon" : "balanced";
-      dataReady = true;
-      analyzed = false;
-      updateStartState();
-      el.statusText.textContent = "样例数据已载入";
-      sampleBtn.classList.add("active");
-      biliBtn.classList.remove("active");
-      douyinBtn.classList.remove("active");
-      pushMsg("agent",
-        `已载入内置样例：${SAMPLE_INFO[currentSample]}。\n` +
-        `数据来自仓库 samples/ 目录，用于离线演示和现场兜底。` +
-        (intakeAnswers.length >= 2 ? "可以直接点「开始检测」了。" : "先在对话里说说你的情况，聊完就能开始。"));
+      if (!samplePick) { loadSample("cocoon"); return; }
+      const opening = !samplePick.classList.contains("open");
+      if (samplePick.hidden) {
+        // 第一次点：先让「只露一条标题条」的收起态渲染一帧，下一帧再展开。
+        // 不这么做浏览器不会补间，用户看到的是一下子蹦出来，没有「翻开一叠卡」的感觉。
+        samplePick.hidden = false;
+        samplePick.classList.remove("open");
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () { samplePick.classList.add("open"); });
+        });
+      } else {
+        // 再点就折回去，收起态本身是可读的标题条，不是一块空白
+        samplePick.classList.toggle("open", opening);
+      }
+      sampleBtn.classList.toggle("picking", opening);
     });
+    if (samplePick) {
+      samplePick.addEventListener("click", (e) => {
+        const b = e.target.closest(".sample-opt");
+        if (b && b.dataset.sample) loadSample(b.dataset.sample);
+      });
+    }
   }
 
   const PRIVACY_NOTICE =
     "📋 隐私声明与免责条款\n\n" +
     "1. 本工具仅用于分析你本人的信息摄入习惯，不收集、不存储、不传播他人数据。\n" +
-    "2. 你的 B站数据仅在本地分析，检测完成后自动删除，不上传到任何第三方服务器。\n" +
+    "2. 采集到的数据只在你自己电脑上分析，默认保留在本机（直到下次采集覆盖或你手动清空），不上传到任何第三方服务器。\n" +
     "3. 推荐使用「浏览器插件」方式（数据在本地处理），Cookie 方式需你自行承担风险。\n" +
     "4. 本工具不保存你的登录凭证，分析完毕即丢弃。\n" +
     "5. 你有权随时停止使用并要求删除数据。\n\n" +
@@ -233,31 +341,124 @@
     const isDy = source === "dy";
     $("biliTitle").textContent = isDy ? "采集抖音观看记录" : "采集 B站观看记录";
     $("biliLead").innerHTML = isDy
-      ? "先选择要采集<b>多长时间内</b>的记录——浏览按观看时间、点赞按视频发布时间（抖音不提供点赞时间）。范围越小越快。"
+      ? "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快。"
       : "先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。";
+    // 平台真实保留窗口：实测抖音网页版自己滚到底也只有 25 页（约 500 条），
+    // 不提前说明，用户会以为「选 30 天就该有 30 天观看记录」，采集完再发现就晚了。
+    // 老 HTML 缓存里没有这个节点，取不到就跳过（不能因为一句提示把弹窗弄崩）。
+    const limEl = $("biliLimit");
+    if (limEl) limEl.innerHTML = isDy
+      ? "平台限制：观看历史接口只返回最近约 <b>500 条</b>（活跃账号约 1~2 天），选更长的范围这部分不会变长——"
+        + "时间跨度主要由<b>点赞</b>支撑（可回溯数月；点赞时间按翻页游标推算，属近似值）。"
+      : "B站历史按页翻取，接口没有硬上限，选多大范围就采多深；记录很多时耗时会明显变长。";
     biliGoPlugin.hidden = isDy;
     biliGoCookie.hidden = isDy;
     biliGoDy.hidden = !isDy;
     biliMask.hidden = false;
     // 每次打开都回到推荐档位，避免上次的选择被忽略
     biliDays = 30;
-    biliRangeGrid.querySelectorAll(".range-card").forEach(c =>
+    biliRangeGrid.querySelectorAll(".range-row").forEach(c =>
       c.classList.toggle("active", c.dataset.days === "30"));
+    syncRangeNow(false);
+    // 弹窗刚取消 hidden 时还量不到高度，等一帧再把推荐档滚到正中间
+    setTimeout(function () {
+      centerRangeRow(biliRangeGrid.querySelector(".range-row.active"), false);
+      syncWheel();
+    }, 60);
   }
   function closeBiliModal() { biliMask.hidden = true; }
 
+  /* ⑤ 惯性滚轮：滑到哪一格就选哪一格。
+     上下两格的缩放/透明度由「离中心多远」算出来（--k 从 0 到 1），
+     只写 CSS 变量不动布局；中央胶囊是独立的一层，滚动时它是不动的，
+     所以看起来像数字在胶囊里翻，而不是胶囊跟着走。 */
+  const RANGE_HINT = {
+    7: "最快 · 记录较少",
+    30: "推荐 · 速度与数据兼顾",
+    90: "较慢 · 覆盖更全",
+    0: "最慢 · 记录很多时耗时明显",
+  };
+  function rangeTitle() {
+    return biliDays > 0 ? "近 " + biliDays + " 天" : "全部历史";
+  }
+  function syncRangeNow(pulse) {
+    const v = $("rangeNowValue"), h = $("rangeNowHint");
+    if (!v) return;
+    v.textContent = rangeTitle();
+    if (h) h.textContent = RANGE_HINT[biliDays] || "";
+    if (pulse) {
+      v.classList.remove("tick-in");
+      void v.offsetWidth;                 // 强制重排，动画才能重播
+      v.classList.add("tick-in");
+    }
+  }
+  function rangeRows() {
+    return Array.prototype.slice.call(biliRangeGrid.querySelectorAll(".range-row"));
+  }
+  function centerRangeRow(row, smooth) {
+    if (!row) return;
+    const top = row.offsetTop - (biliRangeGrid.clientHeight - row.offsetHeight) / 2;
+    biliRangeGrid.scrollTo({ top: Math.max(0, top), behavior: smooth ? "smooth" : "auto" });
+  }
+  let rangeTick = 0;
+  function syncWheel() {
+    const rows = rangeRows();
+    if (!rows.length) return;
+    const box = biliRangeGrid.getBoundingClientRect();
+    if (!box.height) return;                      // 弹窗还没显示，量不到高度
+    const mid = box.top + box.height / 2;
+    let best = null, bestD = Infinity;
+    rows.forEach(function (r) {
+      const b = r.getBoundingClientRect();
+      const d = Math.abs(b.top + b.height / 2 - mid);
+      const k = Math.max(0, 1 - d / (b.height * 1.9));
+      r.style.setProperty("--k", k.toFixed(3));
+      if (d < bestD) { bestD = d; best = r; }
+    });
+    // 只有真正落到某一格上才改选中，滚动途中不来回跳
+    if (best && bestD < 12) {
+      const d = parseInt(best.dataset.days, 10) || 0;
+      if (d !== biliDays) {
+        biliDays = d;
+        rows.forEach(function (r) { r.classList.toggle("active", r === best); });
+        syncRangeNow(true);
+      }
+    }
+  }
+  let rangeSettleT = 0;
+  biliRangeGrid.addEventListener("scroll", function () {
+    if (rangeTick) return;
+    rangeTick = requestAnimationFrame(function () { rangeTick = 0; syncWheel(); });
+    // 惯性停下来之后再确认一次，免得高速滑过时来回切档
+    clearTimeout(rangeSettleT);
+    rangeSettleT = setTimeout(syncWheel, 140);
+  }, { passive: true });
+
   biliRangeGrid.addEventListener("click", (e) => {
-    const card = e.target.closest(".range-card");
-    if (!card) return;
-    biliDays = parseInt(card.dataset.days, 10) || 0;
-    biliRangeGrid.querySelectorAll(".range-card").forEach(c => c.classList.remove("active"));
-    card.classList.add("active");
+    const row = e.target.closest(".range-row");
+    if (!row) return;
+    biliDays = parseInt(row.dataset.days, 10) || 0;
+    rangeRows().forEach(function (r) { r.classList.toggle("active", r === row); });
+    syncRangeNow(true);
+    centerRangeRow(row, true);           // 点一下先滚到正中间，跟滚轮手感一致
+  });
+  // 键盘也能滚：上下键换一档，回车交给默认的按钮行为
+  biliRangeGrid.addEventListener("keydown", function (e) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = rangeRows();
+    let i = rows.findIndex(function (r) { return r.classList.contains("active"); });
+    i = Math.min(rows.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)));
+    e.preventDefault();
+    rows[i].focus();
+    rows[i].click();
   });
   biliCancel.addEventListener("click", closeBiliModal);
   biliMask.addEventListener("click", (e) => { if (e.target === biliMask) closeBiliModal(); });
 
   biliGoPlugin.addEventListener("click", async () => {
     closeBiliModal();
+    // 数据现在默认留在本机，覆盖前必须先说清楚会丢什么
+    if (!(await confirmOverwrite())) return;
     $("biliRangeHint").textContent = "采集" + biliDaysLabel();
     // 先记下「当前入库序号」，再开页面；数据一到手序号就变，前端据此立刻切回来
     let baseSeq = null;
@@ -288,7 +489,26 @@
      采集时由后端 /api/collect/progress 给真实百分比（连接→登录→逐页拉取→整理→入库），
      这里每 0.7s 轮询一次推进；检测阶段由 SSE 的步骤数推进。
      对话里只留一行文字，不再把进度条塞进气泡。 */
-  const CP = { last: -1, hideTimer: null, polling: false, phaseSwitched: false };
+  const CP = { last: -1, hideTimer: null, polling: false, phaseSwitched: false, retryFn: null };
+
+  /* 进度条右下角的两个按钮：采集中的「取消」、失败后的「重试」。
+     单独抽出来是因为四个状态函数（show/set/wait/done/error）都要管它们的显隐。 */
+  function cprogActions(opts) {
+    opts = opts || {};
+    const cancel = !!opts.cancel;
+    CP.cancelling = false;       // 每次重置状态都从「没在取消」开始
+    if (el.cprogCancelBtn) {
+      el.cprogCancelBtn.hidden = !cancel;
+      el.cprogCancelBtn.disabled = false;
+      el.cprogCancelBtn.textContent = "取消采集";
+    }
+    if (el.cprogRetryBtn) {
+      el.cprogRetryBtn.hidden = !opts.retry;
+      el.cprogRetryBtn.disabled = false;
+      el.cprogRetryBtn.textContent = "重试";
+    }
+    CP.retryFn = typeof opts.retry === "function" ? opts.retry : null;
+  }
 
   const CP_STAGE = {
     connect: "正在连接浏览器",
@@ -308,11 +528,12 @@
     setPhase(analyzed ? "done" : "intake");
   }
 
-  function cprogShow(title, detail) {
+  function cprogShow(title, detail, opts) {
     if (!el.cprog) return;
     clearTimeout(CP.hideTimer);
     el.cprog.hidden = false;
     el.cprog.classList.remove("is-done", "is-error", "is-wait");
+    cprogActions(opts);          // 采集中才显示「取消」；普通任务不显示
     if (title) el.cprogTitle.textContent = title;
     CP.last = -1;
     el.cprogFill.style.width = "0%";
@@ -338,12 +559,13 @@
   }
 
   /* 不知道总时长时（例：等用户在自己浏览器里操作）：跑马灯条纹，别假装有百分比 */
-  function cprogWait(title, detail) {
+  function cprogWait(title, detail, opts) {
     if (!el.cprog) return;
     clearTimeout(CP.hideTimer);
     el.cprog.hidden = false;
     el.cprog.classList.remove("is-done", "is-error");
     el.cprog.classList.add("is-wait");
+    cprogActions(opts);
     if (title) el.cprogTitle.textContent = title;
     el.cprogPct.innerHTML = "…";
     if (detail) el.cprogDetail.textContent = detail;
@@ -358,6 +580,7 @@
     el.cprog.hidden = false;
     el.cprog.classList.remove("is-wait", "is-error");
     el.cprog.classList.add("is-done");
+    cprogActions({});
     if (title) el.cprogTitle.textContent = title;
     CP.last = 100;
     el.cprogFill.style.width = "100%";
@@ -370,24 +593,64 @@
     }, 3200);
   }
 
-  function cprogError(title, detail) {
+  function cprogError(title, detail, opts) {
     if (!el.cprog) return;
     el.cprog.hidden = false;
     el.cprog.classList.remove("is-wait", "is-done");
     el.cprog.classList.add("is-error");
+    cprogActions({ retry: (opts || {}).retry });
     if (title) el.cprogTitle.textContent = title;
     el.cprogPct.innerHTML = "!";
     el.cprogDetail.textContent = detail || "出错了";
     clearTimeout(CP.hideTimer);
+    // 带「重试」时多留一会儿，6 秒关掉的话用户根本来不及点
+    const wait = (opts && typeof opts.retry === "function") ? 30000 : 6000;
     CP.hideTimer = setTimeout(() => {
       el.cprog.hidden = true;
       cprogRestorePhase();
-    }, 6000);
+    }, wait);
   }
 
-  function startProgress(p) {
+  /* 「取消采集」：抖音翻上千页要好几分钟，以前只能等或关窗口（关窗口已采的数据全丢）。
+     现在点了就把标志传到后端，翻页循环下一轮停，已采部分照常入库。 */
+  if (el.cprogCancelBtn) {
+    el.cprogCancelBtn.addEventListener("click", async () => {
+      el.cprogCancelBtn.disabled = true;
+      el.cprogCancelBtn.textContent = "取消中…";
+      CP.cancelling = true;
+      try {
+        await fetch(API + "/api/collect/cancel", { method: "POST" });
+        if (el.cprogDetail) {
+          el.cprogDetail.textContent = "正在停止：当前这页读完就收尾，已采到的数据会保留…";
+        }
+      } catch (e) {
+        el.cprogCancelBtn.disabled = false;
+        el.cprogCancelBtn.textContent = "取消采集";
+      }
+    });
+  }
+
+  /* 「重试」：失败时不用退回数据源重新选一遍，原参数重跑一次 */
+  if (el.cprogRetryBtn) {
+    el.cprogRetryBtn.addEventListener("click", () => {
+      const fn = CP.retryFn;
+      CP.retryFn = null;
+      el.cprogRetryBtn.hidden = true;
+      if (typeof fn === "function") fn();
+    });
+  }
+
+  /* 采集要跑多久：以前进度条只报百分比，抖音 30 天要翻好几分钟，
+     用户只能盯着一个不动的数字干等。这里用「已用时间 / 已完成比例」外推剩余。 */
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+  }
+
+  function startProgress(p, opts) {
     if (p) p.classList.remove("typing");
-    cprogShow("正在采集", "正在连接浏览器…");
+    cprogShow("正在采集", "正在连接浏览器…", opts);
     CP.polling = true;
     let stopped = false;
     const timer = setInterval(async () => {
@@ -399,8 +662,15 @@
         if (d.stage === "error") { cprogError("采集没成功", d.detail || ""); return; }
         const pct = Math.max(0, Math.min(100, d.pct || 0));
         const title = CP_STAGE[d.stage] || "正在采集";
+        // 剩余时间只在进度真正推进后才有参考意义：pct 太小时外推会给出荒谬的大数字
+        const used = Number(d.elapsed || 0);
+        const eta = (pct >= 5 && pct < 99 && used > 3) ? Math.round(used * (100 - pct) / pct) : 0;
+        const tail = used > 1
+          ? ` · 已用 ${fmtDur(used)}${eta > 0 ? "，预计还需 " + fmtDur(eta) : ""}`
+          : "";
         // 后面还有「整理入库」两段，别让界面停在 100% 等着
-        cprogSet(Math.min(96, pct), d.detail || "", title);
+        const shown = CP.cancelling ? "正在停止，当前这页读完就收尾…" : (d.detail || "");
+        cprogSet(Math.min(96, pct), shown + tail, CP.cancelling ? "正在停止采集" : title);
       } catch (e) { /* 轮询失败不打扰采集 */ }
     }, 700);
     return function stopProgress() {
@@ -513,6 +783,7 @@
 
   biliGoCookie.addEventListener("click", async () => {
     closeBiliModal();
+    if (!(await confirmOverwrite())) return;
     $("biliRangeHint").textContent = "采集" + biliDaysLabel();
     const days = biliDays;
     const sessdata = prompt(
@@ -689,7 +960,7 @@
       const p = pushMsg("agent", `正在连接你的 ${label}，读取抖音数据（范围：${rangeTxt}）…\n（抖音标签页一跑起来就会自动切回本页，剩下的读取在后台继续，不用盯着它）`, true);
       let decided = false;
       dyBusy = true;
-      const stopProg = startProgress(p);
+      const stopProg = startProgress(p, { cancel: true });   // 采集中显示「取消采集」
       try {
         const r = await fetch(API + "/api/douyin/live/collect", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -708,6 +979,16 @@
           } else {
             bits.push(c.favorite ? `收藏 ${c.favorite}` : "收藏 0");
           }
+          if (d.cancelled) {
+            // 中途取消：已经翻到的部分照常入库，别让用户以为白等了
+            p.classList.remove("typing");
+            p.textContent = `已取消采集，保留已读到的部分：${bits.join(" · ")}。\n` +
+              "想要完整范围可以重新采一次（换更小的范围会快很多）。";
+            cprogDone("已取消采集", `${bits.join(" · ")}，已采到的数据已保留`);
+            returnToApp();
+            applyImported(d, "抖音浏览器采集");
+            return;
+          }
           const stop = (d.stop || {}).history || {};
           const why = {
             end: "历史记录已翻到接口尽头",
@@ -720,7 +1001,7 @@
           }[stop.stop] || "";
           p.textContent = `已从 ${label} 读到抖音数据（${rangeTxt}）：${bits.join(" · ")}` +
             (why ? `\n${why}` : "") +
-            `\n口径：浏览按观看时间；点赞按视频发布时间（抖音不提供点赞时间）；` +
+            `\n口径：浏览和点赞的时间都由翻页游标推算（抖音不提供逐条时间，属近似值，差几分钟到几十分钟）；` +
             (d.favorite_unsupported ? `收藏接口已下线，本次为 0` : `收藏按视频发布时间`) +
             (d.favorite_unsupported ? `\n⚠️ 收藏列表的接口已被抖音下线（返回 Unsupported path），这次没采到收藏，不是你没收藏。` : "") +
             `\n正在解析…（浏览器已自动切回本页）`;
@@ -754,18 +1035,19 @@
         if (/非套接字|连接已关闭|10038|10054|10053|10060|连接断开|socket|handshake|还在进行|超时|timeout/i.test(emsg)) {
           p.textContent = "读取时和浏览器的通信卡住了（多半是抖音页面刚打开还没醒，程序已自动重试过一次）。\n\n" +
             "再点一次「抖音」就好，不用重新授权、也不用换浏览器。\n\n原始提示：" + emsg;
-          cprogError("浏览器响应超时", "再点一次「抖音」即可，不用重新授权");
+          cprogError("浏览器响应超时", "再点「重试」即可，不用重新授权",
+            { retry: () => douyinStart(days) });
           returnToApp();
           return;
         }
         p.textContent = "自动读取没成功：" + emsg +
           "\n\n下面给你两条备用路径，随便选一条都能拿到数据。";
-        cprogError("自动读取没成功", emsg.slice(0, 90));
+        cprogError("自动读取没成功", emsg.slice(0, 90), { retry: () => douyinStart(days) });
         returnToApp();
       } catch (e) {
         p.classList.remove("typing");
         p.textContent = "连接浏览器失败：" + e + "\n下面给你备用路径。";
-        cprogError("连接浏览器失败", String(e).slice(0, 90));
+        cprogError("连接浏览器失败", String(e).slice(0, 90), { retry: () => douyinStart(days) });
         returnToApp();
       } finally {
         dyBusy = false;
@@ -809,8 +1091,9 @@
     openRangeModal("dy");
   });
 
-  biliGoDy.addEventListener("click", () => {
+  biliGoDy.addEventListener("click", async () => {
     closeBiliModal();
+    if (!(await confirmOverwrite())) return;
     const days = biliDays;
     $("dyRangeHint").textContent = "采集" + biliDaysLabel();
     douyinStart(days);
@@ -923,6 +1206,7 @@
   /* 数据就绪后的统一收尾：扫码采集和文件导入共用，保证两条入口体验一致 */
   function applyImported(d, sourceLabel) {
     currentSample = "imported";
+    lastImportedLabel = sourceLabel || "导入的记录";
     dataReady = true;
     analyzed = false;
     el.statusText.textContent = (sourceLabel || "导入") + "数据就绪";
@@ -969,11 +1253,12 @@
 
   if (el.importBtn && el.importInput) {
     el.importBtn.addEventListener("click", () => el.importInput.click());
-    el.importInput.addEventListener("change", () => {
+    el.importInput.addEventListener("change", async () => {
       const f = el.importInput.files && el.importInput.files[0];
       el.importInput.value = "";
       if (!f) return;
       if (f.size > 8 * 1024 * 1024) { pushMsg("agent", "文件太大了（>8MB），请先精简一下。"); return; }
+      if (!(await confirmOverwrite())) return;
       uploadImport(f);
     });
   }
@@ -1131,9 +1416,12 @@
     const identity = buildIdentity();
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
-    el.downloadBtn.disabled = true; el.stepCount.textContent = "0 步";
+    el.downloadBtn.disabled = true;
+    if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
+    [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
+    el.stepCount.textContent = "0 步";
     cprogShow("正在执行任务", "任务已提交，等第一步结果…");
-    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: "导入的记录", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
+    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录", cocoon: "内置样例·茧房型", balanced: "内置样例·均衡型" };
     pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
     el.startHint.textContent = "检测进行中…";
 
@@ -1141,7 +1429,11 @@
     try {
       resp = await fetch(API + "/api/task", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identity, task: buildTaskText(), sample: currentSample }),
+        body: JSON.stringify({
+          identity, task: buildTaskText(), sample: currentSample,
+          // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
+          days: (currentSample === "cocoon" || currentSample === "balanced") ? 0 : biliDays,
+        }),
       });
     } catch (e) {
       pushMsg("agent", "后端连接失败，切换到 MOCK 模式演示。");
@@ -1163,6 +1455,14 @@
       if (d.summary) s.addData(d.summary);
       el.stepCount.textContent = stepCount + " 步";
       cprogSet(Math.min(93, 8 + stepCount * 14), name + " · " + (d.tool || ""), "正在执行任务");
+    });
+
+    // 后端提示（如时间范围无法裁剪、数据源无观看时间等）
+    es.addEventListener("agent", (ev) => {
+      try {
+        const d = JSON.parse(ev.data);
+        if (d.message) pushMsg("agent", d.message);
+      } catch (e) {}
     });
 
     // 危险操作：Agent 停下来等用户点同意/取消
@@ -1192,9 +1492,8 @@
       cprogDone("检测完成", `${stepCount} 步 · ${elapsed}s，报告已生成`);
       analyzed = true; el.sendBtn.disabled = false;
       if (d.report_id) {
-        lastReportId = d.report_id;
-        el.reportArea.innerHTML = `<iframe class="report-iframe" src="${API}/api/artifact/${d.report_id}.html"></iframe>`;
-        el.downloadBtn.disabled = false;
+        showReport(d.report_id);
+        loadReportHistory(d.report_id);   // 顺手刷新「历史报告」下拉，方便和上一份对比
       } else {
         el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
       }
@@ -1203,19 +1502,15 @@
       el.startHint.textContent = "已完成，可以就报告提问";
       el.identityInput.placeholder = "就报告结果自由提问…";
 
-      // 按用户要求：采集来的原始记录默认删掉，不再弹确认框（报告保留）
+      // 数据保留策略（用户 10-26 定）：原始记录留在本机，下次采集时提示覆盖。
+      // 这样「先看近 7 天、再看近 30 天」不用重新采集一遍；想删随时点左栏「清空已采集的数据」。
       if (ONLINE && (currentSample === "bilibili" || currentSample === "imported")) {
-        const r = await fetch(API + "/api/cleanup", { method: "POST" })
-          .then((x) => x.json()).catch(() => null);
-        dataReady = false;
-        el.startBtn.disabled = true;
-        el.statusText.textContent = "空闲";
+        el.statusText.textContent = "数据仍在本地";
+        el.startHint.textContent = "已完成，可以直接换个时间范围再跑一次";
+        el.identityInput.placeholder = "就报告结果自由提问…";
         updateStartState();
-        const removed = (r && r.removed && r.removed.length) ? r.removed.join("、") : "本次采集的原始记录";
-        pushMsg("agent", `已自动删除 ${removed}（报告保留）。要再检测，重新采集一次即可。`);
-      } else if (currentSample === "bilibili") {
-        dataReady = false;
-        el.startBtn.disabled = true;
+        pushMsg("agent", "报告已生成。原始记录还留在本机——换个时间范围可以直接再点「开始检测」，不用重新采集；"
+          + "不用了就在左栏点「清空已采集的数据」。");
       } else {
         el.statusText.textContent = "样例数据就绪";
         pushMsg("agent", "这份是内置样例，可以直接再点一次「开始检测」，或改成另一种样例做对比。");
@@ -1227,7 +1522,7 @@
       let msg = "检测未完成";
       try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
       pushMsg("agent", "检测终止：" + msg);
-      cprogError("检测未完成", msg);
+      cprogError("检测未完成", msg, { retry: () => runLive() });
       el.reportArea.innerHTML = `<div class="report-empty"><p style="color:#c2740a">未生成报告：${msg}</p></div>`;
       el.statusText.textContent = "已终止";
       setRunning(false);
@@ -1236,7 +1531,7 @@
 
     es.addEventListener("error", () => {
       es.close();
-      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); cprogError("连接中断", "已返回已有结果，可重试"); setRunning(false); }
+      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); cprogError("连接中断", "已返回已有结果，可重试", { retry: () => runLive() }); setRunning(false); }
     });
   }
 
@@ -1250,7 +1545,10 @@
     const userText = buildIdentity();
     el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中…</p></div>`;
-    el.downloadBtn.disabled = true; el.stepCount.textContent = "0 / 0 步";
+    el.downloadBtn.disabled = true;
+    if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
+    [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
+    el.stepCount.textContent = "0 / 0 步";
     pushMsg("agent", `开始分析「${s.label}」。（MOCK 模式，纯前端演示）\n用户自述：${userText}`);
 
     const steps = [];
@@ -1315,19 +1613,277 @@
   }
 
   /* ================= 下载按钮 ================= */
+  /* 报告文件名别用时间戳 id（20261026-131615.html）——发给老师看着像临时文件 */
+  function reportFileBase(rid) {
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(String(rid || ""));
+    return m ? `信息茧房报告-${m[1]}-${m[2]}-${m[3]}-${m[4]}${m[5]}` : `信息茧房报告-${rid || "未命名"}`;
+  }
+
   el.downloadBtn.addEventListener("click", () => {
+    const done = btnPending(el.downloadBtn);
+    if (!done) return;                       // 上一次还在走，别重复下载
     if (ONLINE && lastReportId) {
       const a = document.createElement("a");
       a.href = `${API}/api/artifact/${lastReportId}.html`;
-      a.download = `minibuddy-报告-${lastReportId}.html`;
+      a.download = `${reportFileBase(lastReportId)}.html`;
       a.click();
     } else {
       downloadMockReport(SAMPLES[currentSample || "cocoon"]);
     }
+    setTimeout(() => done("已下载 ✓"), 420);
+  });
+
+  /* 报告太小看不全：放大（收起左右两栏）或在新标签页打开 */
+  if (el.expandReportBtn) {
+    el.expandReportBtn.addEventListener("click", () => {
+      const on = appEl.classList.toggle("report-focus");
+      el.expandReportBtn.textContent = on ? "退出放大" : "放大";
+    });
+  }
+  if (el.openReportBtn) {
+    el.openReportBtn.addEventListener("click", () => {
+      if (ONLINE && lastReportId) window.open(`${API}/api/artifact/${lastReportId}.html`, "_blank");
+      else pushMsg("agent", "离线演示模式没有真实报告文件，检测完成后在右侧面板看就行。");
+    });
+  }
+
+  /* 把某份报告显示到右栏：检测完成、历史下拉、刷新后恢复都走这一条路，
+     免得三处各写一遍 innerHTML 和按钮启用逻辑。 */
+  function showReport(rid) {
+    if (!rid) return;
+    lastReportId = rid;
+    el.reportArea.innerHTML =
+      `<iframe class="report-iframe" src="${API}/api/artifact/${rid}.html"></iframe>`;
+    [el.downloadBtn, el.downloadWordBtn, el.expandReportBtn, el.openReportBtn]
+      .forEach((b) => { if (b) b.disabled = false; });
+    // 「当前是哪份报告」以前只在内存里，刷新页面就丢、右栏变空白。
+    // 记到 localStorage，重新加载后能自己回到上次那份（答辩投屏时不会突然空一片）。
+    try { localStorage.setItem("mw_last_report", rid); } catch (e) { /* 无痕模式忽略 */ }
+  }
+
+  /* 历史报告：workspace 里的报告都还在，只是以前界面上没有入口。
+     「先看 7 天、再看 30 天」要把两份报告切着看，靠这个下拉。 */
+  async function loadReportHistory(currentRid) {
+    if (!ONLINE || !el.reportPick) return;
+    try {
+      const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+      const items = d.items || [];
+      el.reportPick.innerHTML = "";
+      if (items.length <= 1) { el.reportPick.hidden = true; return; }
+      items.forEach((it) => {
+        const o = document.createElement("option");
+        o.value = it.rid;
+        o.textContent = `${it.label}${it.grade ? " · " + it.grade : ""}`;
+        if (it.rid === currentRid) o.selected = true;
+        el.reportPick.appendChild(o);
+      });
+      el.reportPick.hidden = false;
+    } catch (e) { /* 列表拉不到不影响看当前报告 */ }
+  }
+
+  if (el.reportPick) {
+    el.reportPick.addEventListener("change", () => {
+      const rid = el.reportPick.value;
+      if (!rid || !ONLINE) return;
+      showReport(rid);
+    });
+  }
+
+  /* 采集前先问一句：本机还留着上次的数据，这次采集会覆盖它 */
+  async function confirmOverwrite() {
+    if (!ONLINE) return true;
+    let s = null;
+    try {
+      s = await fetch(API + "/api/data-status", { cache: "no-store" }).then((r) => r.json());
+    } catch (e) { return true; }
+    if (!s || !s.has) return true;
+    const n = Object.values(s.rows || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+    return askConfirm(
+      `本机还留着上次采集的 ${n} 条记录，这次采集会把它覆盖掉（已经生成的报告不受影响）。继续吗？`,
+      { title: "会覆盖上次采集的数据", yes: "覆盖，继续采集", no: "取消" }
+    );
+  }
+
+  /* 手动清空：数据现在默认留着，得有个地方能删干净。
+     删什么交给用户自己勾（②勾选联动）：父级「全部删除」与三个子项双向联动，
+     部分选中时父级显示半选（indeterminate 只能用 JS 设）。 */
+  const cleanMask = $("cleanMask");
+  let cleanStat = null;        // /api/data-status 的结果：各类别到底有多少东西
+  function cleanInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll("#cleanKids input[data-cat]"));
+  }
+  /* 数字跳变：勾一下就从 0 数到 3，比直接换字更容易被注意到 */
+  function countUp(el, to) {
+    const from = parseInt(String(el.textContent).replace(/[^\d]/g, ""), 10) || 0;
+    if (from === to) return;
+    const t0 = performance.now(), dur = 260;
+    (function step(t) {
+      const k = Math.min(1, (t - t0) / dur);
+      const v = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+      el.textContent = v;
+      if (k < 1) requestAnimationFrame(step);
+    })(t0);
+  }
+  function syncClean() {
+    const kids = cleanInputs();
+    const all = $("cleanAll");
+    const on = kids.filter(function (k) { return k.checked; }).length;
+    if (all) {
+      all.checked = on === kids.length;
+      all.indeterminate = on > 0 && on < kids.length;
+    }
+
+    // 第二、三处联动：汇总数字重算 + 按钮抬头变危险色
+    const sel = {};
+    kids.forEach(function (k) { if (k.checked) sel[k.dataset.cat] = 1; });
+    const hasReports = !!sel.reports;
+    const nEl = $("cleanSumN"), dEl = $("cleanSumDetail"), sum = $("cleanSum");
+    if (nEl) countUp(nEl, on);
+    if (dEl) {
+      const bits = [];
+      if (sel.records) {
+        const rows = cleanStat && cleanStat.rows
+          ? Object.keys(cleanStat.rows).reduce(function (a, f) { return a + (cleanStat.rows[f] || 0); }, 0)
+          : 0;
+        bits.push(cleanStat ? "原始记录 " + rows.toLocaleString("zh-CN") + " 条" : "原始记录");
+      }
+      if (sel.derived) bits.push(cleanStat ? "裁剪副本 " + (cleanStat.derived || 0) + " 个" : "裁剪副本");
+      if (sel.reports) bits.push(cleanStat ? "报告 " + (cleanStat.reports || 0) + " 份" : "报告");
+      dEl.textContent = bits.join(" · ");
+    }
+    if (sum) sum.classList.toggle("risky", hasReports);
+
+    const yes = $("cleanYes");
+    if (yes) {
+      yes.disabled = on === 0;      // 一个都不勾就别让点
+      yes.textContent = on === 0
+        ? "删除"
+        : (hasReports ? "删除 " + on + " 类（含报告）" : "删除 " + on + " 类");
+    }
+  }
+  function flashCleanRow(input) {
+    const row = input.closest(".check-row");
+    if (!row) return;
+    row.classList.remove("flash");
+    void row.offsetWidth;                  // 强制重排，动画才能重播
+    row.classList.add("flash");
+  }
+  if (el.clearDataBtn && cleanMask) {
+    el.clearDataBtn.addEventListener("click", function () {
+      if (!ONLINE) { pushMsg("agent", "离线演示模式没有本机数据要清。"); return; }
+      cleanInputs().forEach(function (k) { k.checked = k.dataset.cat !== "reports"; });
+      cleanStat = null;
+      syncClean();
+      cleanMask.hidden = false;
+      // 各类别到底有多少条/份，拿到了再补进汇总（拿不到就只显示类别名）
+      fetch(API + "/api/data-status", { cache: "no-store" })
+        .then(function (r) { return r.json(); })
+        .then(function (d) { cleanStat = d; syncClean(); })
+        .catch(function () { /* 后端不可达时保持简版 */ });
+    });
+
+    const cleanAll = $("cleanAll");
+    if (cleanAll) {
+      cleanAll.addEventListener("change", function () {
+        cleanInputs().forEach(function (k) {
+          if (k.checked !== cleanAll.checked) {
+            k.checked = cleanAll.checked;
+            flashCleanRow(k);              // 闪一下，让用户看见是父级改的
+          }
+        });
+        syncClean();
+      });
+    }
+    cleanInputs().forEach(function (k) { k.addEventListener("change", syncClean); });
+    $("cleanNo").addEventListener("click", function () { cleanMask.hidden = true; });
+    cleanMask.addEventListener("click", function (e) { if (e.target === cleanMask) cleanMask.hidden = true; });
+
+    $("cleanYes").addEventListener("click", async function () {
+      const cats = cleanInputs().filter(function (k) { return k.checked; })
+        .map(function (k) { return k.dataset.cat; });
+      if (!cats.length) return;
+      const yes = $("cleanYes");
+      const done = btnPending(yes);
+      if (!done) return;
+      try {
+        const r = await fetch(API + "/api/cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cats: cats }),
+        }).then(function (x) { return x.json(); });
+        done("已删除 ✓", 700);
+        setTimeout(function () { cleanMask.hidden = true; }, 480);
+        const removed = r.removed || [];
+        dataReady = false;
+        if (currentSample === "bilibili" || currentSample === "imported") currentSample = "";
+        [el.biliBtn, el.sampleBtn, el.douyinBtn].forEach(function (b) { if (b) b.classList.remove("active"); });
+        updateStartState();
+        el.statusText.textContent = "数据已清空";
+        if (cats.indexOf("reports") >= 0) {
+          lastReportId = null;
+          el.reportArea.innerHTML =
+            '<div class="report-empty"><div class="empty-line"></div><p>报告生成后会显示在这里</p></div>';
+          [el.downloadBtn, el.downloadWordBtn, el.expandReportBtn, el.openReportBtn]
+            .forEach(function (b) { if (b) b.disabled = true; });
+          if (el.reportPick) { el.reportPick.innerHTML = ""; el.reportPick.hidden = true; }
+          try { localStorage.removeItem("mw_last_report"); } catch (e) { /* 无痕模式忽略 */ }
+        }
+        pushMsg("agent", removed.length
+          ? "已删除本机数据：" + removed.join("、") + "。" +
+            (cats.indexOf("reports") >= 0
+              ? "报告也一起删了，右栏已清空。"
+              : "报告仍然保留，需要再检测就重新采集一次。")
+          : "本机没有可删除的数据。");
+      } catch (e) {
+        done("删除失败", 1400);
+        pushMsg("agent", "清空失败：" + (e && e.message ? e.message : e));
+      }
+    });
+  }
+
+  /* 下载 Word 版：真 .docx，WPS/Word 可直接打开编辑（用于粘进大作业文档） */
+  if (el.downloadWordBtn) el.downloadWordBtn.addEventListener("click", async () => {
+    if (!lastReportId) { pushMsg("agent", "还没有报告 ID，先跑一次检测。"); return; }
+    const done = btnPending(el.downloadWordBtn);   // 生成 docx 要一两秒，必须给反馈
+    if (!done) return;
+    try {
+      const r = await fetch(`${API}/api/report/${lastReportId}.docx`);
+      const ct = r.headers.get("content-type") || "";
+      if (!r.ok || ct.includes("application/json")) {
+        let msg = "Word 版生成失败。";
+        try { msg = (await r.json()).error || msg; } catch (e) {}
+        done("生成失败", 1400);
+        pushMsg("agent", msg);
+        return;
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${reportFileBase(lastReportId)}.docx`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      done("已生成 ✓");
+    } catch (e) {
+      done("生成失败", 1400);
+      pushMsg("agent", "Word 版下载失败：" + e.message);
+    }
   });
 
   /* ================= 开始检测 ================= */
-  el.startBtn.addEventListener("click", () => { if (ONLINE) runLive(); else runMock(); });
+  /* ⑥ 从这里扩散出去：点下去的位置当圆心，界面切换正好被那层淡色盖住，
+     看到的是「我点的地方长出了下一屏」，而不是画面硬切一下。
+     扩散有 160ms 的延迟，这期间再点一次会起两个任务，所以加一道时间锁。 */
+  let startLock = 0;
+  el.startBtn.addEventListener("click", () => {
+    const now = Date.now();
+    if (now - startLock < 800) return;
+    startLock = now;
+    const r = el.startBtn.getBoundingClientRect();
+    circleReveal(r.left + r.width / 2, r.top + r.height / 2, () => {
+      if (ONLINE) runLive(); else runMock();
+    });
+  });
 
   /* ================= 输入框拖拽 + 发送 ================= */
   const inputGrip = document.querySelector(".input-grip");
@@ -1573,6 +2129,29 @@
   }
   renderQuick();
   el.identityInput.focus();
+
+  /* 刷新后回到上次那份报告。
+     以前「当前报告」只存在内存变量里，一刷新右栏就是空白，看起来像报告丢了，
+     答辩投屏时得当场去点下拉。这里从 localStorage 取回来，并确认文件还在。 */
+  (async function restoreLastReport() {
+    if (!ONLINE) return;
+    if (_q.get("demo") || _q.get("sample") || _q.get("bili_ready")) return;  // 这几条路径有自己的开场
+    let rid = null;
+    try { rid = localStorage.getItem("mw_last_report"); } catch (e) { return; }
+    if (!rid) return;
+    try {
+      const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+      const alive = (d.items || []).some((it) => it.rid === rid);
+      if (!alive) {                       // 文件被清掉了，别留一个永远加载不出来的 iframe
+        try { localStorage.removeItem("mw_last_report"); } catch (e) {}
+        return;
+      }
+      showReport(rid);
+      loadReportHistory(rid);
+      setPhase("done");                   // 不置 done 的话右栏是隐藏的，恢复了也看不见
+      el.statusText.textContent = "已恢复上次报告";
+    } catch (e) { /* 拉不到就安静跳过，不影响正常检测 */ }
+  })();
 
   // 自动发现：本机已有导出文件就直接拿来用，用户不用选文件、不用点按钮。
   // 只读扫描指定目录，导入过的按指纹记住，不会重复导入。

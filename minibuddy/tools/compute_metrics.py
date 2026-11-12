@@ -10,6 +10,8 @@ from .base import Tool
 
 class ComputeMetrics(Tool):
     name = "compute_metrics"
+    display_name = "计算六维指标"
+    category = "分析"
     description = "调用 C++ 引擎批量计算信息营养五维指标（信息熵/多样性/重复率/深夜占比/收藏率）"
     parameters = {
         "path": {"type": "string", "description": "CSV 文件路径，传给引擎 stdin"},
@@ -45,11 +47,50 @@ class ComputeMetrics(Tool):
         # 引擎不算平台，这里补上：报告要靠它决定说「分区/UP 主」还是「分类/创作者」
         try:
             import csv as _csv
+            import datetime as _dt
             with open(path, encoding="utf-8-sig") as fh:
-                seen = {(row.get("platform") or "").strip() for row in _csv.DictReader(fh)}
-            metrics["platforms"] = sorted(p for p in seen if p)
+                rows = list(_csv.DictReader(fh))
+            metrics["platforms"] = sorted({(r.get("platform") or "").strip() for r in rows} - {""})
+
+            # 数据构成：按来源（观看历史 / 点赞 / 收藏）分别统计条数与真实覆盖天数。
+            # 报告必须能解释「选了 30 天，观看记录为什么只覆盖 1 天」——各平台保留窗口
+            # 不一样（抖音观看历史接口只给最近约 500 条），不写清楚就会被当成数据造假。
+            stats = {}
+            for r in rows:
+                src = (r.get("source") or "").strip() or "history"
+                d = stats.setdefault(src, {"n": 0, "dates": []})
+                d["n"] += 1
+                day = (r.get("watched_at") or "").strip()[:10]
+                if len(day) == 10 and day[4] == "-":
+                    d["dates"].append(day)
+            comp = []
+            for src in ("history", "like", "favorite"):
+                if src not in stats:
+                    continue
+                d = stats[src]
+                ds = sorted(d["dates"])
+                span = 0
+                if ds:
+                    try:
+                        span = (_dt.date.fromisoformat(ds[-1])
+                                - _dt.date.fromisoformat(ds[0])).days + 1
+                    except ValueError:
+                        span = 0
+                comp.append({"source": src, "n": d["n"],
+                             "first": ds[0] if ds else "", "last": ds[-1] if ds else "",
+                             "days": span})
+            # 其它来源（B站插件导入等）统一挂在 history 名下，别丢
+            for src, d in stats.items():
+                if src in ("history", "like", "favorite"):
+                    continue
+                ds = sorted(d["dates"])
+                comp.append({"source": src, "n": d["n"],
+                             "first": ds[0] if ds else "", "last": ds[-1] if ds else "",
+                             "days": 0})
+            metrics["source_stats"] = comp
         except Exception:
-            metrics["platforms"] = []
+            metrics["platforms"] = metrics.get("platforms") or []
+            metrics["source_stats"] = []
 
         # 五项指标只依赖 分类/作者/观看时间/是否收藏，这几个字段各平台都能稳定拿到；
         # 完播率因依赖不可靠的观看进度已被移除，不再告警。

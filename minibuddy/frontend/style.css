@@ -162,6 +162,35 @@ body {
 .app[data-phase="intake"] .gutter[data-edge="report"] { display: none; }
 .app[data-phase="done"] .report-col { display: flex; }
 
+/* 报告头：按钮多，窄栏下允许换行，别把标题挤没；按钮聚在右侧而不是被拉满整行
+   （.col-head 的 space-between 在本文件后面定义，这里必须用同等具体度的复合选择器压住它） */
+.col-head.report-head { flex-wrap: wrap; justify-content: flex-start; gap: 6px 8px; }
+.report-head h2 { margin-right: auto; }
+
+/* 历史报告下拉：和 ghost-btn 同一套观感，窄栏下也不抢位置 */
+.ghost-select {
+  /* 选项文案是「10-26 14:22 · 信息均衡」，132px 会把判定截断成「· 信息」 */
+  max-width: 178px;
+  padding: 5px 7px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ghost-select:hover { border-color: var(--accent); }
+
+/* 「放大」模式：左栏和中栏收起，报告独占整屏（答辩投屏看报告用） */
+.app.report-focus .side-col,
+.app.report-focus .center-col,
+.app.report-focus .gutter,
+.app.report-focus .hsplit,
+.app.report-focus .timeline-pane { display: none !important; }
+.app.report-focus .report-col { display: flex !important; flex: 1 1 100% !important; }
+.app.report-focus .report-area { background: #eef1f5; }
+
 .col-head {
   display: flex;
   align-items: center;
@@ -223,6 +252,29 @@ body {
 }
 .source-item.compact .source-ico { font-size: 14px; }
 .source-item.compact .source-txt b { font-size: 12.5px; font-weight: 600; }
+
+/* 样例二选一：点开「样例」后在下面展开两张卡，不再用 confirm 弹窗 */
+.sample-pick { display: grid; gap: 6px; margin-top: 7px; }
+/* .col 带 overflow:hidden，侧栏内容比一屏高时最底下的「清空已采集的数据」会点不到 */
+.side-col { overflow-y: auto; }
+/* 作者写了 display 的元素必须显式处理 [hidden]，否则 JS 设了 hidden 依然显示（这两个卡就踩过） */
+.sample-pick[hidden] { display: none; }
+.sample-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+  font-family: inherit;
+}
+.sample-opt:hover { border-color: var(--accent); background: #f6fbfd; }
+.sample-opt b { font-size: 12.5px; color: var(--text); font-weight: 600; }
+.sample-opt em { font-size: 11px; color: var(--faint); font-style: normal; }
+.source-item.picking { border-color: var(--accent); background: #f2f9fc; }
 
 /* 采集时间范围下拉（放在哔哩哔哩按钮内，阻止点击冒泡触发采集） */
 #biliRange {
@@ -769,24 +821,15 @@ body {
 .bili-modal-body { white-space: normal; }
 .bili-lead { margin: 0 0 12px; font-size: 13px; color: var(--muted); line-height: 1.7; }
 .bili-lead b { color: var(--text); }
-.range-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.range-card {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
-  padding: 12px 14px; border: 1.5px solid var(--line-strong); border-radius: 10px;
-  background: #fff; cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s;
+/* 平台真实保留上限：不写清楚，用户会以为「选 30 天就有 30 天观看记录」 */
+.bili-limit {
+  margin: 0 0 12px; padding: 8px 10px; border-radius: 8px;
+  background: #fffbeb; border: 1px solid #fde68a; border-left: 3px solid #d97706;
+  font-size: 12px; color: #92400e; line-height: 1.75;
 }
-.range-card b { font-size: 14px; font-weight: 700; color: var(--text); }
-.range-card em { font-style: normal; font-size: 11.5px; color: var(--faint); }
-.range-card:hover { border-color: var(--accent); }
-.range-card.active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, #fff);
-  box-shadow: 0 0 0 1px var(--accent) inset;
-}
-.range-card.active::after {
-  content: "✓ 已选";
-  font-size: 11px; font-weight: 600; color: var(--accent); margin-top: 2px;
-}
+.bili-limit b { color: #78350f; }
+.bili-limit:empty { display: none; }
+.range-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }   /* 旧版九宫格，保留给老页面缓存 */
 .bili-actions { justify-content: space-between; align-items: center; }
 .bili-methods { display: flex; gap: 10px; }
 @media (max-width: 560px) {
@@ -1034,6 +1077,24 @@ ul.plan li::before {
   min-height: 18px;
 }
 
+/* 进度条右下角的操作区：采集中「取消」，失败后「重试」。
+   抖音选 30 天要翻上千页、好几分钟，没有取消就只能关窗口（关窗口会丢已采数据）。 */
+.cprog-actions {
+  display: flex; justify-content: flex-end; gap: 6px;
+  margin-top: 7px;
+}
+.cprog-actions:empty { margin-top: 0; }
+.cprog-btn {
+  font-size: 11.5px; padding: 3px 10px; border-radius: 7px;
+  color: var(--muted); background: #fff; border: 1px solid var(--line);
+}
+.cprog-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.cprog-btn:disabled { opacity: .55; cursor: default; }
+.cprog.is-error .cprog-btn#cprogRetryBtn { color: #c2740a; border-color: #e8c98f; }
+.cprog.is-error .cprog-btn#cprogRetryBtn:hover { background: #fdf6ea; }
+/* [hidden] 必须显式压过上面的 display:flex，否则按钮关不掉（本项目多处踩过） */
+.cprog-btn[hidden] { display: none; }
+
 /* 完成 / 失败 / 未知时长（等待外部页面）三种状态 */
 .cprog.is-done { background: linear-gradient(180deg, #f5fbf9, #edf8f4); border-color: #c9e8df; }
 .cprog.is-done .cprog-dot { animation: none; }
@@ -1073,4 +1134,388 @@ ul.plan li::before {
 }
 @media (prefers-reduced-motion: reduce) {
   .cprog-dot, .cprog-fill, .cprog-fill::after { animation: none !important; }
+}
+
+/* ============================================================
+   2026-10-26 · 交互层（六个微交互）
+   ① 按钮三态反馈  ② 勾选联动  ③ 叠卡展开
+   ④ 时间线画线    ⑤ 吸附滚轮  ⑥ 圆形扩散转场
+   共同原则：只动 transform / opacity / clip-path，单个动作不超过 420ms
+   ============================================================ */
+
+/* ---------- ① 按钮三态反馈 ----------
+   三态用 class 表示，宽度靠 JS 记下来的 min-width 锁住，文字怎么变都不挤动旁边 */
+.primary-btn,
+.ghost-btn,
+.modal-btn {
+  transition: transform 0.1s ease-out, background-color 0.16s ease-out,
+              border-color 0.16s ease-out, color 0.16s ease-out, box-shadow 0.16s ease-out;
+}
+.primary-btn:active:not(:disabled),
+.ghost-btn:active:not(:disabled),
+.modal-btn:active:not(:disabled) { transform: scale(0.97); }
+
+/* ---------- ① 完成反馈按钮：收缩 → 打勾 → 迸开 ----------
+   参考片的编排是「药丸收成圆 → 对勾一笔画出 → 一圈小粒子迸开」。
+   这一排按钮只有十几 pixel 高，真把宽度收成 14px 的圆反而看不清，
+   所以换个做法：药丸底色和文字淡出，原位浮出一个 32px 的圆 ——
+   视觉上还是「药丸变圆」，但整排按钮一个都不位移。 */
+.fb-morph {
+  position: relative;
+  z-index: 6;
+  background: transparent !important;
+  border-color: transparent !important;
+  color: transparent !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+.fb-morph .fb-label {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  white-space: nowrap; pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease-out;
+}
+.fb-orb {
+  position: absolute; left: 50%; top: 50%;
+  width: var(--d, 32px); height: var(--d, 32px);
+  margin: calc(var(--d, 32px) / -2) 0 0 calc(var(--d, 32px) / -2);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent);
+  display: grid; place-items: center;
+  transform: scale(0.45); opacity: 0;
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.14s ease-out;
+}
+.fb-morph .fb-orb { transform: scale(1); opacity: 1; }
+/* 在忙：一圈细环在转 */
+.fb-morph .fb-ring {
+  position: absolute; left: 50%; top: 50%;
+  width: calc(var(--d, 32px) * 0.44); height: calc(var(--d, 32px) * 0.44);
+  margin: calc(var(--d, 32px) * -0.22) 0 0 calc(var(--d, 32px) * -0.22);
+  border: 2px solid rgba(255, 255, 255, 0.5);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: fbSpin 0.62s linear infinite;
+  transition: opacity 0.12s ease-out;
+}
+/* 完成：对勾靠 stroke-dashoffset 一笔画出来 */
+.fb-morph .fb-tick {
+  position: absolute; left: 50%; top: 50%;
+  width: calc(var(--d, 32px) * 0.5); height: calc(var(--d, 32px) * 0.5);
+  margin: calc(var(--d, 32px) * -0.25) 0 0 calc(var(--d, 32px) * -0.25);
+  fill: none; stroke: #fff; stroke-width: 2.4;
+  stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 24; stroke-dashoffset: 24;
+  transition: stroke-dashoffset 0.22s ease-out 0.04s;
+}
+.fb-morph.fb-ok .fb-ring { opacity: 0; animation: none; }
+.fb-morph.fb-ok .fb-tick { stroke-dashoffset: 0; }
+
+/* 迸开：8 颗粒子沿圆周飞出去，错峰 16ms */
+.fb-dot {
+  position: absolute; left: 50%; top: 50%;
+  width: 4px; height: 4px; margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0; pointer-events: none;
+}
+/* 隔一颗换个暖色，一圈粒子才不会像同一个色块碎掉 */
+.fb-dot:nth-of-type(even) { background: #e9a23b; }
+.fb-morph.fb-burst .fb-dot {
+  animation: fbDot 0.5s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  animation-delay: calc(var(--i) * 16ms);
+}
+@keyframes fbDot {
+  0%   { opacity: 0; transform: rotate(var(--a)) translateY(-5px) scale(0.4); }
+  22%  { opacity: 0.95; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(calc(var(--h) * -1.7)) scale(0.85); }
+}
+@keyframes fbSpin { to { transform: rotate(360deg); } }
+
+/* ---------- ② 勾选联动 ---------- */
+.clean-lead { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); line-height: 1.7; }
+
+/* 汇总条：一次点击牵动三处——行内闪一下、这里的数字重算、按钮抬头变危险色 */
+.clean-sum {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, #fff);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  transition: background-color 0.2s ease-out, border-color 0.2s ease-out;
+}
+.clean-sum b {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.clean-sum span { font-size: 12.5px; color: var(--text-2); }
+.clean-sum em {
+  flex: 1 1 100%;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.clean-sum em:empty { display: none; }
+/* 勾到「历史报告」：删了就真没了，整条转红 */
+.clean-sum.risky {
+  background: color-mix(in srgb, var(--danger) 7%, #fff);
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+.clean-sum.risky b { color: var(--danger); }
+#cleanYes { min-width: 108px; }
+/* 父级要能看出「半选」，原生 checkbox 的 indeterminate 在浅色背景下几乎看不见，
+   所以父级那只自己画：勾用 background-image，半选用一条白横线 */
+.check-parent input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  background: #fff no-repeat center;
+  background-size: 100%;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.check-parent input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.4l3.1 3.1 6-7' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.check-parent input[type="checkbox"]:indeterminate {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8h8' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.check-row:hover { background: var(--bg-2); }
+.check-row input { margin: 0; accent-color: var(--accent); }
+.check-row em {
+  font-style: normal;
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.check-parent { font-weight: 600; color: var(--text); }
+.check-parent input { width: 15px; height: 15px; }
+.check-kids {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0 0 15px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+/* 被联动改到的那几行闪一下，否则用户以为是自己眼花了 */
+.check-row.flash { animation: checkFlash 0.6s ease-out; }
+@keyframes checkFlash {
+  0% { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  100% { background: transparent; }
+}
+.modal-btn.danger { background: var(--danger); color: #fff; font-weight: 600; }
+.modal-btn.danger:hover { background: #c13a31; }
+.modal-btn.danger:disabled { background: #e6e9ef; color: #98a1ad; cursor: not-allowed; }
+
+/* ---------- ③ 叠卡展开 ----------
+   照参考片的路子：收起时不是「看不见的边」，而是露出一条能读的标题条，
+   第二张压在第一张后面只露一条边；展开时第 1 张先长高，第 2 张晚 70ms
+   才滑出来——一张接一张，比同时展开更像「翻开一叠卡」。 */
+.sample-pick {
+  display: grid;
+  gap: 6px;
+  margin-top: 7px;
+  overflow: hidden;
+  max-height: 110px;   /* 50 + 6 + 50 + 余量，否则末张卡的底边框会被切掉 */
+  transition: max-height 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sample-pick[hidden] { display: none; }
+.sample-pick:not(.open) { max-height: 44px; }
+
+.sample-opt {
+  overflow: hidden;
+  height: 50px;
+  justify-content: center;
+  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.22s ease-out, border-color 0.15s, background 0.15s;
+}
+.sample-opt em {
+  overflow: hidden;
+  max-height: 20px;
+  transition: opacity 0.2s ease-out, transform 0.26s ease-out, max-height 0.3s ease;
+}
+/* 收起态：只剩标题条，第二张在后面露 4px */
+.sample-pick:not(.open) .sample-opt { height: 38px; }
+.sample-pick:not(.open) .sample-opt em {
+  opacity: 0; max-height: 0; transform: translateY(6px);
+}
+.sample-pick:not(.open) .sample-opt[data-sample="balanced"] {
+  transform: translateY(-4px) scale(0.98);
+  opacity: 0.55;
+  pointer-events: none;
+}
+/* 展开：第二张故意迟到一点，形成「一张接一张」 */
+.sample-pick.open .sample-opt[data-sample="balanced"] { transition-delay: 70ms; }
+
+/* ---------- ④ 时间线画线 ----------
+   每张新卡从上一张"画"一条线下来，完成一步线变强调色 */
+.step-card:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: -10px;
+  width: 2px;
+  height: 27px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  transform: scaleY(0);
+  transform-origin: top center;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.3s ease-out;
+}
+.step-card.enter:not(:first-child)::before { transform: scaleY(1); }
+.step-card.step-done:not(:first-child)::before { background: var(--accent); }
+.step-card.step-error:not(:first-child)::before { background: var(--danger); }
+
+/* ---------- ⑤ 惯性滚轮 ----------
+   竖向 4 格、5 行高度：中间那格被一条胶囊托住，上下按距离缩小淡出，
+   松手后原生惯性减速并吸到刻度（scroll-snap-stop: always 保证一格一格停）。
+   --k 由 JS 按「离中心多远」写进来，只改 transform / opacity，不碰布局。 */
+.modal.bili-modal { width: min(468px, calc(100vw - 40px)); }
+
+.range-pick { margin: 4px 0 2px; }
+
+/* 上方大字：滚轮停在哪就换成哪一档 */
+.range-now { text-align: center; margin-bottom: 6px; }
+.range-now b {
+  display: block;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.range-now b.tick-in { animation: rangeTick 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes rangeTick {
+  0% { opacity: 0; transform: translateY(7px) scale(0.96); }
+  100% { opacity: 1; transform: none; }
+}
+.range-now em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.range-wheel-wrap { position: relative; }
+/* 只有四档，滚轮一屏只露三格，不写一句怕用户不知道还能滚 */
+.range-tip {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+/* 中间那条胶囊：不是某一格自己的背景，所以滚动时它不动 */
+.range-wheel-wrap::before {
+  content: "";
+  position: absolute;
+  left: 6px; right: 6px; top: 50%;
+  height: 44px;
+  transform: translateY(-50%);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
+}
+.range-wheel {
+  position: relative;
+  /* 这个元素是 content-box：height 只管内容区，padding 另算。
+     内容区 44px + 上下各 44px 的留白 = 可视 132px，正好「中间一格 + 上下各半格」，
+     留白的作用是让第一格和最后一格也能滚到正中间。 */
+  box-sizing: content-box;
+  height: 44px;
+  padding: 44px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-snap-type: y mandatory;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 16%, #000 84%, transparent 100%);
+}
+.range-wheel::-webkit-scrollbar { display: none; }
+.range-row {
+  display: block;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text-2);
+  text-align: center;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+  --k: 0;
+  transform: scale(calc(0.84 + 0.18 * var(--k)));
+  opacity: calc(0.26 + 0.74 * var(--k));
+  transition: transform 0.16s ease-out, opacity 0.16s ease-out, color 0.16s ease-out;
+  cursor: pointer;
+}
+.range-row.active { color: var(--text); font-weight: 600; }
+
+/* ---------- ⑥ 圆形扩散转场 ----------
+   从点击处漫开一层淡色，界面切换发生在它盖住的一瞬间，不闪屏 */
+.circle-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  clip-path: circle(0px at var(--cx) var(--cy));
+  transition: clip-path 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease-out;
+}
+.circle-veil.grow { clip-path: circle(var(--r) at var(--cx) var(--cy)); }
+.circle-veil.fade { opacity: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .fb-morph .fb-ring,
+  .fb-morph.fb-burst .fb-dot { animation: none !important; }
+  .fb-morph { transition: none !important; }
+  .circle-veil { display: none; }
+  .sample-pick,
+  .sample-opt,
+  .check-row,
+  .range-wheel,
+  .range-row,
+  .step-card:not(:first-child)::before { transition: none !important; }
+  .range-wheel { scroll-behavior: auto; }
+  .range-row { transform: none; opacity: 1; }
+  .step-card:not(:first-child)::before { transform: scaleY(1) !important; }
+  .sample-pick:not(.open) .sample-opt[data-sample="balanced"] {
+    transform: translateY(-4px);
+    opacity: 0.55;
+  }
 }

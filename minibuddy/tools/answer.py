@@ -5,11 +5,16 @@ ask_user：   缺少关键信息时向用户追问（复用危险操作确认弹
 
 这两个工具是「通用智能体」的关键拼图：没有它们，Agent 只有一条路——
 硬套检测流水线；有了它们，提问、闲聊、追问、信息不足都有了出路。
+
+两个类都继承 Tool，才能被 registry 自动发现（以前是自己实现 schema 的裸类）。
 """
+from .base import Tool
 
 
-class AnswerUser:
+class AnswerUser(Tool):
     name = "answer_user"
+    display_name = "直接回答"
+    category = "交互"
     description = (
         "当你可以直接用一段文字回答用户、不需要调用其他工具或生成文件时使用。"
         "适用于：闲聊、概念提问、追问之前的结果、或者任务本身不需要产出文件。"
@@ -46,8 +51,10 @@ class AnswerUser:
         }
 
 
-class AskUser:
+class AskUser(Tool):
     name = "ask_user"
+    display_name = "向用户追问"
+    category = "交互"
     description = (
         "当你缺少关键信息、无法继续执行时，向用户提出一个是/否式的确认问题。"
         "用户点「同意」代表肯定，点「取消」代表否定，结果会回灌给你继续决策。"

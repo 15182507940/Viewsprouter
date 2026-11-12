@@ -9,6 +9,9 @@ from . import evidence as ev_mod
 
 class ProfilePsych(Tool):
     name = "profile_psych"
+    display_name = "心理画像"
+    category = "分析"
+    needs = ("llm",)
     description = ("结合五项指标与用户身份自述，推断观看行为背后的心理模式（产品灵魂）。"
                    "传入 path 可引用真实记录中的 UP 主/视频标题，画像会更具体")
     parameters = {

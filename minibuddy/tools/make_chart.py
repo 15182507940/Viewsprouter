@@ -21,6 +21,8 @@ def health_values(metrics):
 
 class MakeChart(Tool):
     name = "make_chart"
+    display_name = "雷达图"
+    category = "生成"
     description = "把五维信息营养指标可视化为 SVG 雷达图"
     parameters = {
         "metrics": {"type": "object", "description": "五维指标 dict"},
