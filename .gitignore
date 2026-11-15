@@ -29,6 +29,27 @@ __pycache__/
 *.tmp
 *.bak
 
+# ===== 打包构建缓存：体积巨大，含 exe 与几十份历史产物，绝不进仓库 =====
+_exe_build/.venv/
+_exe_build/out*/
+_exe_build/work*/
+_exe_build/dist/
+_exe_build/*.log
+*.exe
+*.zip
+*.7z
+*.msi
+
+# ===== 本机状态与用户数据 =====
+*.key
+*.pem
+minibuddy/workspace/agent_session.json
+!minibuddy/workspace/keyword_cache.seed.json
+
+# ===== 历史归档（同步到团队仓库时尤其不能带） =====
+_上一版产物-*/
+_原版基线-*/
+
 # ===== 系统 =====
 .DS_Store
 Thumbs.db

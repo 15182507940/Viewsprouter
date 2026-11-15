@@ -412,7 +412,7 @@ def poster_html(grade="", score=0, vals=None, worst_i=0, worst_talk="",
 
   <div class="p-foot">
     <b>受访人 {_e(ident)}</b> ｜ 生成于 {_e(date_str)} ｜ {_e(src_line)}<br>
-    数据由 Agent 结合你的观看记录与当下热点自动生成；本页是长报告的一页摘要，完整证据与破茧路线请看 <b>{_e(report_file)}</b>。
+    数据由 Agent 结合你的观看记录与当下热点自动生成；本页是长报告的一页摘要，完整证据与关键词资源池请看 <b>{_e(report_file)}</b>。
   </div>
 </div>
 </body></html>"""

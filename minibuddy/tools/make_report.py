@@ -13,12 +13,46 @@ import re
 import json
 import time
 import datetime
+from urllib.parse import quote
 from .base import Tool
 from .make_chart import radar_svg, health_values, DIMS
 from . import evidence as ev_mod
+from . import bubble_map as B
 from .make_visuals import TOKENS, icon, viz_section, poster_html
 
-# 卡片流光脚本（跟手高光 + 松手弹簧回正）。
+# 资源池的距离筛选：报告是落盘的静态 HTML，筛选只用内联脚本改 hidden，
+# 不依赖接口、不依赖刷新。页尾模板是 f-string，脚本必须放在常量里。
+ZONE_JS = """
+(function(){
+  var bar = document.getElementById("zone-filter");
+  if (!bar) return;
+  var btns = bar.querySelectorAll("button[data-z]");
+  var groups = Array.prototype.slice.call(document.querySelectorAll(".br-tree .br-g"));
+  function apply(z){
+    Array.prototype.forEach.call(btns, function(b){
+      b.classList.toggle("on", b.getAttribute("data-z") === z);
+    });
+    groups.forEach(function(g){
+      var nodes = Array.prototype.slice.call(g.querySelectorAll(".br-node"));
+      var shown = 0;
+      nodes.forEach(function(n){
+        var ok = (z === "all") || (n.getAttribute("data-zone") === z);
+        n.hidden = !ok;
+        if (ok) shown++;
+      });
+      g.hidden = (shown === 0);
+      if (shown && z !== "all") g.setAttribute("open", "");
+    });
+  }
+  Array.prototype.forEach.call(btns, function(b){
+    b.addEventListener("click", function(){ apply(b.getAttribute("data-z")); });
+  });
+})();
+"""
+
+# 卡片动效脚本（3D 倾斜透视 + 松手弹簧回正）。
+# 2026-11-15：用户反馈「反光太夸张」，去掉跟手的径向光晕 / 斜向白刃，
+# 只保留倾斜与回正；按下浮起、投影、按钮微互动等其它动效照旧。
 # 必须是普通字符串：页尾模板是 f-string，脚本里的花括号不能直接写进去。
 # 物理：拖动时指数平滑跟手；松手后欠阻尼弹簧（K=180 / C=12，ζ≈0.45）
 # 回到原位，带一次轻微回弹——「松手带 spring 阻尼回正」就是这段积分。
@@ -27,18 +61,23 @@ FX_JS = """
 "use strict";
 if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 // 报告里所有「一块一块」的东西都上：资源卡、簇卡、收藏夹、资源池、
-// 方法卡、技术注、自述、深色结论、热点块、资源舱。嵌套的小块（.res-v）不加，
-// 否则一层卡片套一层光，看起来像糊了。
+// 方法卡、技术注、自述、深色结论、热点块、资源舱，以及资源池树枝的
+// 大类卡 / 关键词卡 / 来源说明块 / 茧房地图 / 破茧起点卡。漏了 .br-g /
+// .br-node 就是「资源池的 card 上没动效」——之前资源池改成分支版面后
+// 新加的这两个类没进选择器。嵌套时 closest() 只命中最近的一个。
 var SEL = ".res-card,.cl-card,.favbox,.pool-g,.method,.tech-note,.self-note,"
-        + ".insight,.hot,.slot-box";
+        + ".insight,.hot,.slot-box,.br-g,.br-node,.res-src,.bm,.start-card";
 var MAX = 8, K = 180, C = 12;            // 最大倾角 / 弹簧刚度 / 阻尼系数
 var map = new Map();
 function init(el){
   var s = map.get(el);
   if (!s){
     el.classList.add("fx");
-    s = {el:el, rx:0, ry:0, vx:0, vy:0, gx:50, gy:50, gvx:0, gvy:0,
-         tx:0, ty:0, tgx:50, tgy:50, hold:false, raf:0};
+    // 大类树枝展开后有几百像素高，满 8° 会让整屏内容跟着晃；单独减到 45%。
+    // 关键词卡、资源卡等常规卡片保持原幅度不变。
+    s = {el:el, rx:0, ry:0, vx:0, vy:0,
+         tx:0, ty:0, hold:false, raf:0,
+         k:el.classList.contains("br-g") ? 0.45 : 1};
     map.set(el, s);
   }
   return s;
@@ -47,10 +86,7 @@ function paint(s){
   var e = s.el.style;
   e.setProperty("--rx", s.rx.toFixed(2) + "deg");
   e.setProperty("--ry", s.ry.toFixed(2) + "deg");
-  e.setProperty("--gx", s.gx.toFixed(1) + "%");
-  e.setProperty("--gy", s.gy.toFixed(1) + "%");
-  // 流光的斜向光带始终垂直于「光源→手指」方向：像玻璃面上那道反射
-  e.setProperty("--sa", (Math.atan2(s.gy - 50, s.gx - 50) * 180 / Math.PI + 90).toFixed(0) + "deg");
+  // 反光层已移除：只写倾角，卡片上不会有任何亮斑或光刃。
 }
 function loop(s){
   if (s.raf) return;
@@ -60,21 +96,16 @@ function loop(s){
     if (s.hold){                       // 按住/悬停：平滑跟手
       var a = 1 - Math.exp(-dt * 20);
       s.rx += (s.tx - s.rx) * a;  s.ry += (s.ty - s.ry) * a;
-      s.gx += (s.tgx - s.gx) * a; s.gy += (s.tgy - s.gy) * a;
     } else {                           // 松手：弹簧阻尼积分回正（欠阻尼 → 有回弹）
-      s.vx  += (-K * s.rx      - C * s.vx)  * dt;  s.rx += s.vx  * dt;
-      s.vy  += (-K * s.ry      - C * s.vy)  * dt;  s.ry += s.vy  * dt;
-      s.gvx += (-K * (s.gx-50) - C * s.gvx) * dt;  s.gx += s.gvx * dt;
-      s.gvy += (-K * (s.gy-50) - C * s.gvy) * dt;  s.gy += s.gvy * dt;
+      s.vx  += (-K * s.rx - C * s.vx) * dt;  s.rx += s.vx * dt;
+      s.vy  += (-K * s.ry - C * s.vy) * dt;  s.ry += s.vy * dt;
     }
     paint(s);
     var settled = !s.hold &&
       Math.abs(s.rx) < .02 && Math.abs(s.ry) < .02 &&
-      Math.abs(s.vx) < .05 && Math.abs(s.vy) < .05 &&
-      Math.abs(s.gx - 50) < .1 && Math.abs(s.gy - 50) < .1;
+      Math.abs(s.vx) < .05 && Math.abs(s.vy) < .05;
     if (settled){
-      s.rx = s.ry = 0; s.gx = s.gy = 50;
-      s.vx = s.vy = s.gvx = s.gvy = 0;
+      s.rx = s.ry = 0; s.vx = s.vy = 0;
       paint(s); s.raf = 0; return;
     }
     s.raf = requestAnimationFrame(step);
@@ -88,14 +119,13 @@ function pick(t){
 function aim(s, e){
   var r = s.el.getBoundingClientRect();
   var px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
-  s.tgx = Math.max(-20, Math.min(120, px * 100));
-  s.tgy = Math.max(-20, Math.min(120, py * 100));
-  s.tx = Math.max(-MAX, Math.min(MAX, (0.5 - py) * 2 * MAX));
-  s.ty = Math.max(-MAX, Math.min(MAX, (px - 0.5) * 2 * MAX));
+  var m = MAX * s.k;
+  s.tx = Math.max(-m, Math.min(m, (0.5 - py) * 2 * m));
+  s.ty = Math.max(-m, Math.min(m, (px - 0.5) * 2 * m));
 }
 function release(s){
   if (!s) return;
-  s.hold = false; s.tx = 0; s.ty = 0; s.tgx = 50; s.tgy = 50;
+  s.hold = false; s.tx = 0; s.ty = 0;
   s.el.classList.remove("on");
   loop(s);
 }
@@ -158,6 +188,43 @@ def parse_psych(text):
     return out
 
 
+def _anchor_sentence(ev):
+    """资源池导语：先说清「你的茧有多偏」，再说这一轮为什么把新入口排前面。
+
+    2026-11-15 改。旧版第一句是「从你常看的 X 出发」，等于把用户按回茧里；
+    现在同一句话必须同时交代「8 类里空了几类」和「排序为什么反过来」。
+    HTML 报告和 Word 导出共用这一句。
+    """
+    if not ev:
+        return ""
+    p = B.profile(ev)
+    if not p.get("valid"):
+        return ("这次没读到能识别的标题，先按 8 大类把词摊开：每栏里的视频标题"
+                "都真的出现栏名那个词，不换方向、不借别处的内容凑数。")
+    return (f'你记录里最重的是「{p["top_group"]}」，占 {p["top_share"] * 100:.0f}%；'
+            f'8 个大类里 {p["blank"]} 类一次都没出现。所以这一轮把没碰过的'
+            '大类排在最前面——不是让你少看喜欢的，是让你多一个原来没有的入口。'
+            '每一栏仍然只放标题里真出现这个词的视频，不换方向、不跨领域、'
+            '不借别处内容凑数；看不进去就换下一栏。')
+
+
+def _branches(ev, pool):
+    """资源池的关键词分类分支树：HTML 与 Word 版共用同一份编排。"""
+    try:
+        from . import interests as _I
+    except ImportError:
+        try:
+            import interests as _I
+        except ImportError:
+            import sys as _sys, os as _os
+            _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+            import interests as _I
+    try:
+        return _I.branches(ev, pool)
+    except Exception:
+        return []
+
+
 class MakeReport(Tool):
     name = "make_report"
     display_name = "检测报告"
@@ -167,11 +234,11 @@ class MakeReport(Tool):
     parameters = {
         "metrics": {"type": "object", "description": "五维指标"},
         "psych": {"type": "string", "description": "心理画像（茧型诊断）文本"},
-        "resources": {"type": "array", "description": "破壁资源列表"},
+        "resources": {"type": "array", "description": "破壁素材（供「回应你的问题」与动作清单使用，不是要展示的路线）"},
         "plan": {"type": "array", "description": "本周动作清单"},
         "method": {"type": "array", "description": "判断一条内容值不值得看的判据"},
         "check": {"type": "string", "description": "这周怎么判断有没有用"},
-        "pool": {"type": "array", "description": "资源池（按领域分组的博主列表，来自 search_resources 的 pool 字段）"},
+        "pool": {"type": "array", "description": "资源池（按关键词分类的视频栏，来自 search_resources 的 pool 字段）"},
         "identity": {"type": "string", "description": "用户身份"},
         "asks": {"type": "array", "description": "用户在检测前对话里提出的问题/要求列表（报告会逐条回应）。可不传，后端会自动带上"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于生成真实内容清单"},
@@ -202,9 +269,20 @@ class MakeReport(Tool):
                                               identity, ev, pool=pool or [], hot=hot or [],
                                               fresh=fresh or [], rid=rid,
                                               asks=asks, dialog=dialog)
+        # 目录沙箱：rid 可由 task_id 参数影响，三个派生文件名必须一起校验。
+        # 以前这里直接 os.path.join，模型给个 "../../evil" 之类就会写到工作区外。
+        try:
+            from sandbox import guard_many as _guard
+        except ImportError:
+            from ..sandbox import guard_many as _guard
+        _paths, _err = _guard(self.workspace, {
+            "report": f"{rid}.html", "poster": f"{rid}-poster.html", "meta": f"{rid}.json",
+        })
+        if _err:
+            return {"ok": False, "summary": f"写入被沙箱拦下：{_err}",
+                    "data": {"error": "sandbox"}, "artifacts": []}
         os.makedirs(self.workspace, exist_ok=True)
-        path_out = os.path.join(self.workspace, f"{rid}.html")
-        poster_out = os.path.join(self.workspace, f"{rid}-poster.html")
+        path_out, poster_out, meta_out = _paths["report"], _paths["poster"], _paths["meta"]
         tmp = path_out + ".tmp"
         last_err = None
         for _ in range(5):
@@ -219,7 +297,7 @@ class MakeReport(Tool):
                              "resources": resources, "plan": plan,
                              "method": method, "check": check,
                              "asks": [str(a) for a in (asks or [])][:6]})
-                with open(os.path.join(self.workspace, f"{rid}.json"), "w", encoding="utf-8") as f:
+                with open(meta_out, "w", encoding="utf-8") as f:
                     json.dump(meta, f, ensure_ascii=False, indent=1)
                 last_err = None
                 break
@@ -241,10 +319,28 @@ class MakeReport(Tool):
         except OSError as e:
             print(f"[报告] 摘要海报写入失败（长报告不受影响）：{e}")
             poster_out = ""
+        # 给评审 Agent 的紧凑摘要：只给章节名与统计，不给整份 HTML（省 token）。
+        import re as _re
+        try:
+            _secs = [_re.sub(r"<[^>]+>", "", x).strip()
+                     for x in _re.findall(r"<h4[^>]*>(.*?)</h4>", html, _re.S)]
+            _secs = [s for s in _secs if s][:14]
+        except Exception:
+            _secs = []
+        _mkeys = ("entropy", "diversity", "repeat_rate", "night_ratio", "save_rate", "total")
+        review_info = {
+            "sections": _secs,
+            "asks": [str(a) for a in (asks or [])][:6],
+            "asks_used": any("回应" in s for s in _secs),
+            "metrics": {k: metrics.get(k) for k in _mkeys},
+            "pool_cards": len(pool or []),
+            "plan_items": len(plan or []),
+        }
         return {
             "ok": True,
             "summary": f"报告已生成：{path_out}",
-            "data": {"report_path": path_out, "report_id": rid, "poster_path": poster_out},
+            "data": {"report_path": path_out, "report_id": rid,
+                     "poster_path": poster_out, "review": review_info},
             "artifacts": [path_out],
         }
 
@@ -304,10 +400,9 @@ class MakeReport(Tool):
                     f"当时多在看「{big.get('cat', '')}」），深夜 23 点后占 {night_pct:.0f}%——"
                     f"方案第 1 条就是从这时段下手的。")
             if ("推荐" in q or "想看" in q or "想学" in q or "换" in q or "推荐" in low) and resources:
-                rs = [r for r in resources if r.get("real")][:2]
-                if rs:
-                    names = "、".join(str(r.get("who", "")) for r in rs)
-                    a_bits.append(f"破茧路线里已经为你安排：{names}，选择理由见下方资源卡。")
+                a_bits.append("具体看什么，直接翻下面的资源池：先看「先走这三步」，"
+                              "那三条都落在你这次记录里没出现过的方向；一栏一个关键词，"
+                              "栏里的视频标题都真的出现这个词，每栏也标了它离你的茧有多远。")
             # ② 用短板指标回答「健康/严重吗」类问题
             if worst_dim and any(k in q for k in ("严重", "健康", "问题", "茧", "程度")):
                 a_bits.append(f"五维里最短板是「{worst_dim}」({round(worst_val * 100)}%)"
@@ -566,22 +661,114 @@ class MakeReport(Tool):
                 f'<b>{_esc(parts["TYPE"])}</b></div>{rows}</div>')
         return html, parts
 
-    def _pool_html(self, pool, sec_no="七"):
-        """资源池：一条路之外的整张地图。
+    def _bubble_html(self, prof, counts):
+        """「你的茧有多大」：8 大类的真实命中分布，一眼看出偏在哪、空在哪。
 
-        路线回答「我先看什么」，池子回答「还有谁值得看」。
-        没有池子，用户会觉得「你就给我五个人」；池子不做质量线，
-        又会堆成一堆「百万播放的猎奇片」——所以这里每一条都过了同一套筛子。
+        不是平台分区占比，也不是模型估的兴趣——分母是这次读到的真实标题。
+        空白类用橙色标出来：它们才是资源池该先给的东西。
+        """
+        p = prof or {}
+        rows = p.get("rows") or []
+        # 读不到可识别标题时不画 8 根空条：那会被误读成「你 8 类都没看」，
+        # 等于用一张漂亮的图撒谎。改成一句如实说明，不硬套茧房结论。
+        if not p.get("valid"):
+            return ('<div class="bm fx"><div class="bm-cap">这次没法判断你的茧有多大</div>'
+                    f'<p class="bm-line">{p.get("one_line", "")}</p></div>')
+        if not rows:
+            return ""
+        top_share = p.get("top_share") or 0
+        max_share = top_share or 1
+        bars = []
+        for r in rows:
+            n = int(r.get("n") or 0)
+            share = float(r.get("share") or 0)
+            w = round(share / max_share * 100) if share else 0
+            state = ('<span class="bm-blank">空白 · 0 次</span>' if n == 0 else
+                     f'<span class="bm-n">{n} 次 · {share * 100:.0f}%</span>')
+            bars.append(
+                '<div class="bm-row">'
+                f'<span class="bm-name">{_esc(r["group"])}</span>'
+                f'<span class="bm-track"><i class="{"" if n else " zero"}" '
+                f'style="width:{w}%"></i></span>{state}</div>')
+        nums = (
+            f'<div class="bm-num"><b>{p.get("covered", 0)}/8</b><span>踩过的大类</span></div>'
+            f'<div class="bm-num"><b>{top_share * 100:.0f}%</b><span>最重一类占比</span></div>'
+            f'<div class="bm-num"><b>{p.get("narrow", 0)}</b><span>茧房浓度 0-100</span></div>')
+        desc = B.describe(p, counts)
+        tail = f'<p class="bm-tail">{desc}</p>' if desc else ""
+        return (
+            '<div class="bm fx"><div class="bm-cap">先看清你的茧有多大</div>'
+            f'<div class="bm-nums">{nums}</div>'
+            f'<div class="bm-rows">{"".join(bars)}</div>'
+            f'<p class="bm-line">{p.get("one_line", "")}</p>{tail}'
+            '<p class="bm-foot">口径：把你这次读到的真实标题逐条比对 8 大类词表，'
+            '命中一次记一次；一条标题可能同时命中两类。空白不等于你不感兴趣，'
+            '只说明这次记录里它一次都没出现——这正是茧房的形状。</p></div>')
+
+    def _starts_html(self, starts):
+        """「先走这三步」：从茧外/半步栏里挑 3 个不同大类的真实入口。"""
+        if not starts:
+            return ""
+        cards = []
+        for i, s in enumerate(starts, 1):
+            title = _quote(str(s.get("title") or ""))
+            url = _esc(str(s.get("url") or "#"))
+            word = _esc(str(s.get("word") or ""))
+            group = _esc(str(s.get("group") or ""))
+            zone = _esc(str(s.get("zone") or "outside"))
+            label = _esc(str(s.get("zone_label") or "茧外·新入口"))
+            why = _esc(str(s.get("why") or ""))
+            cards.append(
+                f'<a class="start-card z-{zone}" href="{url}" target="_blank" rel="noopener">'
+                f'<span class="start-no">{i}</span>'
+                f'<span class="start-h"><b>{word}</b><i>{group}</i>'
+                f'<em class="z-badge z-{zone}">{label}</em></span>'
+                f'<span class="start-why">{why}</span>'
+                f'<span class="start-v">先点开这条 → {_esc(title)}</span></a>')
+        return ('<div class="starts"><div class="starts-h">先走这三步'
+                '<span>都来自这次记录里没出现过的方向，每条都能点开</span></div>'
+                + "".join(cards) + '</div>')
+
+    def _pool_html(self, pool, sec_no="六", anchor_text="", tree=None, bubble=None):
+        """资源池：按用户给的关键词摊开的整张地图（不跨领域）。
+
+        路线回答「我先看什么」，池子回答「这些词各自有什么值得看的」。
+        2026-11-14 起，每栏＝一个关键词，栏里每一条的标题都必须真的出现
+        那个词；不再用熟词当门牌、里面塞破茧方向的学科内容。
+        质量线（标题实词 / 分区 / 播放 / 原创 / 反垃圾）由 keyword_pool 统一把。
+
+        2026-11-15 起默认「茧外优先」：bubble 带进 8 类命中分布、每栏距离
+        标注和 3 个破茧起点。只改顺序与标注，不改任何一栏的词与视频。
         """
         if not pool:
             return ""
+        bubble = bubble or {}
+        starts_html = self._starts_html(bubble.get("starts") or [])
+        counts = bubble.get("counts") or {}
+        zone_bar = ""
+        if bubble.get("prof", {}).get("valid") and bubble.get("tree_valid"):
+            zone_bar = (
+                '<div class="zone-filter" id="zone-filter">'
+                '<span>按离茧的距离看：</span>'
+                '<button type="button" data-z="all" class="on">全部</button>'
+                f'<button type="button" data-z="outside">茧外 {counts.get("outside", 0)}</button>'
+                f'<button type="button" data-z="edge">半步 {counts.get("edge", 0)}</button>'
+                f'<button type="button" data-z="inside">茧内 {counts.get("inside", 0)}</button>'
+                '</div>')
+        # 抖音条目由 search_resources 在数据出口统一控制：开关关闭时
+        # _no_douyin() 已把抖音栏 / 条目剔干净；开启时这里照原样渲染。
+        # 报告层不再二次过滤——否则真抓到的抖音内容会被静默丢掉，
+        # 只留下一句「没搜到」，看起来像平台没内容。
+        # 「兴趣版图」独立卡已撤：「认出你在看什么」压成这一行导语，
+        # 这批词不再只用来描述茧，而是资源池栏目的门牌来源。
+        # 句子由 render() 统一算好，HTML 与 Word 版共用同一句。
+        anchor_line = ('<p class="res-anchor">' + _esc(anchor_text) + '</p>') if anchor_text else ""
         total = sum(len(g.get("items") or []) for g in pool)
-        if total < 6:
-            return ""
-        blocks = []
-        for g in pool:
+        # 不再因「内容太少」整块隐去资源池：ensure_pool 已经保证每一栏都有
+        # 真实视频，宁可少而实，也不能让这一节凭空消失。
+        def rows_html(items):
             rows = []
-            for it in g.get("items") or []:
+            for it in items or []:
                 v = it.get("video") or {}
                 meta = []
                 if it.get("fans_text"):
@@ -592,31 +779,199 @@ class MakeReport(Tool):
                     meta.append(f'{v["play_text"]}播放')
                 if v.get("fav_rate"):
                     meta.append(f'收藏率 {v["fav_rate"] * 100:.1f}%')
+                # 抖音搜索结果没有 B 站那套播放/收藏率，统计信息由采集器直接拼好；
+                # 拿不到的字段一律不显示，不拿别的数字冒充。
+                if it.get("dy") and v.get("extra"):
+                    meta = [v["extra"]]
                 title = v.get("title") or ""
+                # 每条都标清出处。用户当面问过「这些内容到底从哪抓的」，
+                # 一句「B 站真抓」把现场抓的和随包库混在一起，含糊不得。
+                if it.get("dy"):
+                    badge = ('<span class="src-tag dy" title="用同一批关键词在抖音站内搜索页'
+                             '读到的公开结果：软件自动拉起独立 profile 的浏览器，首次在窗口里'
+                             '登录一次抖音后长期复用；不读你的收藏 / 观看历史，'
+                             '也不伪造请求签名">抖音·站内搜索</span>')
+                elif it.get("seed"):
+                    badge = ('<span class="src-tag lib" title="随包真实视频库：更早真抓过的 '
+                             'B 站视频快照。本轮没有重新抓，但标题 / BV 号 / 播放 / 收藏 '
+                             '都是真实数据，点标题可打开验证">B站·补位库</span>')
+                else:
+                    badge = ('<span class="src-tag live" title="本轮调用 B 站公开搜索接口现场'
+                             '抓到，作者粉丝数另查接口">B站·本轮</span>')
                 rows.append(
                     '<div class="pool-li">'
                     f'<a class="pool-who" href="{_esc(it.get("space") or v.get("url") or "#")}" '
-                    f'target="_blank">{_esc(it.get("who", ""))}</a>'
+                    f'target="_blank">{_esc(it.get("who", ""))}</a>' + badge +
                     f'<span class="pool-m">{" · ".join(meta)}</span>'
                     f'<a class="pool-t" href="{_esc(v.get("url") or "#")}" target="_blank">'
                     f'{_esc(_quote(title))}</a></div>'
                 )
+            return "".join(rows)
+
+        # 分支版面：8 大类作树干、关键词作标签，每个词下只挂「标题里真有这个词」
+        # 的视频。不再画跨领域方向节点，也不再写「→ 社会学」这种箭头。
+        # 用 <details> 而不是 JS 弹层——报告是落盘的静态 HTML，也要能打印/转发。
+        tree_html = ""
+        if tree:
+            tblocks = []
+            for idx, br in enumerate(tree):
+                gname = _esc(str(br.get("group") or ""))
+                hit = bool(br.get("hit"))
+                cold = bool((br.get("bubble") or {}).get("cold"))
+                gzone = _esc(str(br.get("zone") or "unknown"))
+                tags = br.get("tags") or []
+                sugs = br.get("suggest") or []
+                chips = []
+                for t in tags:
+                    word = _esc(str(t.get("tag") or ""))
+                    z = _esc(str(t.get("zone") or "unknown"))
+                    fam = bool(t.get("familiar"))
+                    cnt = (f'<i>×{t.get("n") or 0}</i>' if fam else "")
+                    tip = _esc(str(t.get("why") or "这一栏的视频标题里都真的出现了这个词"))
+                    chips.append(
+                        f'<span class="br-tag z-{z}" title="{tip}">{word}{cnt}</span>')
+                for s in sugs:
+                    if isinstance(s, dict):
+                        word = str(s.get("word") or "")
+                    else:
+                        word = str(s)
+                    # 虚线词是真能点的站内搜索入口：没抓过内容 ≠ 网上没有视频。
+                    href = "https://search.bilibili.com/all?keyword=" + quote(word)
+                    chips.append(
+                        f'<a class="br-tag new" href="{_esc(href)}" target="_blank" '
+                        f'rel="noopener" title="这一类里你还没碰过的词，点开去站内找">'
+                        f'{_esc(word)}</a>')
+                nodes = []
+                n_items = 0
+                for t in tags:
+                    its = t.get("items") or []
+                    if not its:
+                        continue
+                    n_items += len(its)
+                    z = _esc(str(t.get("zone") or "unknown"))
+                    zlabel = _esc(str(t.get("zone_label") or "未判定"))
+                    why = _esc(str(t.get("why") or ""))
+                    nodes.append(
+                        f'<div class="br-node" data-zone="{z}"><div class="br-h">'
+                        f'<b>{_esc(str(t.get("tag") or ""))}</b>'
+                        f'<em class="z-badge z-{z}">{zlabel}</em>'
+                        f'<span class="br-arrow">{len(its)} 条 · 按这个词搜到的</span>'
+                        f'</div><div class="br-why">{why}</div>'
+                        f'<div class="br-rows">{rows_html(its)}</div></div>')
+                gn = int((br.get("bubble") or {}).get("n") or br.get("n") or 0)
+                state = ('<span class="br-cold">记录里 0 次命中</span>' if cold
+                         else f'<span class="br-warm">记录里 {gn} 次命中</span>')
+                summ = (f'{state} · {len(nodes)} 个关键词 · {n_items} 条视频')
+                # 默认展开排在最前的两类（由 bubble_map 排成空白大类优先），
+                # 不再像旧版那样「有记录的大类才展开」——那正是把人按回茧里。
+                open_attr = " open" if idx < 2 else ""
+                tblocks.append(
+                    f'<details class="br-g" data-zone="{gzone}"{open_attr}>'
+                    f'<summary class="br-g-h"><span class="br-dot{"" if cold else " off"}"></span>'
+                    f'<b>{gname}</b><span class="br-g-m">{summ}</span>'
+                    f'<span class="br-caret">⌄</span></summary>'
+                    f'<div class="br-g-b"><div class="br-tags">{"".join(chips)}</div>'
+                    + "".join(nodes) + '</div></details>')
+            tree_html = (
+                '<p class="br-lead">把你给的那批词按 8 类摊成树枝，'
+                '<b>空白大类排在最前、每一栏也按「茧外 → 半步 → 茧内」排</b>：'
+                '橙色是这次记录里 0 次命中的新入口，蓝色是同类里没碰过的新词，'
+                '灰色是你已经看过的同温层。每栏都写了一句「为什么算破茧」，'
+                '理由只取你这次的真实记录，不靠模型猜。'
+                '<b>一个词一栏，栏里每一条视频的标题都真的出现这个词</b>；'
+                '不换方向、不串到别的类目、不借别处的内容凑数，'
+                '每条后面都标了是「本轮现场抓的」还是「随包库补的位」。</p>'
+                '<div class="br-tree">' + "".join(tblocks) + '</div>')
+
+        # 树枝已经把每一栏关键词内容都领走了：有树枝就不再平铺一遍，
+        # 免得同一位博主在一份报告里出现两次，也免得平铺区又冒出学科方向名。
+        # 只有树枝没生成（异常兜底）时才平铺，且只平铺关键词栏。
+        # 抖音不再单独成块（2026-11-15）：每条都按关键词挂进树枝对应的栏里，
+        # 和 B 站条目并列、带「抖音·站内搜索」徽标。旧版把各词的结果倒进一个
+        # 大锅，健身词下混进《第五人格》整活，用户看到的就是「分类杂乱」。
+        flat = [] if tree else [g for g in pool
+                                if g.get("keyword") and not g.get("dy")
+                                and (g.get("items") or [])]
+        blocks = []
+        for g in flat:
             blocks.append(
                 f'<div class="pool-g"><div class="pool-h">{_esc(g.get("label", ""))}'
                 f'<span>{len(g.get("items") or [])} 位</span></div>'
-                + "".join(rows) + "</div>"
+                + rows_html(g.get("items") or []) + "</div>"
             )
-        return (f'<h4>{sec_no}、资源池：{len(pool)} 个领域，{total} 位</h4>'
-                '<p class="res-lead">上面那条路是「先看什么」，这里是一张地图——'
-                '哪一栏顺眼就从哪一栏开始，不必按顺序。每一条都过了同一套筛子：'
-                '30 万播放以上、收藏率 ≥1%、原创号、非时评非搬运、非猎奇。'
-                '每栏 1 位标杆 + 1-2 位腰部，不全是你在首页见过的那几个。</p>'
-                '<div class="pool">' + "".join(blocks) + "</div>"
-                '<p class="res-note">池子里的每一位都只放了一条代表作。'
-                '看得进去，再去他主页翻同系列；看不进去，换下一位——'
-                '别因为「已经点开了」就硬看完。</p>')
+        flat_html = ""
+        if blocks:
+            flat_html = ('<h5 class="res-flat-h">按关键词搜到的内容</h5>'
+                         + '<div class="pool">' + "".join(blocks) + "</div>")
 
-    def _hot_html(self, hot, sec_no="八"):
+        # 「这些内容到底从哪抓的」：摊开写在资源池顶部，而不是塞在页脚。
+        # 两个平台各自怎么来、有什么字段、没抓到会怎样，全部照实写。
+        words = []
+        for br in (tree or []):
+            if br.get("hit"):
+                for t in (br.get("tags") or [])[:2]:
+                    w = str(t.get("tag") or "").strip()
+                    if w and w not in words:
+                        words.append(w)
+            if len(words) >= 4:
+                break
+        if not words:
+            words = [str(g.get("label") or "")[:6] for g in (pool or [])[:2]]
+        doors = "".join(
+            f'<a class="src-door" href="https://www.douyin.com/search/{quote(w)}" '
+            f'target="_blank" rel="noopener">抖音搜「{_esc(w)}」↗</a>'
+            for w in words[:4] if w)
+        _dy_n = sum(1 for g in (pool or [])
+                    for it in (g.get("items") or []) if it.get("dy"))
+        if _dy_n:
+            _dy_state = (f'这一轮收进 <b>{_dy_n} 条</b>，已经按关键词挂到树枝里'
+                         '对应的那一栏，和 B 站条目并列、标「抖音·站内搜索」。'
+                         '每条都复核过标题里真的出现该词，并过了时长 / 点赞 / '
+                         '反整活、反游戏实况、反带货、反平台活动投稿几道筛子；'
+                         '对不上词的一律丢掉，'
+                         '不为凑数硬塞。拿不到的字段不显示，不拿别的数字冒充。')
+        else:
+            _dy_state = ('这一轮<b>没有合格的抖音结果</b>：可能是没连上 / 没登录 / '
+                         '搜索页没出结果，也可能是候选没过标题与质量复核。'
+                         '软件已尝试自动拉起浏览器，首次使用请在弹出的窗口里登录一次'
+                         '抖音（登录态只留本机，不随软件分发）；这时只出 B 站内容，'
+                         '不编内容、不画空栏。')
+        src_note = (
+            '<div class="res-src"><span class="res-src-b">资源从哪来</span>'
+            '这一轮用 <b>同一批关键词搜了 B 站和抖音</b>；两个平台都只收'
+            '<b>标题里真的出现该关键词</b>的视频，每条后面都标了出处：'
+            '<span class="res-src-sub"><b>B 站</b>：'
+            '①「B站·本轮」是现场调公开搜索接口按这个词搜回来的，过了标题实词 / '
+            '分区 / 播放 / 原创号 / 反垃圾 / 反借题几道筛子；'
+            '②「B站·补位库」是随包的真实视频快照（更早用同批词真抓过，带真 BV 号、'
+            '播放、收藏、发布时间），断网 / 风控 / 窄词搜空时用来补齐这一栏，'
+            '不是本轮新抓，也不是模型编的名字。补位同样只认标题命中，'
+            '不拿别的方向、别的高播放片子凑数。'
+            '</span>'
+            '<span class="res-src-sub"><b>抖音</b>：' + _dy_state +
+            '后端直接请求抖音搜索页只会拿到反爬 JS 壳（实测 0 条视频），工程里也明确'
+            '不实现、不伪造 a_bogus 签名，所以这一步由软件自动拉起一个独立 profile 的'
+            ' Chrome/Edge、在抖音页面自己的上下文里完成；只读公开搜索结果，'
+            '不读你的收藏 / 观看历史 / 点赞，登录态只留在本机用户目录。'
+            '</span>'
+            '<span class="res-src-sub">还想自己多翻一点，用同批词的站内入口：'
+            '<span class="src-doors">' + doors + '</span></span></div>')
+        return (f'<h4>{sec_no}、资源池：{len(pool)} 组关键词，{total} 条</h4>'
+                '<p class="res-lead">这是一张按你给的关键词摊开的地图，'
+                '<b>但默认顺序不是「你最熟的先来」，而是「你没碰过的先来」</b>：'
+                '信息破茧产品不该把观看记录再照一遍给你。'
+                '一栏一个词，栏里的视频标题都真的出现这个词；每个词放 2-3 条'
+                '能点开的真视频，B 站与抖音的结果按同一套词归在同一栏里、'
+                '各自标清出处。现场没搜到的由随包真实视频快照补齐，'
+                '在条目上标「B站·补位库」，不与本轮实抓混在一起。'
+                '每一栏都留在它自己的类目里，不跨领域、不借别处的内容凑数。</p>'
+                + anchor_line + starts_html + src_note + zone_bar
+                + tree_html + flat_html +
+                '<p class="res-note">每个关键词只放 2-3 条代表作。'
+                '先点上面三步里的一条，就算这次破茧真的发生了；'
+                '看不进去就换下一栏——别因为「已经点开了」就硬看完。</p>')
+
+    def _hot_html(self, hot, sec_no="七"):
         """当下热点：破茧优先，常看作对照。
 
         热点不是无脑全站榜，也不只是「和你相关」——它分三档：
@@ -695,8 +1050,8 @@ class MakeReport(Tool):
             )
         lead = (f'这次在搜到的结果里，另外挑出 <b>{len(fresh)}</b> 条近半年发布、'
                 f'播放和收藏都已经过关的内容；最新的一条是 <b>{newest} 天前</b>发的。'
-                '它们没挤进上面五站，是因为那五站要按「从易到难」排台阶，'
-                '硬插一条新片会把坡度打断。')
+                '单独放在这里，是因为刚发的新片还没攒够收藏，和下面资源池按'
+                '「看完愿意存下来」挑的口径不同。')
         return ('<div class="fresh-box">'
                 f'<div class="fresh-h">{icon("spark", 15)}近半年上新：这次抓到的新东西</div>'
                 f'<p class="fresh-lead">{lead}</p>'
@@ -707,157 +1062,9 @@ class MakeReport(Tool):
                 '也愿意存下来的近期新片，每条都标了真实发布时间，点开可核对。</p>'
                 '</div>')
 
-    def _resources_html(self, resources, sec_no="六", plats="", dist=""):
-        """破茧路线：五站，从用户现在的位置往外走。
-
-        为什么不做成「推荐清单」
-        ------------------------
-        清单的问题是：五条并列，用户不知道先看哪个，也不知道看完去哪。
-        所以这里按台阶排——第一站门槛最低（不换形式只换内容），
-        第二站同领域加深，第三站之后才换领域。坡度是显式的：
-        每站标了编号、作用、以及「为什么这一站排在这」。
-
-        每一条都是 Agent 现场搜回来的：博主、视频、粉丝数、播放量、
-        收藏率全部来自 B 站接口，点标题直接能打开——用户可以当场验证。
-        """
-        if not resources:
-            return ""
-        real = [r for r in resources if r.get("real") and not r.get("alt")]
-        alts = [r for r in resources if r.get("real") and r.get("alt")]
-        if not real:
-            items = "".join(
-                f'<li><b>{_esc(r.get("who", ""))}</b>：{_esc(r.get("what", ""))} '
-                f'<span style="color:#4b5563">（{_esc(r.get("why", ""))}）</span></li>'
-                for r in resources)
-            return (f'<h4>{sec_no}、破茧路线</h4>'
-                    '<p class="res-lead">这次没连上外网，下面是去哪儿找的指引，不是具体链接。</p>'
-                    f'<ul class="plan">{items}</ul>')
-
-        # 每站的作用来自规划层（directions 里的 aim / step_label），这里只留兜底。
-        # 以前在这两个字典里写死，规划层改了站名报告不跟着变——
-        # 第二站换成「看深一层」之后，报告还印着「把这件事讲透」。
-        aim = {
-            1: "门槛最低：不换你爱看的形式，只换内容",
-            2: "同一类东西里更硬的一端：长片、讲原理，不是盘点",
-            3: "换的不再是题材，是解释世界的方式",
-            4: "你从没碰过的方向，多开一扇窗",
-            5: "万一前几站不合口味，从这里拐",
-        }
-        head = {
-            1: "先看点好看的", 2: "看深一层", 3: "换一副眼镜",
-            4: "再开一扇门", 5: "顺手多带一个",
-        }
-
-        stops, last = [], None
-        for _i, r in enumerate(sorted(real, key=lambda x: x.get("step") or 9), 1):
-            v = r.get("video") or {}
-            step = r.get("step") or 0
-            space = r.get("space") or ""
-            title = v.get("title") or r.get("what") or ""
-            title_html = title if ("《" in title) else f"《{title}》"
-            meta_bits = []
-            age_days = int(v.get("age_days") or -1)
-            # 真实发布时间必须印出来：以前只有「近日发布」四个字，
-            # 用户看不出这条到底是新片还是六年前的老片，时效性等于没做。
-            if v.get("age_text"):
-                meta_bits.append(v["age_text"])
-            elif v.get("fresh"):
-                meta_bits.append('近日发布')
-            age_badge = ""
-            if 0 <= age_days <= 180:
-                age_badge = '<span class="res-age new">近期</span>'
-            elif age_days > 365:
-                age_badge = '<span class="res-age old">常青</span>'
-            if v.get("duration"):
-                meta_bits.append(f'时长 {v["duration"]}')
-            if v.get("play_text"):
-                meta_bits.append(f'{v["play_text"]}播放')
-            if v.get("fav_text"):
-                rate = v.get("fav_rate") or 0
-                meta_bits.append(f'收藏 {v["fav_text"]}' + (f'（{rate * 100:.1f}%）' if rate else ""))
-            fans = r.get("fans_text") or ""
-            space_html = (f'<a class="res-space" href="{_esc(space)}" target="_blank">主页 ↗</a>'
-                          if space else "")
-            # 序号按实际排位给：某一站真的一个人都没捞到时，不会出现「1 3 4 5」的空号
-            no = _i
-            # 数据优先：规划层给了 aim / step_label 就用它的，字典只是兜底
-            aim_txt = r.get("aim") or aim.get(step, "")
-            _lab = (r.get("step_label") or "").split("·")[-1].strip()
-            if r.get("tip"):
-                aim_txt = (aim_txt + "；" if aim_txt else "") + r["tip"]
-            stops.append(
-                '<li class="route-stop">'
-                f'<div class="route-h"><span class="route-no">{no}</span>'
-                f'<span class="route-name">{_esc(_lab or head.get(step, r.get("tag") or "要看的人"))}</span></div>'
-                f'<div class="route-aim">{_esc(aim_txt)}</div>'
-                '<div class="res-card">'
-                f'<div class="res-h"><b class="res-who">{_esc(r.get("who", ""))}</b>'
-                + (f'<span class="res-fans">粉丝 {_esc(fans)}</span>' if fans else "")
-                + age_badge + f'{space_html}</div>'
-                f'<a class="res-v" href="{_esc(v.get("url", ""))}" target="_blank">'
-                f'<span class="res-open">打开 ↗</span><span class="res-vt">{_esc(title_html)}</span>'
-                f'<span class="res-meta">{" · ".join(meta_bits)}</span></a>'
-                f'<div class="res-why">{_esc(r.get("why", ""))}</div>'
-                '</div></li>'
-            )
-            last = step
-
-        alt_html = ""
-        if alts:
-            chips = " · ".join(
-                f'<a class="res-alt-a" href="{_esc((a.get("video") or {}).get("url", ""))}" '
-                f'target="_blank">{_esc(a.get("who", ""))}</a>'
-                for a in alts)
-            alt_html = (f'<p class="res-alt"><b>不合口味就换</b>：这一轮一共捞到 '
-                        f'{len(real) + len(alts)} 位，下面这些也过了一遍同样的筛子'
-                        f'（百万播放、收藏率达标、原创号），点名字直接看他那条。<br>{chips}</p>')
-
-        # 路线的总述：把「哪几个领域」摊开，让他一眼看到自己原来只有一种内容。
-        # 这句比任何形容词都更能说明「破茧」在做什么——不是戒娱乐，是多几个入口。
-        doms = []
-        for r in real:
-            d = (r.get("direction") or "").replace("·进深", "").strip()
-            if d and d not in doms:
-                doms.append(d)
-        lead = ('下面不是「推荐清单」，是一条路：从你现在看得进去的东西出发，'
-                '一站一站往外走。每一条都标了粉丝数和收藏率——'
-                '收藏率就是「看完的人愿不愿意存下来」，低于 1% 的已经筛掉了。')
-        if dist and len(doms) >= 3:
-            lead = (f'你的内容盘是「{_esc(dist)}」。这条路是 '
-                    f'<b>{" → ".join(_esc(d) for d in doms)}</b>：'
-                    f'第一站用你熟悉的形式装新内容，越往后越陌生。'
-                    f'走完这一遍，你手机里会多出 {len(doms)} 个原来没有的入口——'
-                    f'不是让你戒掉娱乐，是让推荐页不再只有一种东西。')
-        # 三种来源的导语必须分开：缓存也是真数据，但不能说成「现场搜的」。
-        kind = (real[0].get("cache_kind") or "live") if real else "live"
-        if kind == "offline":
-            lead = ('这次没连上外网，下面是之前搜到并缓存的结果——链接仍然是真的，'
-                    '点开能验证。想拿最新的一批，联网后再跑一次。')
-        elif kind == "cache":
-            lead = ('这次走的是本地缓存（同一批关键词 7 天内不重复请求）——'
-                    '链接、时长、播放量都是上次真抓到的，点开能验证。')
-        if "抖音" in (plats or "") and kind == "live":
-            lead = ('你的记录来自抖音，抖音给不了 15 分钟以上的完整内容，'
-                    '所以这条路是 Agent 去 B站 现场搜的——点标题直接打开，能验证。')
-        ages = [int((r.get("video") or {}).get("age_days") or -1) for r in real]
-        known = [a for a in ages if a >= 0]
-        time_line = ""
-        if known:
-            recent = sum(1 for a in known if a <= 180)
-            oldest = max(known)
-            old_txt = f"{oldest} 天前" if oldest < 365 else f"{oldest // 365} 年前"
-            time_line = (f'这一轮五站里有 <b>{recent}</b> 条是近半年内发布的，'
-                         f'最老的一条发布于 <b>{old_txt}</b>。'
-                         '每条下面都写了真实发布时间：知识垂类的好内容往往要攒几年收藏，'
-                         '所以路线按「看完愿意存下来」挑；刚发的新片单独放在下一块，'
-                         '不拿低播放投稿凑时效。')
-        return (f'<h4>{sec_no}、破茧路线：{len(real)} 站，从你现在的位置往外走</h4>'
-                f'<p class="res-lead">{lead}</p>'
-                + (f'<p class="res-lead res-time">{time_line}</p>' if time_line else "")
-                + f'<ol class="route">{"".join(stops)}</ol>'
-                + alt_html
-                + '<p class="res-note">看之前先想一句：这条能让你说出什么原来不知道的事。'
-                  '说不出来，就关掉，别为了「完成任务」把它看完。</p>')
+    # 2026-11-15：移除旧版跨领域路线整节。它用的是 creator_hunt 的学科方向词，
+    # 与下面按用户关键词分栏的资源池重复；报告现在只留资源池这一个内容出口。
+    # 第五节破壁方案仍用同一批真抓数据排动作，数据链路不变。
 
     def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None,
                     pool=None, hot=None, fresh=None, rid="", asks=None, dialog=None):
@@ -939,7 +1146,23 @@ class MakeReport(Tool):
                 f'<td class="num">{round(v*100)}%</td></tr>'
             )
 
-        ev_html = self._evidence_html(ev, cat_word)
+        # 茧房地图要在章节编号前算好：它会拼进「你的茧长什么样」那一节，
+        # 同时给资源池提供「茧外优先」的距离标注与破茧起点。
+        bubble_prof = B.profile(ev)
+        _pool_tree = _branches(ev, pool)
+        zone_counts = {z: 0 for z in B.ZONE_ORDER}
+        for _br in _pool_tree:
+            for _t in (_br.get("tags") or []):
+                z = _t.get("zone") or "unknown"
+                zone_counts[z] = zone_counts.get(z, 0) + 1
+        bubble = {
+            "prof": bubble_prof, "counts": zone_counts,
+            "starts": B.starts(_pool_tree),
+            "tree_valid": any((_br.get("zone") or "unknown") != "unknown"
+                              for _br in _pool_tree),
+        }
+        ev_html = (self._bubble_html(bubble_prof, zone_counts)
+                   + self._evidence_html(ev, cat_word))
         cl_modal = self._cl_modal_html(ev)
         cocoon_html, psych_parts = self._cocoon_html(psych)
         fav_html = self._fav_html(ev)
@@ -959,18 +1182,17 @@ class MakeReport(Tool):
         if asks_block:
             asks_no = "五" if ev_present else "四"
             plan_no = "六" if ev_present else "五"
-            res_no = "七" if ev_present else "六"
-            pool_no = "八" if ev_present else "七"
-            hot_no = "九" if ev_present else "八"
+            pool_no = "七" if ev_present else "六"
+            hot_no = "八" if ev_present else "七"
         else:
             asks_no = ""
             plan_no = "五" if ev_present else "四"
-            res_no = "六" if ev_present else "五"
-            pool_no = "七" if ev_present else "六"
-            hot_no = "八" if ev_present else "七"
-        res_block = self._resources_html(resources, res_no, _plats, dist_str)
+            pool_no = "六" if ev_present else "五"
+            hot_no = "七" if ev_present else "六"
+        # 「你的茧有多偏 + 为什么这轮反过来排」压成资源池导语一行
+        _anchor_text = _anchor_sentence(ev)
         fresh_block = self._fresh_html(fresh)
-        pool_block = self._pool_html(pool, pool_no)
+        pool_block = self._pool_html(pool, pool_no, _anchor_text, _pool_tree, bubble)
         hot_block = self._hot_html(hot, hot_no)
         check_html = (f'<div class="check"><b>怎么知道这四条有没有用</b><p>{_esc(check)}</p></div>'
                       if check else "")
@@ -987,6 +1209,9 @@ class MakeReport(Tool):
                 # Word 版导出（app.py 的 _make_report_docx）靠这些补同样的段落
                 "cal_items": cal_items, "source_stats": m.get("source_stats") or [],
                 "psych_parts": psych_parts, "pool": pool, "fresh": fresh,
+                "anchor_text": _anchor_text, "pool_tree": _pool_tree,
+                "bubble": bubble_prof, "zone_counts": zone_counts,
+                "starts": bubble["starts"],
                 "evidence": _slim_evidence(ev)}
 
         style = TOKENS + """
@@ -1021,6 +1246,50 @@ class MakeReport(Tool):
         .tech-note ul{margin:5px 0 0;padding-left:16px}
         .tech-note li{font-size:11px;color:#9aa4b2;line-height:1.6}
         .insight{background:var(--ink);color:var(--on-dark);border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
+        /* 资源池导语：认出你看了什么，并说明「熟词门牌 / 陌生内容」 */
+        .res-anchor{font-size:12px;color:var(--teal);line-height:1.7;margin:9px 0 0;font-weight:600}
+        /* 关键词分类分支：8 大类树干 → 关键词标签 → 方向/博主 */
+        .br-lead{font-size:12.5px;color:var(--muted);line-height:1.8;margin:14px 0 10px}
+        .br-tree{margin:0 0 18px;border-left:2px solid #dceae5;padding-left:0}
+        .br-g{position:relative;margin:0 0 8px 14px;border:1px solid var(--line-soft);border-radius:10px;background:var(--surface-2);overflow:hidden}
+        .br-g::before{content:"";position:absolute;left:-15px;top:21px;width:13px;height:1px;background:#c9ded7}
+        .br-g-h{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13.5px;color:var(--ink)}
+        .br-g-h::-webkit-details-marker{display:none}
+        .br-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--teal)}
+        .br-dot.off{background:#cbd5e1}
+        .br-g-m{margin-left:auto;font-size:11.5px;color:var(--faint);font-weight:400}
+        .br-caret{font-size:14px;color:var(--faint);transition:transform .2s}
+        details[open] .br-caret{transform:rotate(180deg)}
+        .br-g-b{padding:0 12px 12px;border-top:1px solid var(--line-soft)}
+        .br-tags{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 12px}
+        .br-tag{font-size:11.5px;padding:3px 9px;border-radius:99em;border:1px solid var(--line);color:var(--muted);background:var(--card)}
+        .br-tag.hit{border-color:#a7d8cc;background:#eaf7f3;color:#0f766e;font-weight:700}
+        .br-tag.hit i{font-style:normal;opacity:.65;margin-left:3px;font-size:10.5px}
+        /* 同类里这一轮也搜到内容的词：实线但比熟词浅，与「还没碰过」的虚线词分开 */
+        .br-tag.kw{border-color:#d7e6e2;background:#f6fbf9;color:#0f766e;font-weight:600}
+        .br-tag.new{border-style:dashed;text-decoration:none;cursor:pointer;transition:background .15s,border-color .15s}
+        .br-tag.new:hover{background:#eaf7f3;border-color:#a7d8cc;color:#0f766e}
+        .br-tag.new i{font-style:normal;opacity:.7;margin-left:4px;font-size:10.5px;color:var(--teal)}
+        .br-node{position:relative;margin:0 0 9px;padding-left:14px;border-left:2px solid #d9e9e4}
+        /* 关键词节点就是资源池里的一张 card：给它个面，3D 倾斜才看得出来。
+           类名由页尾动效脚本统一挂 .fx，没挂上（减少动态效果）也不影响版面。 */
+        .br-node.fx{background:var(--card);border:1px solid var(--line-soft);
+          border-left:2px solid #7fd1c2;border-radius:9px;
+          padding:8px 10px 8px 12px;margin-bottom:10px}
+        .br-node.fx::before{left:-3px;top:17px}
+        .br-node::before{content:"";position:absolute;left:-2px;top:11px;width:10px;height:1px;background:#c9ded7}
+        .br-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--ink)}
+        .br-h b{font-size:13px}
+        .br-arrow{font-size:11.5px;color:var(--teal)}
+        .br-rows{margin-top:5px}
+        .br-rows .pool-li{padding:5px 0}
+        /* 空枝样式已废弃：树枝只画真有内容的关键词节点。
+           抖音站内入口保留，与 B 站用的是同一批关键词。 */
+        .src-doors{display:inline-flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+        .src-door{font-size:11px;color:var(--teal);text-decoration:none;border:1px dashed var(--line);
+                  padding:2px 8px;border-radius:99em;background:var(--card)}
+        .src-door:hover{border-color:#a7d8cc;background:#eaf7f3}
+        .res-flat-h{font-size:13px;color:var(--ink);margin:18px 0 8px}
         .tag{display:inline-block;background:#10b98133;color:var(--mint);font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
         ul.plan li{padding:9px 0 9px 26px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.65;position:relative}
@@ -1117,8 +1386,75 @@ class MakeReport(Tool):
         .fav-li{display:flex;gap:6px;font-size:13px;color:var(--body-strong);line-height:1.7;padding:3px 0}
         .fav-li i{flex:none;color:#b0894a;font-style:normal}
         .fav-a{color:#0f6e56;text-decoration:none;border-bottom:1px dashed #a7d8c8}
-        /* 破茧路线：真实抓来的博主与视频，按台阶排成一条路 */
+        /* ── 茧房地图：8 大类命中分布 / 破茧起点 / 距离徽标 ──
+           2026-11-15。橙＝空白新入口，蓝＝同类新词，灰＝同温层。
+           颜色只标「离茧多远」，不标内容好坏；报告是浅色打印稿，
+           所有前景色都按浅底写，避免深色主题下看不清。 */
+        .bm{margin:14px 0 18px;padding:14px 16px;border:1px solid var(--line-soft);
+            border-left:3px solid var(--teal);border-radius:0 10px 10px 0;background:var(--surface-2)}
+        .bm-cap{font-size:12px;font-weight:700;color:var(--teal);letter-spacing:.04em;margin-bottom:10px}
+        .bm-nums{display:flex;gap:22px;flex-wrap:wrap;margin-bottom:12px}
+        .bm-num{display:flex;flex-direction:column;gap:2px}
+        .bm-num b{font-size:19px;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.1}
+        .bm-num span{font-size:10.5px;color:var(--muted)}
+        .bm-row{display:flex;align-items:center;gap:9px;margin:5px 0;font-size:11.5px}
+        .bm-name{flex:none;width:68px;color:var(--body-strong)}
+        .bm-track{flex:1;height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+        .bm-track>i{display:block;height:100%;border-radius:99px;background:#0f766e}
+        .bm-track>i.zero{background:transparent}
+        .bm-n{flex:none;width:82px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+        .bm-blank{flex:none;width:82px;text-align:right;color:#b45309;font-weight:600}
+        .bm-line{font-size:12.5px;color:var(--ink);line-height:1.8;margin:10px 0 0}
+        .bm-line b,.bm-tail b{color:var(--teal)}
+        .bm-tail{font-size:11.5px;color:var(--muted);line-height:1.7;margin:6px 0 0}
+        .bm-foot{font-size:10.5px;color:var(--faint);line-height:1.65;margin:9px 0 0;
+                 padding-top:8px;border-top:1px dashed var(--line-soft)}
+        .starts{margin:14px 0 16px}
+        .starts-h{font-size:13px;font-weight:700;color:var(--ink);margin-bottom:9px}
+        .starts-h span{font-weight:400;font-size:11px;color:var(--muted);margin-left:8px}
+        .start-card{display:block;position:relative;text-decoration:none;margin:0 0 8px;
+                    padding:11px 13px 11px 38px;border:1px solid var(--line-soft);
+                    border-radius:9px;background:var(--card);color:var(--body-strong)}
+        .start-card:hover{border-color:#0f766e}
+        .start-card.z-outside{border-left:3px solid #ea580c;background:#fff8f3}
+        .start-card.z-edge{border-left:3px solid #2563eb;background:#f5f8ff}
+        .start-card.z-inside{border-left:3px solid #94a3b8}
+        .start-no{position:absolute;left:12px;top:11px;width:18px;height:18px;line-height:18px;
+                  text-align:center;border-radius:50%;background:#0f766e;color:#fff;font-size:10px;font-weight:700}
+        .start-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+        .start-h b{font-size:14px;color:var(--ink)}
+        .start-h i{font-size:11px;color:var(--muted);font-style:normal}
+        .start-why{display:block;font-size:11.5px;line-height:1.7;color:var(--muted);margin-top:5px}
+        .start-v{display:block;font-size:12px;color:#0f766e;margin-top:5px;line-height:1.5}
+        .z-badge{font-style:normal;font-size:9.5px;line-height:1.6;padding:1px 7px;
+                 border-radius:99em;white-space:nowrap}
+        .z-badge.z-outside{background:#ffedd5;color:#9a3412;border:1px solid #fed7aa}
+        .z-badge.z-edge{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}
+        .z-badge.z-inside{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
+        .z-badge.z-unknown{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
+        .br-tag.z-outside{background:#ffedd5;color:#9a3412;border-color:#fed7aa}
+        .br-tag.z-edge{background:#dbeafe;color:#1d4ed8;border-color:#bfdbfe}
+        .br-tag.z-inside{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+        .br-why{font-size:10.5px;color:var(--muted);line-height:1.65;margin:2px 0 6px}
+        .br-cold{color:#b45309;font-weight:600}
+        .br-warm{color:var(--muted)}
+        .zone-filter{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 11px}
+        .zone-filter span{font-size:11px;color:var(--muted);margin-right:2px}
+        .zone-filter button{font:inherit;font-size:11px;padding:3px 11px;cursor:pointer;
+            border:1px solid var(--line-soft);background:var(--card);color:var(--muted);
+            border-radius:99em}
+        .zone-filter button:hover{border-color:#0f766e;color:#0f766e}
+        .zone-filter button.on{background:#0f766e;border-color:#0f766e;color:#fff}
+        /* 资源池：导语、来源标注与条目卡片 */
         .res-lead{font-size:12.5px;color:var(--muted);margin:0 0 14px;line-height:1.75}
+        /* 来源标注：「分析哪些记录」和「推荐哪些资源」不是同一个平台，必须写清楚 */
+        .res-src{margin:0 0 12px;padding:9px 12px;border-left:3px solid var(--teal);
+                 background:var(--surface-2);border-radius:0 8px 8px 0;
+                 font-size:12px;color:var(--body-strong);line-height:1.75}
+        .res-src b{color:var(--ink)}
+        .res-src-b{font-size:10.5px;font-weight:700;color:var(--teal);letter-spacing:.06em;margin-right:8px}
+        .res-src-sub{display:block;margin-top:4px;font-size:11px;color:var(--muted);line-height:1.7}
+        .res-src-slim{margin:-4px 0 12px;font-size:11px;color:var(--muted);line-height:1.7}
         .res-card{border:1px solid var(--line-soft);border-radius:10px;padding:13px 15px;background:var(--surface-2)}
         .res-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
         .res-tag{font-size:11px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:2px 9px}
@@ -1135,32 +1471,16 @@ class MakeReport(Tool):
         .res-note{font-size:11.5px;color:var(--muted-2);margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-soft);line-height:1.75}
         .res-alt{font-size:12px;color:var(--muted);line-height:1.95;margin:14px 0 0}
         .res-alt-a{color:var(--teal);text-decoration:none;border-bottom:1px dashed #9fd6c7}
-        /* 路线：竖线串起五个台阶，坡度要一眼看得出来 */
-        ol.route{list-style:none;margin:0;padding:0}
-        .route-stop{position:relative;padding:0 0 16px 26px}
-        .route-stop:not(:last-child)::before{content:"";position:absolute;left:8px;top:20px;bottom:-2px;width:2px;border-radius:1px;background:var(--line-soft)}
-        .route-h{display:flex;align-items:center;gap:8px;margin-bottom:3px}
-        .route-no{position:absolute;left:0;top:0;width:17px;height:17px;line-height:17px;text-align:center;border-radius:50%;font-size:10.5px;font-weight:600;color:var(--card);background:var(--teal)}
-        .route-name{font-size:13px;color:var(--ink);font-weight:600}
-        .route-aim{font-size:11.5px;color:var(--faint);margin:0 0 8px;line-height:1.5}
-        /* 资源池：一条路之外的地图，紧凑列表，一眼扫得完 */
+        /* 资源池：按词分栏的紧凑列表，一眼扫得完 */
         .pool-g{margin-bottom:15px}
-        /* ── 卡片流光：高光跟手走，松手弹簧回正 ──
-           类名由页尾脚本统一加到 .res-card/.cl-card/.favbox/.pool-g 上，
-           样式与脚本都在本文件内联，单文件报告离线照常生效。
-           浅色卡片上白光是看不见的，所以光晕用品牌青绿 + 斜向白刃扫过文字才有「反射」感。 */
+        /* ── 卡片动效：3D 倾斜透视 + 松手 spring 回正 ──
+           2026-11-15：按用户反馈撤掉「跟手反光 / 斜向白刃」那一层，
+           卡片上不再有任何亮斑或光带；倾斜、按下浮起与投影、松手回弹全部保留。
+           样式与脚本都在本文件内联，单文件报告离线照常生效。 */
         .fx{position:relative;transform:perspective(750px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(var(--sc,1));
             will-change:transform;touch-action:pan-y}
-        .fx::after{content:"";position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;
-            opacity:var(--go,0);transition:opacity .3s;
-            background:
-              radial-gradient(190px circle at var(--gx,50%) var(--gy,50%),
-                rgba(20,184,166,.24),rgba(20,184,166,.08) 40%,rgba(20,184,166,0) 66%),
-              linear-gradient(var(--sa,115deg),
-                rgba(255,255,255,0) 36%,rgba(255,255,255,.85) 50%,rgba(255,255,255,0) 64%)}
-        .fx.on{--go:1;--sc:1.014;z-index:1;
-            box-shadow:0 12px 28px rgba(13,148,136,.22),0 2px 6px rgba(15,23,42,.10),
-                       inset 0 0 0 1px #5eead4}
+        .fx.on{--sc:1.014;z-index:1;
+            box-shadow:0 12px 28px rgba(13,148,136,.16),0 2px 6px rgba(15,23,42,.09)}
         .pool-h{font-size:12.5px;font-weight:700;color:var(--ink);border-left:3px solid var(--teal);
           padding-left:7px;margin-bottom:5px;line-height:1.4}
         .pool-h span{font-weight:400;color:var(--faint);font-size:10.5px;margin-left:7px}
@@ -1170,6 +1490,16 @@ class MakeReport(Tool):
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .pool-who:hover{color:var(--teal)}
         .pool-m{color:var(--teal);font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
+        .seed-tag{font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:4px;
+                  background:#fff3e0;color:#a16207;border:1px solid #fcd9a4;flex:none;letter-spacing:.02em}
+        .src-tag{font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:4px;
+                 flex:none;margin-left:6px;white-space:nowrap;letter-spacing:.02em;cursor:help}
+        /* 三种来源徽标：B站·本轮 / B站·补位库 / 抖音·站内搜索 */
+        .src-tag.live{background:#e6f4ef;color:#0f766e;border:1px solid #c7e7dd}
+        .src-tag.lib{background:#fff3e0;color:#a16207;border:1px solid #fcd9a4}
+        .src-tag.dy{background:#eef0ff;color:#4f46e5;border:1px solid #d5d8ff}
+        /* 2026-11-15：抖音条目已按关键词挂进树枝，独立「抖音·关键词搜索」大锅
+           连同 .dy-h / .dy-pool 版面一起废弃，不再把不同词的结果混在一起。 */
         .pool-t{color:var(--muted);text-decoration:none;font-size:12px;overflow:hidden;
           text-overflow:ellipsis;white-space:nowrap}
         .pool-t:hover{color:var(--teal)}
@@ -1222,7 +1552,7 @@ class MakeReport(Tool):
         .viz-svg{margin:6px 0 4px}
         .viz-cap{font-size:11.5px;line-height:1.7;color:var(--body);overflow-wrap:anywhere}
         .viz-src{font-size:10px;color:var(--faint);margin-top:6px;border-top:1px dashed var(--line);padding-top:5px}
-        /* ── 时效性：五站年龄标签 + 近半年上新块 ── */
+        /* ── 时效性：近半年上新块 ── */
         .res-age{font-size:10px;border-radius:99em;padding:1px 7px;font-weight:600}
         .res-age.new{background:#e8f5f0;color:var(--teal)}
         .res-age.old{background:var(--surface);color:var(--faint);border:1px solid var(--line)}
@@ -1280,7 +1610,6 @@ class MakeReport(Tool):
           a{text-decoration:none;color:inherit}
           *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
           .fx{transform:none!important;box-shadow:none!important}
-          .fx::after{display:none!important}
           h4,.viz-title{break-after:avoid;page-break-after:avoid}
           .hero,.radar,.viz-card,table,.cocoon,.cocoon-line,.insight,.res-card,.cl-card,
           .favbox,.method,.check,.self-note,.tech-note,.hot,.pool-g,.cl-close,.slot-box,
@@ -1367,7 +1696,6 @@ class MakeReport(Tool):
         {check_html}
         {method_html}
 
-        {res_block}
         {fresh_block}
         {pool_block}
         {hot_block}
@@ -1378,6 +1706,7 @@ class MakeReport(Tool):
 </div>
 {cl_modal}
 <script>{FX_JS}</script>
+<script>{ZONE_JS}</script>
 <script>{POSTER_JS}</script>
 </body></html>""", meta, poster
 

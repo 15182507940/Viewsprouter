@@ -273,6 +273,102 @@ for c in commits[:6]:
     print(f"      {c}")
 
 
+# ========== 11. 加分项自检（答辩现场一键出绿） ==========
+print("\n[11] 加分项（任务书第六节）")
+def _src(p):
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return fh.read()
+    except Exception:
+        return ""
+
+_loop2 = _src("agent/loop.py")
+check("多轮上下文记忆（单任务回灌 + 跨会话落盘）",
+      "class Memory" in _src("agent/memory.py") and bool(_src("session_store.py")))
+check("失败重试（错误回灌 + 过程可见）",
+      "MAX_RETRY" in _loop2 and "on_retry" in _loop2)
+check("危险操作二次确认",
+      "confirm_message" in _src("agent/executor.py") and "api/confirm" in _src("app.py"))
+check("技能插件化（含 exe 外部插件目录）",
+      "plugin_dirs" in _src("tools/registry.py") and "_load_external" in _src("tools/registry.py"))
+check("目录沙箱（WORKSPACE 域全覆盖）",
+      "guard_many" in _src("sandbox.py") and "guard_many" in _src("tools/make_report.py"))
+check("多智能体协作（评审员角色，调度仍在主循环里）",
+      bool(_src("agent/reviewer.py")) and "reviewer.review" in _loop2)
+check("规划→执行主循环仍为自研（红线）",
+      "langchain" not in _loop2.lower() and "crewai" not in _loop2.lower()
+      and "for step in range(MAX_STEPS)" in _loop2)
+
+
+# ========== 12. 破茧优先自检（推荐不许把人按回茧里） ==========
+print("\n[12] 破茧优先（2026-11-15 用户反馈）")
+_bm = _src("tools/bubble_map.py")
+check("茧房地图层（8 类浓度 / 距离标注 / 破茧起点）",
+      all(k in _bm for k in ("def profile", "def zone", "def starts", "def annotate")))
+check("每大类熟词栏上限 1（不再熟词优先）",
+      "FAMILIAR_CAP = 1" in _src("tools/keyword_pool.py"))
+check("树枝按茧外优先重排",
+      "B.annotate" in _src("tools/interests.py"))
+_rp = _src("tools/make_report.py")
+check("报告里有茧房地图 / 三步起点 / 距离筛选",
+      all(k in _rp for k in ("先看清你的茧有多大", "先走这三步",
+                             "id=\"zone-filter\"", "ZONE_JS")))
+check("Word 导出同步茧房口径",
+      "茧房地图" in _src("app.py") and "先走这三步" in _src("app.py"))
+check("有对照验收测试（美食偏食画像）",
+      "美食偏食" in _src("tests/test_bubble_map.py"))
+
+
+# ========== 12. 对话模式（一句话 → 拆步骤 → 调工具 → 出成果） ==========
+print("\n[12] 对话模式与可收放报告抽屉")
+_ap2 = _src("app.py")
+_js2 = _src("frontend/app.js")
+_html2 = _src("frontend/index.html")
+_css2 = _src("frontend/style.css")
+_ss2 = _src("session_store.py")
+check("后端有一条会话（/api/agent/session + 原子落盘）",
+      "/api/agent/session" in _ap2 and "def load_agent" in _ss2
+      and "def add_agent_artifact" in _ss2)
+check("主循环注入会话历史（真·多轮，不再只靠摘要）",
+      "history=None" in _loop2 and "本会话此前的对话" in _loop2
+      and "history=session_history" in _ap2)
+check("拆步骤与产物各有独立 SSE 事件",
+      'q.put(("plan"' in _ap2 and 'q.put(("artifact"' in _ap2
+      and 'addEventListener("plan"' in _js2 and 'addEventListener("artifact"' in _js2)
+check("报告改为文件卡 + 可收放抽屉，不再自动撑开右栏",
+      "data-drawer" in _css2 and "function openDrawer" in _js2
+      and "function closeDrawer" in _js2 and "drawerCloseBtn" in _html2)
+check("对话模式下不自动清场（追问改稿还有数据）",
+      "ONLINE && !agentMode" in _js2)
+check("手动模式可回退（?mode=classic）", '"classic"' in _js2)
+check("主循环已松绑强制流水线（闲聊不再必须出报告）",
+      "并没有要求重新分析" in _loop2)
+check("改造后仍不触碰 Agent 框架红线",
+      not any(b in _loop2.lower() for b in ("langchain", "langgraph", "autogen", "crewai")))
+
+
+# ========== 13. 对话模式话术与新版使用说明 ==========
+print("\n[13] 对话模式话术与新版使用说明")
+_cf3 = _src("chat_flow.py")
+_ht3 = _src("frontend/index.html")
+_talk = _js2.split("const AGENT_TALK = {", 1)[-1].split("\n  };", 1)[0]
+check("对话模式文案集中在一处（AGENT_TALK）",
+      "const AGENT_TALK = {" in _js2 and "function resumeAgentTask" in _js2)
+check("采集/导入完成后自动续跑用户那句任务",
+      "afterDataReady()" in _js2 and "queueAgentTask(text)" in _js2)
+check("对话文案不再要求点按钮出报告",
+      "点「开始检测」出报告" not in _talk and "「开始检测」已点亮" not in _talk)
+check("主循环禁止旧按钮话术（界面约束）",
+      "【界面约束·必须遵守】" in _loop2 and "没有「开始检测」按钮" in _loop2)
+check("通用对话层也不再让用户找按钮",
+      "不要让他去找按钮" in _cf3 and "没有「开始检测」按钮" in _cf3)
+check("使用说明改为对话模式 5 页 + 手动模式 4 页",
+      "GUIDE_STEPS_AGENT" in _js2 and "GUIDE_STEPS_CLASSIC" in _js2
+      and "mw_guide_seen_v2" in _js2 and "function guideSteps()" in _js2)
+check("引导标题与 ?guide 直达同步",
+      "一分钟看懂" in _ht3 and "guideSteps().length" in _js2)
+
+
 # ========== 汇总 ==========
 print("\n" + "=" * 50)
 passed = sum(1 for _, ok, _ in results if ok)

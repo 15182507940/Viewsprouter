@@ -751,6 +751,30 @@ body {
   padding: 5px 8px;
 }
 
+/* 失败重试 / 评审员：时间线里的轻量提示条，不占步骤计数 */
+.retry-note, .review-note {
+  margin: 6px 0 6px 26px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel, #fff);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  animation: note-in .24s ease-out both;
+}
+.retry-note.failed, .review-note.reject {
+  border-color: #f2c9c5;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.retry-note.recovered, .review-note.pass {
+  border-color: #cfeae4;
+  background: var(--accent-soft);
+  color: #175d54;
+}
+@keyframes note-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
 .timeline-foot {
   margin-top: 6px;
   padding: 9px 12px;
@@ -1246,24 +1270,7 @@ ul.plan li::before {
 .res-meta { display: block; font-size: 10.5px; color: var(--brand, #0f8f7e); margin-top: 4px; }
 .res-open { position: absolute; right: 10px; top: 8px; font-size: 10.5px; color: var(--faint); }
 
-/* ---- 破茧路线：竖线 + 站号，坡度要看得见 ---- */
-ol.route { list-style: none; margin: 6px 0 0; padding: 0; }
-.route-stop { position: relative; padding: 0 0 14px 26px; }
-/* 连接线：从本站圆点往下，最后一站自然断掉 */
-.route-stop:not(:last-child)::before {
-  content: ""; position: absolute; left: 8px; top: 18px; bottom: -2px;
-  width: 2px; border-radius: 1px; background: var(--line);
-}
-.route-h { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
-.route-no {
-  position: absolute; left: 0; top: 1px;
-  width: 17px; height: 17px; line-height: 17px; text-align: center;
-  border-radius: 50%; font-size: 10px; font-weight: 600;
-  color: #fff; background: var(--brand, #0f8f7e);
-}
-.route-name { font-size: 12.5px; color: var(--ink); font-weight: 600; }
-.route-aim { font-size: 10.5px; color: var(--faint); margin: 0 0 7px 0; line-height: 1.5; }
-.route-stop .res-card { margin-bottom: 0; }
+/* ---- 报告资源卡：备选链接（历史兼容，路线块已不再输出） ---- */
 .res-alt { font-size: 11px; color: var(--muted); line-height: 1.9; margin: 4px 0 0; }
 .res-alt b { color: var(--ink); font-weight: 600; }
 .res-alt-a { color: var(--brand, #0f8f7e); text-decoration: none; }
@@ -1995,19 +2002,10 @@ ul.plan li:has(.step) { padding-left: 22px; }
 }
 @keyframes miRipple { to { transform: scale(1); opacity: 0; } }
 
-/* 卡片：只跟手出光，不倾斜——步骤卡和弹窗在手机上会跟着抖 */
+/* 卡片：2026-11-15 按反馈撤掉跟随鼠标的径向反光层。
+   按钮 hover 光晕、浮起 / 按下缩放 / ripple / 对话流光边框等其它动效全部保留。 */
 .glow { position: relative; }
-.glow::after {
-  content: "";
-  position: absolute; inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .25s ease;
-  background: radial-gradient(170px circle at var(--gx, 50%) var(--gy, 50%),
-              rgba(20, 184, 166, .13), rgba(20, 184, 166, 0) 72%);
-}
-.glow.on::after { opacity: 1; }
+.glow::after, .glow.on::after { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .mi, .mi::after, .glow::after { transition: none !important; animation: none !important; }
@@ -2341,3 +2339,196 @@ ul.plan li:has(.step) { padding-left: 22px; }
   box-shadow: var(--shadow);
 }
 .split-tip[hidden] { display: none; }
+
+/* 「📂 钥匙」结果浮层：后端打开目录成功但窗口常被浏览器盖住，必须给可见反馈 */
+.key-toast{position:fixed;right:18px;bottom:18px;z-index:2147483647;
+  width:min(360px,calc(100vw - 36px));box-sizing:border-box;
+  background:#fff;border:1px solid #cfeae4;border-left:3px solid #0f8f7e;border-radius:10px;
+  box-shadow:0 12px 36px rgba(15,23,42,.22);padding:12px 14px 13px;
+  font-family:"PingFang SC","Microsoft YaHei",sans-serif;animation:keyToastIn .22s ease}
+.key-toast.err{border-color:#f3d7a4;border-left-color:#b45309}
+@keyframes keyToastIn{from{transform:translateY(8px)}to{transform:none}}
+.key-toast-h{display:flex;align-items:center;justify-content:space-between;
+  font-size:13.5px;font-weight:600;color:#0f172a}
+.key-toast-x{border:none;background:transparent;color:#94a3b8;font-size:18px;line-height:1;
+  cursor:pointer;padding:0 2px}
+.key-toast-x:hover{color:#0f172a}
+.key-toast-p{font-size:12px;color:#64748b;line-height:1.65;margin:6px 0 9px}
+.key-toast-row{display:flex;gap:6px}
+.key-toast-path{flex:1;min-width:0;font-size:11.5px;color:#334155;background:#f6f8fb;
+  border:1px solid #e5eaf0;border-radius:6px;padding:5px 7px;font-family:Consolas,monospace}
+.key-toast-cp{flex:none;font-size:11.5px;color:#fff;background:#0f8f7e;border:none;
+  border-radius:6px;padding:5px 9px;cursor:pointer}
+.key-toast-cp:hover{background:#0c7a6c}
+@media (prefers-reduced-motion:reduce){.key-toast{animation:none}}
+
+/* 钥匙管理面板：在软件里查看 / 更换 key，不再让用户翻资源管理器。
+   与锁死遮罩同为最高层级，但 DOM 更靠后，未解锁时也能压在遮罩之上。
+   入场只做位移、不碰 opacity —— 动画不推进时面板依然清晰可见。 */
+.key-panel{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;
+  justify-content:center;padding:20px;font-family:"PingFang SC","Microsoft YaHei",sans-serif}
+.key-panel[hidden]{display:none}
+.key-panel-mask{position:absolute;inset:0;background:rgba(15,23,42,.55)}
+.key-panel-card{position:relative;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;
+  background:#fff;border:1px solid #e5eaf0;border-radius:16px;
+  box-shadow:0 28px 70px rgba(15,23,42,.32);animation:keyPanelIn .22s ease}
+@keyframes keyPanelIn{from{transform:translateY(12px)}to{transform:none}}
+.key-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  padding:22px 24px 16px;border-bottom:1px solid #eef1f4}
+.key-panel-eyebrow{font-size:11px;letter-spacing:.14em;color:#0f8f7e;font-weight:600;margin-bottom:7px}
+.key-panel-head h2{margin:0 0 6px;font-size:20px;color:#0f172a;font-weight:600}
+.key-panel-head p{margin:0;font-size:12.5px;color:#94a3b8;line-height:1.6}
+.key-panel-x{flex:none;width:30px;height:30px;border:none;border-radius:50%;background:#f1f5f9;
+  color:#64748b;font-size:19px;line-height:1;cursor:pointer}
+.key-panel-x:hover{background:#e2e8f0;color:#0f172a}
+.key-panel-body{padding:18px 24px 24px}
+
+.key-state{display:flex;align-items:center;gap:11px;padding:12px 14px;border-radius:10px;
+  background:#e8f5f0;border:1px solid #cfeae4}
+.key-state.is-off{background:#fffbeb;border-color:#fde3a7}
+.key-state-dot{flex:none;width:9px;height:9px;border-radius:50%;background:#0f8f7e;
+  box-shadow:0 0 0 4px rgba(15,143,126,.13)}
+.key-state.is-off .key-state-dot{background:#d9970d;box-shadow:0 0 0 4px rgba(217,151,13,.13)}
+.key-state-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.key-state-txt b{font-size:13.5px;color:#0f172a;font-weight:600}
+.key-state-txt span{font-size:11.5px;color:#64748b;line-height:1.5}
+.key-state-refresh{flex:none;width:26px;height:26px;border:1px solid #cfeae4;border-radius:7px;
+  background:#fff;color:#0f8f7e;font-size:14px;cursor:pointer;line-height:1}
+.key-state-refresh:hover{background:#f1faf7}
+
+.key-grid{margin:14px 0 18px;border:1px solid #eef1f4;border-radius:10px;overflow:hidden}
+.key-row{display:flex;align-items:flex-start;gap:10px;padding:10px 13px;
+  border-bottom:1px solid #f1f5f9;font-size:12.5px;line-height:1.6}
+.key-row:last-child{border-bottom:none}
+.key-row>span{flex:none;width:68px;color:#94a3b8}
+.key-row code,.key-row b{min-width:0;flex:1;color:#334155;font-weight:500}
+.key-row code{font-family:Consolas,monospace;font-size:12px}
+.key-row .key-path{word-break:break-all;background:#f6f8fb;border:1px solid #eef1f4;
+  border-radius:5px;padding:3px 6px;color:#475569}
+
+.key-section{margin-bottom:16px}
+.key-section>label{display:block;font-size:13px;font-weight:600;color:#0f172a;margin-bottom:8px}
+.key-input-row{display:flex;gap:7px}
+.key-input-row input{flex:1;min-width:0;padding:9px 11px;border:1px solid #d7dee7;border-radius:8px;
+  font-size:13px;font-family:Consolas,monospace;color:#0f172a;background:#fff;outline:none}
+.key-input-row input:focus{border-color:#0f8f7e;box-shadow:0 0 0 3px rgba(15,143,126,.12)}
+.key-ghost,.key-primary,.key-danger{flex:none;padding:9px 13px;border-radius:8px;font-size:12.5px;
+  cursor:pointer;white-space:nowrap;font-family:inherit}
+.key-ghost{border:1px solid #d7dee7;background:#fff;color:#475569}
+.key-ghost:hover{background:#f6f8fb;border-color:#b9c5d2}
+.key-primary{border:1px solid #0f8f7e;background:#0f8f7e;color:#fff;font-weight:600}
+.key-primary:hover{background:#0c7a6c}
+.key-primary:disabled,.key-ghost:disabled{opacity:.55;cursor:not-allowed}
+.key-msg{min-height:18px;margin-top:7px;font-size:12px;line-height:1.6;color:#b45309}
+.key-msg.ok{color:#0f8f7e}
+.key-hint{margin:2px 0 0;font-size:11.5px;color:#94a3b8;line-height:1.7}
+.key-actions{display:flex;flex-wrap:wrap;gap:7px;padding-top:14px;border-top:1px solid #eef1f4}
+.key-advanced{margin-top:14px;font-size:12px;color:#64748b}
+.key-advanced summary{cursor:pointer;user-select:none;color:#94a3b8}
+.key-advanced p{margin:9px 0;font-size:11.5px;line-height:1.7;color:#94a3b8}
+.key-danger{border:1px solid #f3c9c5;background:#fff;color:#c0392b}
+.key-danger:hover{background:#fdf3f2}
+@media (max-width:560px){
+  .key-panel{padding:10px;align-items:flex-start}
+  .key-panel-card{max-height:94vh}
+  .key-panel-head,.key-panel-body{padding-left:16px;padding-right:16px}
+  .key-input-row{flex-wrap:wrap}
+  .key-input-row input{flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){.key-panel-card{animation:none}}
+
+/* ============================================================
+   对话模式（data-agent="on"）：一个对话框 + 右侧可收放报告抽屉
+   放在文件末尾，用同等/更高优先级覆盖 .app[data-phase] 的老显隐规则；
+   data-drawer 由产物卡点击切换，检测完成不再自动撑开右栏。
+   ============================================================ */
+.app[data-agent="on"] .side-col,
+.app[data-agent="on"] .gutter[data-edge="side"],
+.app[data-agent="on"] .hsplit,
+.app[data-agent="on"] .gutter[data-edge="report"] { display:none !important; }
+/* 执行过程栏不整体删：保留进度条（抓资源的 1–2 分钟里它最要紧），
+   但把栏头与步骤列表藏掉，整栏压成「只有进度条时才有高度」的一条。 */
+.app[data-agent="on"] .timeline-pane{
+  display:flex !important;flex:0 0 auto !important;min-height:0 !important;
+  height:auto;padding:0;border:none;border-radius:0;
+  background:transparent;box-shadow:none;overflow:visible;
+}
+.app[data-agent="on"] .timeline-pane .col-head,
+.app[data-agent="on"] .timeline-pane .timeline{display:none !important}
+.app[data-agent="on"] .cprog{margin:0 0 10px}
+.app[data-agent="on"] .center-col { flex:1 1 auto; }
+.app[data-agent="on"] .chat-pane { flex:1 1 auto; }
+.app[data-agent="on"] .report-col { display:none; }
+.app[data-agent="on"][data-drawer="open"] .report-col {
+  display:flex; flex:0 0 var(--report-w,42%);
+  animation:drawerIn .26s ease-out;
+}
+@keyframes drawerIn{from{transform:translateX(20px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  .app[data-agent="on"][data-drawer="open"] .report-col{animation:none}
+}
+.drawer-handle{
+  flex:0 0 34px;margin-left:6px;
+  border:1px solid var(--line);border-radius:var(--radius);
+  background:var(--card);color:var(--accent);
+  font-family:inherit;font-size:12px;line-height:1.4;
+  writing-mode:vertical-rl;letter-spacing:.08em;
+  cursor:pointer;box-shadow:var(--shadow-sm);
+}
+.drawer-handle:hover{border-color:var(--accent);background:var(--accent-soft)}
+.drawer-handle[hidden]{display:none}
+.drawer-close{margin-left:auto}
+.app[data-agent="off"] .drawer-close{display:none}
+.app:not([data-agent="on"]) .drawer-handle{display:none}
+
+/* 对话流里的三类卡片：计划 / 步骤 / 产物 */
+.chat-log .agent-card{
+  margin:10px 0 10px 44px;max-width:min(560px,92%);
+  background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius-sm);box-shadow:var(--shadow-sm);
+  padding:12px 14px;font-size:13px;
+}
+.chat-log .agent-card.ac-plan{border-left:3px solid var(--violet)}
+.chat-log .agent-card.ac-artifact{border-left:3px solid var(--accent);cursor:pointer}
+.chat-log .agent-card.ac-artifact:hover{border-color:var(--accent);background:var(--accent-soft)}
+.chat-log .agent-card.ac-action{border-left:3px solid var(--warn)}
+.chat-log .ac-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.chat-log .ac-badge{
+  flex:0 0 auto;font-size:11px;padding:2px 8px;border-radius:99em;
+  background:var(--bg-2);color:var(--muted);border:1px solid var(--line);
+}
+.chat-log .ac-title{font-weight:600;color:var(--text)}
+.chat-log .ac-sub{font-size:12px;color:var(--muted);margin-left:auto}
+.chat-log .ac-list{margin:0;padding-left:18px;color:var(--text-2);line-height:1.9}
+.chat-log .ac-foot{margin-top:8px;font-size:11.5px;color:var(--faint)}
+.chat-log .ac-file{
+  flex:0 0 34px;height:42px;border:1px solid var(--line-strong);border-radius:5px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:10px;font-family:var(--mono);color:var(--accent);background:var(--bg-2);
+}
+.chat-log .ac-row{display:flex;align-items:center;gap:12px}
+.chat-log .ac-row-main{flex:1;min-width:0}
+.chat-log .ac-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.chat-log .ac-btn{
+  border:1px solid var(--line-strong);background:#fff;color:var(--text-2);
+  border-radius:7px;padding:5px 11px;font-size:12px;font-family:inherit;cursor:pointer;
+}
+.chat-log .ac-btn:hover{border-color:var(--accent);color:var(--accent)}
+.chat-log .agent-step{
+  margin:6px 0 6px 44px;max-width:min(560px,92%);
+  font-size:12px;color:var(--muted);
+  border-left:2px solid var(--line-strong);padding:2px 0 2px 10px;
+}
+.chat-log .agent-step summary{cursor:pointer;list-style:none}
+.chat-log .agent-step summary::-webkit-details-marker{display:none}
+.chat-log .agent-step .st-ok{color:var(--accent)}
+.chat-log .agent-step .st-meta{color:var(--faint);margin-left:6px}
+.chat-log .agent-step .st-detail{
+  margin-top:6px;padding:8px 10px;background:var(--bg-2);border-radius:7px;
+  font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-all;
+  color:var(--text-2);
+}
+.chat-log .retry-note,.chat-log .review-note,.chat-log .timeline-foot{
+  margin:6px 0 6px 44px;font-size:12px;
+}
+#newSessionBtn[hidden]{display:none}

@@ -52,7 +52,7 @@
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px;">
         <button type="button" id="aiKeyOpenFolder"
                 style="flex-shrink:0;padding:7px 14px;border:1px solid #d1d5db;border-radius:6px;cursor:pointer;
-                       background:#fff;color:#374151;font-size:12.5px;">📂 打开钥匙目录</button>
+                       background:#fff;color:#374151;font-size:12.5px;">🔑 钥匙管理</button>
         <button type="button" id="aiKeyReload"
                 style="flex-shrink:0;padding:7px 14px;border:1px solid #0f8f7e;border-radius:6px;cursor:pointer;
                        background:#fff;color:#0f8f7e;font-size:12.5px;font-weight:600;">↻ 我已放好，重新检测</button>
@@ -63,7 +63,7 @@
         <summary style="cursor:pointer;user-select:none;">手动放钥匙文件的步骤（适合批量部署）</summary>
         <div style="background:#f6f8fb;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;
                     font-size:13px;line-height:1.9;color:#374151;margin-top:8px;">
-          点上面的「📂 打开钥匙目录」，把
+          点上面的「🔑 钥匙管理」，把
           <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">minibuddy\key.env.example</code>
           复制进去，改名为 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">key.env</code>，
           用记事本把 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">DEEPSEEK_API_KEY=</code>
@@ -97,8 +97,10 @@
         <button type="button" class="guide-open desk-btn" id="deskBtn" hidden
                 title="在桌面创建一个打开本产品的快捷方式">桌面图标</button>
         <button type="button" class="guide-open" id="keyFolderBtn"
-                title="打开本机钥匙目录（%APPDATA%\Viewsprouter）">📂 钥匙</button>
+                title="查看 / 更换 API 钥匙">🔑 钥匙</button>
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
+        <button type="button" class="guide-open" id="modeToggleBtn"
+                title="对话模式：一句话交给 Agent 拆步骤、调工具、出成果；可切回旧三栏手动模式">▦ 手动模式</button>
         <div class="layout-wrap">
           <button type="button" class="guide-open" id="layoutBtn" title="自由调整各个板块的大小"
                   aria-expanded="false" aria-controls="layoutMenu">▦ 布局</button>
@@ -204,6 +206,8 @@
           <div class="col-head">
             <h2>对话</h2>
             <span class="col-sub" id="intakeHint">了解你现在的状态和目标</span>
+            <button type="button" class="ghost-btn" id="newSessionBtn"
+                    title="清空本次对话，重新开始（不会删除已生成的报告）">新对话</button>
           </div>
           <div class="chat-log" id="chatLog"></div>
           <div class="quick-replies" id="quickReplies"></div>
@@ -235,6 +239,8 @@
                   title="弹出独立窗口，可拖到第二块屏幕">独立窗口</button>
           <button type="button" id="downloadWordBtn" class="ghost-btn" disabled>Word 版</button>
           <button type="button" id="downloadBtn" class="ghost-btn" disabled>下载</button>
+          <button type="button" id="drawerCloseBtn" class="ghost-btn drawer-close"
+                  title="收起报告栏，回到对话（报告不会消失）">收起 ›</button>
         </div>
         <div class="report-area" id="reportArea">
           <div class="report-empty">
@@ -243,6 +249,10 @@
           </div>
         </div>
       </section>
+
+      <!-- 对话模式下右栏收起后留的一条细把手：点一下把报告放出来 -->
+      <button type="button" class="drawer-handle" id="drawerHandle" hidden
+              title="放出报告栏">报告 <span id="drawerHandleName"></span> ‹</button>
     </main>
   </div>
 
@@ -321,7 +331,7 @@
         <span class="guide-step-no" id="guideStepNo">1 / 5</span>
         <button type="button" class="guide-x" id="guideClose" aria-label="关闭使用说明">×</button>
       </div>
-      <div class="modal-title" id="guideTitle">先花一分钟，看清这里怎么用</div>
+      <div class="modal-title" id="guideTitle">一分钟看懂：一句话交给 Agent</div>
       <div class="guide-body" id="guideBody"></div>
       <div class="guide-foot">
         <div class="guide-foot-left">
@@ -380,6 +390,63 @@
       <div class="modal-actions">
         <button type="button" class="modal-btn ghost" id="cleanNo">取消</button>
         <button type="button" class="modal-btn danger" id="cleanYes">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 钥匙管理：在软件里查看 / 更换 key，替代原来的「打开文件夹」。
+       z-index 与锁死遮罩同级但 DOM 更靠后，所以未解锁时也能压在遮罩之上。 -->
+  <div id="keyPanel" class="key-panel" hidden>
+    <div class="key-panel-mask" data-key-close></div>
+    <div class="key-panel-card" role="dialog" aria-modal="true" aria-labelledby="keyPanelTitle">
+      <div class="key-panel-head">
+        <div>
+          <div class="key-panel-eyebrow">VIEWSPROUTER · 本机钥匙</div>
+          <h2 id="keyPanelTitle">API 钥匙管理</h2>
+          <p>钥匙只存在你这台电脑，不会随安装包分发给任何人。</p>
+        </div>
+        <button type="button" class="key-panel-x" data-key-close aria-label="关闭">×</button>
+      </div>
+
+      <div class="key-panel-body">
+        <div class="key-state" id="keyState">
+          <span class="key-state-dot" id="keyStateDot"></span>
+          <div class="key-state-txt">
+            <b id="keyStateTitle">正在读取钥匙状态…</b>
+            <span id="keyStateSub">请稍候</span>
+          </div>
+          <button type="button" class="key-state-refresh" id="keyRefreshBtn" title="重新读取">↻</button>
+        </div>
+
+        <div class="key-grid">
+          <div class="key-row"><span>当前钥匙</span><code id="keyMasked">—</code></div>
+          <div class="key-row"><span>来源</span><b id="keySource">—</b></div>
+          <div class="key-row"><span>存放位置</span><code id="keyPath" class="key-path">—</code></div>
+        </div>
+
+        <div class="key-section">
+          <label for="keyNewInput">更换钥匙</label>
+          <div class="key-input-row">
+            <input id="keyNewInput" type="password" autocomplete="off" spellcheck="false"
+                   placeholder="sk-…（platform.deepseek.com 申请）">
+            <button type="button" id="keyToggleShow" class="key-ghost" title="显示 / 隐藏">显示</button>
+            <button type="button" id="keySaveBtn" class="key-primary">验证并保存</button>
+          </div>
+          <div id="keySaveMsg" class="key-msg" role="status"></div>
+          <p class="key-hint">新钥匙会先经 DeepSeek 真实验证，通过才写入本机并立即生效；验证失败不会改动现有钥匙。</p>
+        </div>
+
+        <div class="key-actions">
+          <button type="button" id="keyReloadBtn" class="key-ghost">↻ 重新检测本机文件</button>
+          <button type="button" id="keyOpenFolderBtn" class="key-ghost">📂 打开所在文件夹</button>
+          <button type="button" id="keyCopyPathBtn" class="key-ghost">复制路径</button>
+        </div>
+
+        <details class="key-advanced">
+          <summary>高级操作</summary>
+          <p>移除后软件会回到「没有接入 API」的启动检查页，需要重新填钥匙才能使用。</p>
+          <button type="button" id="keyClearBtn" class="key-danger">移除本机钥匙</button>
+        </details>
       </div>
     </div>
   </div>

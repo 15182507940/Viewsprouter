@@ -29,6 +29,11 @@ def resolve(base, name, allow_subdir=False):
     if raw.startswith("/") or (len(raw) > 1 and raw[1] == ":"):
         raise SandboxError(f"只接受相对文件名，收到的是绝对路径：{raw}")
 
+    # Windows / POSIX 文件名非法字符。rid 这类由参数拼出来的名字尤其要挡，
+    # 否则 open() 会抛 OSError，界面上只显示一句看不懂的「写入失败」。
+    if any(ch in raw for ch in '<>:"|?*\r\n\t'):
+        raise SandboxError(f"文件名含非法字符：{raw}")
+
     parts = [p for p in raw.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):
         raise SandboxError(f"路径不能跳出工作区：{raw}")
@@ -48,3 +53,18 @@ def check(base, name, allow_subdir=False):
         return resolve(base, name, allow_subdir=allow_subdir), ""
     except SandboxError as e:
         return None, f"{e}（只允许写到工作区目录内）"
+
+
+def guard_many(base, names, allow_subdir=False):
+    """一次校验一组同源文件名（例如同一 rid 派生出的 .html / -poster.html / .json）。
+
+    返回 ({"键": 绝对路径}, 错误文案)。只要有一个不合法就整体不落盘，
+    避免「长报告写成功了、海报写到别处去」这种半截状态。
+    """
+    out, errs = {}, []
+    for key, name in (names or {}).items():
+        try:
+            out[key] = resolve(base, name, allow_subdir=allow_subdir)
+        except SandboxError as e:
+            errs.append(f"{key}: {e}")
+    return out, "；".join(errs) + ("（只允许写到工作区目录内）" if errs else "")

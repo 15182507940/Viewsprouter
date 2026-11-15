@@ -10,6 +10,235 @@
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  /* 「📂 钥匙」可见反馈。
+     os.startfile 打开的 Explorer 常被浏览器盖住（后台 pythonw 不抢焦点），
+     而原实现成功时零提示、失败只写 btn.title（要悬停才看得见），
+     用户点完毫无变化就会以为「按钮打不开」。这里无论成败都给一条带路径的浮层。 */
+  function showKeyToast(ok, path, msg) {
+    const old = document.getElementById("keyToast");
+    if (old) old.remove();
+    const fallback = "%APPDATA%\\Viewsprouter";
+    const box = document.createElement("div");
+    box.id = "keyToast";
+    box.className = "key-toast" + (ok ? "" : " err");
+
+    const head = document.createElement("div");
+    head.className = "key-toast-h";
+    const title = document.createElement("span");
+    title.textContent = ok ? "已在本机打开钥匙目录" : "没能自动打开";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "key-toast-x";
+    close.setAttribute("aria-label", "关闭");
+    close.textContent = "×";
+    close.onclick = () => box.remove();
+    head.appendChild(title);
+    head.appendChild(close);
+
+    const tip = document.createElement("div");
+    tip.className = "key-toast-p";
+    tip.textContent = ok
+      ? "窗口可能被浏览器挡住了，看一眼任务栏的资源管理器图标；也可以按 Win + R 粘贴下面路径回车。"
+      : (msg || "连不上后端") + " 可以按 Win + R 粘贴下面路径回车手动打开。";
+
+    const row = document.createElement("div");
+    row.className = "key-toast-row";
+    const inp = document.createElement("input");
+    inp.className = "key-toast-path";
+    inp.readOnly = true;
+    inp.value = path || fallback;
+    const cp = document.createElement("button");
+    cp.type = "button";
+    cp.className = "key-toast-cp";
+    cp.textContent = "复制路径";
+    cp.onclick = () => {
+      inp.select();
+      try { document.execCommand("copy"); } catch (e) { /* 旧接口失败走 clipboard */ }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(inp.value).catch(() => {});
+      }
+      cp.textContent = "已复制";
+      setTimeout(() => { cp.textContent = "复制路径"; }, 1600);
+    };
+    row.appendChild(inp);
+    row.appendChild(cp);
+
+    box.appendChild(head);
+    box.appendChild(tip);
+    box.appendChild(row);
+    document.body.appendChild(box);
+    setTimeout(() => { if (box.parentNode) box.remove(); }, 12000);
+  }
+
+  /* ================= 钥匙管理面板 =================
+     点「🔑 钥匙」打开软件内的页面：看当前钥匙（脱敏）、换钥匙、重新检测。
+     不再把用户丢进资源管理器；那个降级成面板里的一个次要按钮。
+     后端 /api/key-info 只回脱敏串与路径，页面永远拿不到完整 key。 */
+  const keyPanel = (function () {
+    const panel = $("keyPanel");
+    const noop = { open: function () {}, close: function () {}, refresh: function () {} };
+    if (!panel) return noop;
+
+    const state = $("keyState"), stateTitle = $("keyStateTitle"), stateSub = $("keyStateSub");
+    const masked = $("keyMasked"), source = $("keySource"), pathEl = $("keyPath");
+    const input = $("keyNewInput"), saveBtn = $("keySaveBtn"), saveMsg = $("keySaveMsg");
+    const toggleBtn = $("keyToggleShow");
+    let currentPath = "";
+
+    function setMsg(text, ok) {
+      saveMsg.textContent = text || "";
+      saveMsg.className = "key-msg" + (ok ? " ok" : "");
+    }
+
+    async function refresh() {
+      try {
+        const r = await fetch(API + "/api/key-info", { cache: "no-store" });
+        const d = await r.json();
+        if (!d || !d.ok) throw new Error("bad response");
+        currentPath = d.key_path || d.key_path_hint || "";
+        masked.textContent = d.masked || "未配置";
+        source.textContent = d.source || "—";
+        pathEl.textContent = currentPath || "—";
+        const ready = !!d.ai_ready;
+        state.classList.toggle("is-off", !ready);
+        stateTitle.textContent = d.mock ? "本地演示模式（无需钥匙）"
+          : (ready ? "已接入，功能可用" : "还没有钥匙，功能已锁定");
+        stateSub.textContent = ready
+          ? "钥匙只保存在这台电脑，页面上不会显示完整内容"
+          : "在下面粘贴 DeepSeek key 即可激活";
+      } catch (e) {
+        // 后端还是旧进程时没有 /api/key-info：退到老接口 /api/ai-status，
+        // 至少把「有没有钥匙」显示出来，并提示重启一次才能看脱敏信息。
+        try {
+          const r2 = await fetch(API + "/api/ai-status", { cache: "no-store" });
+          const d2 = await r2.json();
+          const ready = !!(d2 && d2.ai_ready);
+          state.classList.toggle("is-off", !ready);
+          stateTitle.textContent = ready ? "已接入，功能可用" : "还没有钥匙，功能已锁定";
+          stateSub.textContent = "重启一次软件后，这里会显示脱敏钥匙与存放路径";
+          masked.textContent = "重启后可见";
+          source.textContent = "本机钥匙文件";
+          pathEl.textContent = (d2 && d2.key_path_hint) || "%APPDATA%\\Viewsprouter\\key.env";
+          currentPath = pathEl.textContent;
+        } catch (e2) {
+          state.classList.add("is-off");
+          stateTitle.textContent = "连不上本机服务";
+          stateSub.textContent = "请确认软件是由 启动.vbs / 启动.bat 打开的";
+          masked.textContent = "—";
+          source.textContent = "—";
+          pathEl.textContent = "%APPDATA%\\Viewsprouter\\key.env";
+          currentPath = pathEl.textContent;
+        }
+      }
+    }
+
+    function open() {
+      panel.hidden = false;
+      setMsg("");
+      input.value = "";
+      input.type = "password";
+      toggleBtn.textContent = "显示";
+      refresh();
+    }
+    function close() { panel.hidden = true; }
+
+    panel.addEventListener("click", (e) => {
+      if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-key-close")) close();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (!panel.hidden && e.key === "Escape") { e.preventDefault(); close(); }
+    });
+    $("keyRefreshBtn").addEventListener("click", refresh);
+    toggleBtn.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      toggleBtn.textContent = show ? "隐藏" : "显示";
+    });
+
+    async function save() {
+      const key = input.value.trim();
+      if (!key) { setMsg("请先粘贴新的 API key"); input.focus(); return; }
+      saveBtn.disabled = true;
+      setMsg("正在向 DeepSeek 验证…（几秒钟）");
+      try {
+        const r = await fetch(API + "/api/activate-key", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key }),
+        });
+        const d = await r.json().catch(() => null);
+        if (r.ok && d && d.ok && d.ai_ready) {
+          setMsg("验证通过，已保存并生效", true);
+          input.value = "";
+          await refresh();
+          // 原本是锁死页时，刷新整页让启动检查重新判定并解锁
+          if ($("aiLockOverlay")) setTimeout(() => location.reload(), 900);
+        } else {
+          setMsg((d && d.message) || "验证未通过，原有钥匙未改动");
+        }
+      } catch (e) {
+        setMsg("连不上本机服务，请确认软件正常启动");
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+    saveBtn.addEventListener("click", save);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); save(); }
+    });
+
+    $("keyReloadBtn").addEventListener("click", async () => {
+      setMsg("正在重新检测本机钥匙文件…");
+      try {
+        const r = await fetch(API + "/api/reload-key", { method: "POST" });
+        const d = await r.json().catch(() => null);
+        setMsg((d && d.message) || "检测完成", !!(d && d.ai_ready));
+        await refresh();
+        if (d && d.ai_ready && $("aiLockOverlay")) setTimeout(() => location.reload(), 900);
+      } catch (e) { setMsg("连不上本机服务"); }
+    });
+
+    $("keyOpenFolderBtn").addEventListener("click", async () => {
+      const fallback = "%APPDATA%\\Viewsprouter";
+      try {
+        const r = await fetch(API + "/api/open-key-folder", { method: "POST" });
+        const d = await r.json().catch(() => null);
+        showKeyToast(!!(d && d.ok), (d && d.path) || currentPath || fallback,
+                     (d && d.message) || "");
+      } catch (e) { showKeyToast(false, currentPath || fallback, "连不上后端"); }
+    });
+
+    $("keyCopyPathBtn").addEventListener("click", (e) => {
+      const text = currentPath || pathEl.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      const b = e.currentTarget, old = b.textContent;
+      b.textContent = "已复制";
+      setTimeout(() => { b.textContent = old; }, 1600);
+    });
+
+    $("keyClearBtn").addEventListener("click", async () => {
+      if (!window.confirm("确定移除这台电脑上的 API 钥匙吗？移除后会回到启动检查页，需要重新填钥匙。")) return;
+      try {
+        const r = await fetch(API + "/api/clear-key", { method: "POST" });
+        const d = await r.json().catch(() => null);
+        if (!r.ok || !d || !d.ok) {
+          setMsg((d && d.message) || "移除失败：后端未更新，请重启软件后重试");
+          return;
+        }
+        setMsg(d.message || "已移除", true);
+        await refresh();
+        setTimeout(() => location.reload(), 900);
+      } catch (e) { setMsg("连不上本机服务"); }
+    });
+
+    // 投屏 / 直达：地址后加 #key 即可直接打开面板
+    if (location.hash === "#key") open();
+    window.addEventListener("hashchange", () => { if (location.hash === "#key") open(); });
+
+    return { open: open, close: close, refresh: refresh };
+  })();
+
   const el = {
     chatLog: $("chatLog"), identityInput: $("identityInput"), startBtn: $("startBtn"),
     timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
@@ -81,7 +310,9 @@
       window.addEventListener("keydown", (e) => {
         if (unlocked) return;
         const t = e.target;
-        const inForm = !!(t && (t.id === "aiKeyInput" || t.id === "aiKeySubmit" ||
+        // 钥匙管理面板打开时，回车提交 / Esc 关闭不能被启动检查拦掉
+        const inKeyPanel = !!(t && t.closest && t.closest("#keyPanel"));
+        const inForm = inKeyPanel || !!(t && (t.id === "aiKeyInput" || t.id === "aiKeySubmit" ||
                                 t.id === "aiKeyOpenFolder" || t.id === "aiKeyReload"));
         if (!inForm && (e.key === "Escape" || e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
@@ -124,18 +355,12 @@
       });
     }
 
-    /* ---- 弹窗内「📂 打开钥匙目录」：借后端打开本机文件夹 ---- */
+    /* ---- 弹窗内「🔑 钥匙管理」：锁死态也要能在软件里换 key ----
+       旧实现在这里调了 setMsg，但那个函数定义在下面的 if 块里、作用域够不着，
+       一走失败分支就抛 ReferenceError，表现就是「点了没反应」。整段去掉。 */
     const openFolderBtn = $("aiKeyOpenFolder");
     if (openFolderBtn) {
-      openFolderBtn.addEventListener("click", async () => {
-        openFolderBtn.disabled = true;
-        try {
-          const r = await fetch(API + "/api/open-key-folder", { method: "POST" });
-          const d = await r.json().catch(() => null);
-          if (!d || !d.ok) setMsg((d && d.message) || "打开失败，请手动前往 %APPDATA%\\Viewsprouter");
-        } catch (e) { /* 打不开也不阻塞激活主流程 */ }
-        openFolderBtn.disabled = false;
-      });
+      openFolderBtn.addEventListener("click", () => keyPanel.open());
     }
 
     /* ---- 弹窗内「填 key 激活」：先验证再解锁，失败留在锁死页 ---- */
@@ -189,24 +414,11 @@
       .catch(() => {});                // 后端没连上：同样保持锁死
   })();
 
-  /* ================= 主界面「📂 钥匙」按钮 =================
-     借后端打开本机钥匙目录：查看/手动编辑 key.env、排查「明明配了却没解锁」。
-     掉线时把失败原因写在按钮 title 上，不弹窗打断。 */
+  /* ================= 主界面「🔑 钥匙」按钮 =================
+     打开软件内的钥匙管理面板：看当前钥匙、换 key、重新检测。
+     不再只是开一个常被浏览器盖住的资源管理器窗口。 */
   if (el.keyFolderBtn) {
-    el.keyFolderBtn.addEventListener("click", async () => {
-      const btn = el.keyFolderBtn;
-      btn.disabled = true;
-      const old = btn.title;
-      try {
-        const r = await fetch(API + "/api/open-key-folder", { method: "POST" });
-        const d = await r.json().catch(() => null);
-        if (d && !d.ok) btn.title = d.message || "打开失败";
-      } catch (e) {
-        btn.title = "连不上后端，无法打开钥匙目录";
-      }
-      btn.disabled = false;
-      setTimeout(() => { btn.title = old; }, 4000);
-    });
+    el.keyFolderBtn.addEventListener("click", () => keyPanel.open());
   }
 
   /* ================= 桌面快捷方式 =================
@@ -289,6 +501,250 @@
     if (!appEl) return;
     appEl.setAttribute("data-phase", p);
     if (p !== "done") exitReportFocus();   // 重新开跑时退出「只看报告」，否则左右栏被藏着
+  }
+
+  /* ================= 对话模式：一条会话 + 可收放报告抽屉 =================
+     不重写三栏，只加一层壳：data-agent="on" 时左栏与执行过程栏收起、对话占满；
+     报告栏由 data-drawer 控制，只有点对话里的产物卡才放出，可随时收起。
+     ?mode=classic 或右上角按钮可退回旧三栏，出问题随时能演示原路径。 */
+  const _modeQ = new URLSearchParams(location.search).get("mode");
+  let agentMode = _modeQ === "classic" ? false
+    : _modeQ === "agent" ? true
+      : (function () {
+        try { return localStorage.getItem("vw_agent_mode") !== "classic"; }
+        catch (e) { return true; }
+      })();
+  const agentSessionId = "default";
+  let agentHistory = [];
+  let currentTaskText = "";
+
+  /* ================= 对话模式专用对话逻辑 =================
+     这套界面上没有「开始检测」按钮、左栏也被收起，所以旧三栏那套
+     「了解你两轮 → 点开始检测 → 看右栏」的话术一句都不能漏进来。
+     对话模式下 Agent 会说的话全部集中在这里，改稿只需改这一处。 */
+  const AGENT_TALK = {
+    greeting:
+      "你好，我是 Viewsprouter。说一句你想看什么就行——比如「帮我看看最近是不是一直在刷美食，想换点别的」。\n\n" +
+      "我会自己拆成几步、逐步调工具，最后把报告做成一张文件卡交给你。这里没有「开始检测」按钮，也不用你去找。",
+    needData: (t) =>
+      `收到「${t}」。不过本机还没有观看记录，我先等你采集一次 B站或抖音。\n\n` +
+      "采集一结束，我会自动接着这句话往下跑，不用你再说一遍、也不用点任何按钮。",
+    actionTitle: "先采集一次观看记录",
+    actionSub: "采集完我会自动接着你刚才那句继续，不用再说一遍、也不用点按钮。",
+    collected: "采集完成，数据已经在本机了。我接着你刚才那句继续：先拆步骤，再一步步读记录、算指标、出报告。",
+    imported: "记录已导入。我接着你刚才那句继续分析，结果会以文件卡的形式出现在这条对话里。",
+    resumed: (t) => `数据到位。接着你刚才的「${t}」，我开始跑了。`,
+    running: "收到。我先看这一步要拆成哪几件事，再一步步调工具，过程和结果都贴在这条对话里。",
+    noData: "还没有观看记录。先在下面这张卡里采集一次，采完我会自动接着刚才那句继续，不用点「开始检测」。",
+    restorePending: "上次那轮还在后台跑，我在这儿等它落地；报告生成后会自动以文件卡接回这条对话，不用重新发起，也不用点任何按钮。",
+    disconnected: "连接中断了，但后台还在跑这一轮；报告落盘后会自动以文件卡接回这条对话，不用重新发起。若反复中断，退出后重新双击打开软件即可。",
+    backendDown:
+      "后端连不上，这一句没有真正开跑，也没有生成新报告。\n\n" +
+      "· 常见原因：那个黑色控制台窗口被关掉了\n" +
+      "· 处理：把软件退出后重新双击打开一次，然后直接在这条对话里再说一句就好。\n\n" +
+      "我不会用演示数据顶替你采集的记录。",
+    backendDownShort: "后端没连上，这一句没能执行。重新打开软件后在这条对话里再说一次就好，不用找按钮。",
+    taskRejected: (s) => `任务没提交上去（HTTP ${s}）。这一轮没有产出，直接在对话里再说一句重试即可。`,
+    done: (n, s) =>
+      `做完了（${n} 步 · ${s}s）。报告在下面的文件卡里，点开就从右侧放出预览；` +
+      "想改就接着说「换个角度再来一版」「多给点抖音的资源」。",
+    restoreSession: "接着上次：这些是之前生成的报告，点卡片就能在右侧打开。",
+    modeOn: "已切到对话模式：直接说一句话，我来拆步骤、调工具，把报告做成文件卡给你。",
+    modeOff: "已切回手动模式：左栏选数据源、点「开始检测」，报告仍在右栏。",
+    newSession: "新对话已开始。说一句你想看什么，我来判断该调哪些工具。",
+    busy: "上一轮还在执行，等它跑完再发下一句。",
+    busyNew: "还在执行，等这一轮跑完再开新对话。",
+    hintIdle: "一句话，它自己拆步骤、调工具、出成果",
+    hintRunning: "正在执行，步骤会实时贴进对话",
+    hintDone: "已完成，可继续对话",
+    placeholder: "说一句话，比如：帮我看看最近是不是一直在刷美食…",
+    placeholderDone: "接着说，比如「多给点抖音的资源」「换个角度再来一版」…",
+  };
+
+  /* 采集/导入完成后自动续跑用户那句话：对话模式不该让用户再点一次「继续」。
+     pendingAgentTask 只在「说了话但还没数据」这段窗口里存在。 */
+  let pendingAgentTask = "";
+  function queueAgentTask(t) {
+    pendingAgentTask = String(t || "").trim();
+    currentTaskText = pendingAgentTask;
+  }
+  async function resumeAgentTask() {
+    if (!agentMode || !pendingAgentTask || !dataReady || running) return false;
+    const t = pendingAgentTask;
+    pendingAgentTask = "";
+    currentTaskText = t;
+    pushMsg("agent", AGENT_TALK.resumed(t));
+    await runLive();
+    return true;
+  }
+  function afterDataReady() {
+    if (agentMode && pendingAgentTask) setTimeout(() => resumeAgentTask(), 650);
+  }
+
+  function setDrawer(open, rid) {
+    if (!appEl) return;
+    appEl.setAttribute("data-drawer", open ? "open" : "closed");
+    const h = $("drawerHandle");
+    if (h) h.hidden = open || !agentMode || !lastReportId;
+    if (rid) {
+      const n = $("drawerHandleName");
+      if (n) n.textContent = "· " + String(rid).slice(0, 10);
+    }
+    if (open) exitReportFocus();
+  }
+  function openDrawer(rid) {
+    if (rid) showReport(rid);
+    if (agentMode) setDrawer(true, rid);
+  }
+  function closeDrawer() { if (agentMode) setDrawer(false); }
+
+  function applyMode() {
+    if (!appEl) return;
+    appEl.setAttribute("data-agent", agentMode ? "on" : "off");
+    const b = $("modeToggleBtn");
+    if (b) {
+      b.textContent = agentMode ? "▦ 手动模式" : "◧ 对话模式";
+      b.title = agentMode ? "切回旧三栏手动模式" : "切到对话模式：一句话交给 Agent";
+    }
+    const ns = $("newSessionBtn");
+    if (ns) ns.hidden = !agentMode;
+    if (el.intakeHint) el.intakeHint.textContent = agentMode
+      ? AGENT_TALK.hintIdle : "了解你现在的状态和目标";
+    if (el.identityInput) el.identityInput.placeholder = agentMode
+      ? AGENT_TALK.placeholder
+      : "说说你的情况，或者随时提问…也可以让我导出 Word / Excel";
+    if (el.startHint && agentMode) el.startHint.textContent = analyzed ? AGENT_TALK.hintDone : AGENT_TALK.hintIdle;
+    if (agentMode) setDrawer(appEl.getAttribute("data-drawer") === "open", lastReportId || "");
+    else {
+      appEl.setAttribute("data-drawer", "open");
+      const h = $("drawerHandle"); if (h) h.hidden = true;
+    }
+    try { localStorage.setItem("vw_agent_mode", agentMode ? "agent" : "classic"); }
+    catch (e) { /* 无痕模式忽略 */ }
+  }
+
+  /* 对话流里的卡片（计划 / 步骤 / 产物 / 动作），全部用 DOM API 拼，不拼 HTML 字符串 */
+  function _acNode(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = String(text);
+    return n;
+  }
+  function _acHead(badge, title, sub) {
+    const h = _acNode("div", "ac-head");
+    h.appendChild(_acNode("span", "ac-badge", badge));
+    h.appendChild(_acNode("span", "ac-title", title));
+    if (sub) h.appendChild(_acNode("span", "ac-sub", sub));
+    return h;
+  }
+  function pushCard(kind, p, noScroll) {
+    p = p || {};
+    const card = _acNode("div", "agent-card ac-" + kind);
+    if (kind === "plan") {
+      card.appendChild(_acHead("计划", "这一步我打算这么做", (p.steps || []).length + " 步"));
+      const ol = _acNode("ol", "ac-list");
+      (p.steps || []).slice(0, 6).forEach((s) => ol.appendChild(_acNode("li", "", s)));
+      card.appendChild(ol);
+      card.appendChild(_acNode("div", "ac-foot", "实际顺序由每一步的真实结果决定，不是写死的流程"));
+    } else if (kind === "artifact") {
+      const row = _acNode("div", "ac-row");
+      row.appendChild(_acNode("div", "ac-file", "HTML"));
+      const main = _acNode("div", "ac-row-main");
+      main.appendChild(_acNode("div", "ac-title", p.title || "信息茧房检测报告"));
+      main.appendChild(_acNode("div", "ac-sub", p.subtitle || "点击预览"));
+      row.appendChild(main);
+      card.appendChild(row);
+      const acts = _acNode("div", "ac-actions");
+      const open = _acNode("button", "ac-btn", "打开预览 →");
+      open.type = "button";
+      open.onclick = (e) => { e.stopPropagation(); openDrawer(p.rid); };
+      acts.appendChild(open);
+      if (p.word_url) {
+        const w = _acNode("a", "ac-btn", "下载 Word");
+        w.href = p.word_url;
+        w.setAttribute("download", "");
+        w.style.textDecoration = "none";
+        w.onclick = (e) => e.stopPropagation();
+        acts.appendChild(w);
+      }
+      if (p.version) acts.appendChild(_acNode("span", "ac-badge", "v" + p.version));
+      card.appendChild(acts);
+      card.title = "点开右侧报告栏预览 " + (p.rid || "");
+      card.onclick = () => openDrawer(p.rid);
+    } else if (kind === "action") {
+      card.appendChild(_acHead("需要你", p.title || AGENT_TALK.actionTitle, ""));
+      card.appendChild(_acNode("div", "ac-foot", p.subtitle || AGENT_TALK.actionSub));
+      const acts = _acNode("div", "ac-actions");
+      [["采集 B站观看记录", "biliBtn"], ["采集抖音观看记录", "douyinBtn"]].forEach((pair) => {
+        const btn = _acNode("button", "ac-btn", pair[0]);
+        btn.type = "button";
+        btn.onclick = () => { const t = $(pair[1]); if (t) t.click(); };
+        acts.appendChild(btn);
+      });
+      // 采集完成一般会自动续跑；这张按钮只是手动兜底，绝不重复发一句用户气泡
+      const go = _acNode("button", "ac-btn", "我已采集，立即继续 →");
+      go.type = "button";
+      go.onclick = async () => {
+        const ok = await resumeAgentTask();
+        if (!ok) pushMsg("agent", dataReady
+          ? "这一句已经在跑了（或已完成）。想再看点别的，直接说一句新的就行。"
+          : "还没有采集到记录，先点上面的采集按钮，采完我会自动接着跑。");
+      };
+      acts.appendChild(go);
+      card.appendChild(acts);
+    }
+    el.chatLog.appendChild(card);
+    if (!noScroll) el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    return card;
+  }
+  function stepHost() { return agentMode ? el.chatLog : el.timeline; }
+
+  function pushStep(p) {
+    p = p || {};
+    const d = document.createElement("details");
+    d.className = "agent-step";
+    const s = document.createElement("summary");
+    s.appendChild(_acNode("span", "st-ok", "✓ "));
+    s.appendChild(document.createTextNode((p.name || p.tool || "步骤") + " "));
+    s.appendChild(_acNode("span", "st-meta",
+      (p.tool ? "· " + p.tool : "") + (p.ms != null ? " · " + p.ms + "ms" : "")));
+    d.appendChild(s);
+    d.appendChild(_acNode("div", "st-detail",
+      [p.desc, p.summary].filter(Boolean).join("\n") || "（无明细）"));
+    el.chatLog.appendChild(d);
+    el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    return d;
+  }
+
+  {
+    const mb = $("modeToggleBtn");
+    if (mb) mb.addEventListener("click", () => {
+      agentMode = !agentMode;
+      applyMode();
+      pushMsg("agent", agentMode ? AGENT_TALK.modeOn : AGENT_TALK.modeOff);
+      if (!agentMode && guideMask && !guideMask.hidden) { guideIdx = 0; guidePaint(); }
+    });
+    const dc = $("drawerCloseBtn");
+    if (dc) dc.addEventListener("click", closeDrawer);
+    const dh = $("drawerHandle");
+    if (dh) dh.addEventListener("click", () => openDrawer(lastReportId || ""));
+    const ns = $("newSessionBtn");
+    if (ns) ns.addEventListener("click", async () => {
+      if (running) { pushMsg("agent", AGENT_TALK.busyNew); return; }
+      agentHistory = []; currentTaskText = ""; pendingAgentTask = "";
+      el.chatLog.innerHTML = "";
+      closeDrawer();
+      if (ONLINE) {
+        try {
+          await fetch(API + "/api/agent/session", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: agentSessionId, clear: true }),
+          });
+        } catch (e) { /* 清会话失败不挡界面 */ }
+      }
+      pushMsg("agent", AGENT_TALK.newSession);
+      if (el.intakeHint) el.intakeHint.textContent = AGENT_TALK.hintIdle;
+    });
   }
 
   /* ================= 两个交互小工具 =================
@@ -594,6 +1050,11 @@
     // 留着反而让人以为「不点它就不能开始」。
     if (el.skipIntake) el.skipIntake.hidden = true;
     if (!el.startHint) return;
+    if (agentMode) {
+      el.startHint.textContent = running ? AGENT_TALK.hintRunning
+        : analyzed ? AGENT_TALK.hintDone : AGENT_TALK.hintIdle;
+      return;
+    }
     if (running) el.startHint.textContent = "检测进行中…";
     else if (!dataReady) el.startHint.textContent = "先选一个数据来源（采集），再开始检测";
     else if (!spoke) el.startHint.textContent = "可以开始了；想让结论更贴合，也可以先说一句你的情况";
@@ -772,12 +1233,19 @@
         analyzed = false;          // 新的一轮采集，别把上一份报告的「已分析」留着
         updateStartState();
         el.statusText.textContent = "数据就绪";
-        p.textContent = `采集完成：${d.count} 条` + (d.span ? `（${d.span}）` : "") +
-          `。\n\n点「开始检测」出报告。`;
+        const got = `采集完成：${d.count} 条` + (d.span ? `（${d.span}）` : "") + "。";
+        p.textContent = agentMode
+          ? got + "\n\n" + AGENT_TALK.collected
+          : got + "\n\n点「开始检测」出报告。";
         cprogDone("B站采集完成", `${d.count} 条` + (d.span ? ` · ${d.span}` : ""));
-        pushMsg("agent", el.startBtn.disabled
-          ? "采集完成，数据已存在本机；准备好后点「开始检测」。"
-          : "「开始检测」已点亮，点它出报告 🎉");
+        if (agentMode) {
+          // 对话模式：自动接着用户刚才那句任务跑，不再让用户找按钮
+          afterDataReady();
+        } else {
+          pushMsg("agent", el.startBtn.disabled
+            ? "采集完成，数据已存在本机；准备好后点「开始检测」。"
+            : "「开始检测」已点亮，点它出报告 🎉");
+        }
         return;
       }
       if (d.need_login) {
@@ -1091,7 +1559,7 @@
       dyQrPh.textContent =
         "没有收到抖音的二维码。\n\n" +
         "通常是浏览器里还没装「Viewsprouter 数据采集助手」：\n" +
-        "点左栏「安装浏览器插件」→ 解压 → 扩展页加载已解压的文件夹 → 刷新抖音页重试。\n\n" +
+        "安装浏览器插件（解压后在扩展页加载已解压的文件夹）→ 刷新抖音页重试。\n\n" +
         "已经装了就关掉抖音标签页，重新点一次「抖音」。";
     }
   }
@@ -1366,8 +1834,11 @@
       `${sourceLabel || "导入"}成功：${importStats(d)}。` +
       (d.category_preview && d.category_preview.length ? `\n分类：${d.category_preview.join("、")}` : "") +
       warn +
-      "\n\n点「开始检测」出报告；想让结论更贴合你，也可以先在对话里说一句现在的状态。");
+      (agentMode
+        ? "\n\n" + AGENT_TALK.imported
+        : "\n\n点「开始检测」出报告；想让结论更贴合你，也可以先在对话里说一句现在的状态。"));
     updateStartState();
+    afterDataReady();   // 对话模式：导完记录自动接着刚才那句跑（手动模式内部直接 return）
   }
 
   if (el.skipIntake) {
@@ -1462,13 +1933,36 @@
   };
 
   /* 把检测前对话里用户说过的话压成任务原话，交给主循环自行理解 */
+  /* 对话模式：一句话直接进主循环，不再先「了解你」问诊、再另起一个任务 */
+  async function agentSend(text) {
+    pushMsg("user", text);
+    agentHistory.push({ role: "user", content: text });
+    currentTaskText = text;
+    if (running) { pushMsg("agent", AGENT_TALK.busy); return; }
+    if (!dataReady) {
+      // 记住这一句：采集一完成就自动续跑，不让用户再说一遍或找按钮
+      queueAgentTask(text);
+      const brief = text.length > 24 ? text.slice(0, 24) + "…" : text;
+      pushMsg("agent", AGENT_TALK.needData(brief));
+      pushCard("action", {});
+      return;
+    }
+    pendingAgentTask = "";
+    await runLive();
+  }
+
   function buildTaskText() {
+    if (agentMode && currentTaskText) return currentTaskText;
     const said = intakeHistory.filter((m) => m.role === "user").map((m) => m.content);
     return said.slice(-3).join("；");
   }
 
   /* 把检测前的对话压成一句「用户自述」，写进报告与画像 */
   function buildIdentity() {
+    if (agentMode) {
+      const said = agentHistory.filter((m) => m.role === "user").map((m) => m.content);
+      return said.length ? "用户自述：" + said.slice(-3).join("；") : "匿名用户";
+    }
     if (!intakeAnswers.length) return skippedIntake ? "匿名用户（跳过自述）" : "匿名用户";
     const parts = [];
     if (intakeAnswers[0]) parts.push(`现状自评：${intakeAnswers[0]}`);
@@ -1477,15 +1971,101 @@
     return parts.join("；");
   }
 
+  /* ============ 长任务兜底：报告落盘后自动接回 ============
+     search_resources 这一步要联网抓十几个方向，期间后端不推任何 step 事件，
+     进度条停在 64% 看着像死机；用户一刷新，SSE 断了，界面回到起点，
+     但后台线程其实还在跑，报告仍会生成。这里做两件事：
+       ① 等待期间持续更新文案与百分比，让人知道没死、别刷新
+       ② 报告一旦落盘（/api/reports 查到新文件）就自动接回显示，刷新也不白跑 */
+  let reportWatchTimer = null;
+
+  function stopReportWatch() {
+    if (reportWatchTimer) { clearInterval(reportWatchTimer); reportWatchTimer = null; }
+  }
+
+  function clearPendingTask() {
+    try { sessionStorage.removeItem("mb_pending"); } catch (e) {}
+  }
+
+  function startReportWatch(startedAt, recovering) {
+    stopReportWatch();
+    let ticks = 0;
+    const tick = async () => {
+      ticks++;
+      const sec = ticks * 5;
+      // 前四步由 step_end 自己报进度；从第五步（联网抓资源）起才接管文案
+      const onHunt = recovering || parseInt(el.stepCount.textContent, 10) >= 4;
+      if (el.cprog && !el.cprog.hidden && onHunt && !el.cprog.classList.contains("is-error")) {
+        cprogSet(Math.min(88, 64 + Math.floor(sec / 3)),
+                 recovering
+                   ? `上次检测还在后台跑 · 已等待 ${sec} 秒，报告出来会自动显示`
+                   : `正在联网抓破茧资源 · 已等待 ${sec} 秒（约 1–2 分钟，请勿刷新）`,
+                 recovering ? "正在接回上次的检测" : "正在执行任务");
+      }
+      if (ticks > 120) { stopReportWatch(); clearPendingTask(); return; }  // 最多守 10 分钟
+      try {
+        const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+        const fresh = ((d && d.items) || []).find((x) => (x.mtime || 0) >= startedAt);
+        if (!fresh || !fresh.rid) return;
+        stopReportWatch();
+        clearPendingTask();
+        // SSE 还连着就等 done 事件按原流程收尾；只有断线/刷新才由这里接回
+        if (!recovering || lastReportId === fresh.rid) return;
+        if (agentMode) {
+          lastReportId = fresh.rid;
+          pushCard("artifact", {
+            rid: fresh.rid, title: "信息茧房检测报告",
+            subtitle: "已自动接回 · 点击预览",
+            word_url: "/api/report/" + fresh.rid + ".docx",
+          });
+          const h = $("drawerHandle"); if (h) h.hidden = false;
+        } else {
+          showReport(fresh.rid);
+        }
+        loadReportHistory(fresh.rid);
+        cprogDone("检测完成", "报告已生成，已自动接回显示");
+        pushMsg("agent", agentMode
+          ? "上次的检测已经跑完，报告卡已贴回对话，点开就能在右侧看。"
+          : "上次的检测已经跑完，报告已自动接回显示。");
+        analyzed = true;
+        if (el.sendBtn) el.sendBtn.disabled = false;
+        setRunning(false);
+        setPhase("done");
+        el.startHint.textContent = "已完成，可以就报告提问";
+      } catch (e) { /* 后端忙，下一拍再试 */ }
+    };
+    reportWatchTimer = setInterval(tick, 5000);
+    tick();
+  }
+
+  function restorePendingReport() {
+    if (!ONLINE) return;
+    let p = null;
+    try { p = JSON.parse(sessionStorage.getItem("mb_pending") || "null"); } catch (e) { return; }
+    if (!p || !p.startedAt) return;
+    if (Date.now() / 1000 - p.startedAt > 15 * 60) { clearPendingTask(); return; }
+    cprogShow("正在接回上次的检测", agentMode
+      ? "报告会以文件卡接回，不用重新发起" : "报告生成后会自动显示，请勿重复点「开始检测」");
+    pushMsg("agent", agentMode ? AGENT_TALK.restorePending
+      : "检测到上次未完成的检测：后台仍在跑，报告生成后会自动接回显示，不用重新点开始。");
+    startReportWatch(p.startedAt, true);
+  }
+
   /* ================= LIVE 模式（SSE 接后端） ================= */
   async function runLive() {
     if (running) return;
-    if (!dataReady) { pushMsg("agent", "先选一个数据来源（左栏），再点「开始检测」。"); return; }
+    stopReportWatch();
+    clearPendingTask();          // 用户主动重开：取消上一次的「自动接回」
+    if (!dataReady) {
+      pushMsg("agent", agentMode ? AGENT_TALK.noData
+        : "先选一个数据来源（左栏），再点「开始检测」。");
+      return;
+    }
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
     setPhase("running");
     chatHistory = [];
     const identity = buildIdentity();
-    el.timeline.innerHTML = "";
+    if (!agentMode) el.timeline.innerHTML = "";
     el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
     el.downloadBtn.disabled = true;
     if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
@@ -1493,8 +2073,10 @@
     el.stepCount.textContent = "0 步";
     cprogShow("正在执行任务", "任务已提交，等第一步结果…");
     const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录" };
-    pushMsg("agent", `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
-    el.startHint.textContent = "检测进行中…";
+    pushMsg("agent", agentMode
+      ? `${AGENT_TALK.running}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。`
+      : `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
+    el.startHint.textContent = agentMode ? AGENT_TALK.hintRunning : "检测进行中…";
 
     let resp;
     try {
@@ -1505,9 +2087,10 @@
           // 检测前对话的完整往返（含 AI 回复）：报告要逐条回应这里提出的问题和要求。
           // 以前只发 buildTaskText() 拼的最后 3 句用户原话，多轮上下文和 AI 的
           // 追问澄清全丢——这就是「报告跟我的对话基本没关联」的根因之一。
-          dialog: intakeHistory.slice(-16),
+          dialog: (agentMode ? agentHistory : intakeHistory).slice(-16),
           // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
           days: biliDays,
+          session_id: agentSessionId,
         }),
       });
     } catch (e) {
@@ -1515,6 +2098,18 @@
       // 关键：用户已经采集了真实数据时，绝不能悄悄拿「写死的演示数据」顶上去。
       // 那样右栏会渲染出一份每次都一模一样的报告，看起来像「缓存」或「筛选没生效」，
       // 实际是后端根本没连上 —— 这一条坑过很多次。
+      if (agentMode) {
+        // 对话模式：没有按钮可点，指引必须落在「重新打开软件 + 再说一句」
+        cprogError("后端没连上，这一句没有执行", "重新打开软件后在这条对话里再说一次");
+        el.reportArea.innerHTML =
+          '<div class="report-empty"><p><b>后端没连上，这一轮没有生成新报告。</b><br>' +
+          '右侧若还显示报告，那是上一次的结果。</p></div>';
+        el.downloadBtn.disabled = true;
+        if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
+        el.startHint.textContent = "后端未连接";
+        pushMsg("agent", AGENT_TALK.backendDown);
+        return;
+      }
       if (currentSample === "bilibili" || currentSample === "imported") {
         cprogError("后端没连上，报告没有更新",
           "双击 minibuddy\\run.bat 重新启动后端，再点一次「开始检测」");
@@ -1536,24 +2131,58 @@
     }
     if (!resp.ok) {
       setRunning(false);
-      pushMsg("agent", "任务提交失败（HTTP " + resp.status + "）。这份报告没有更新，右栏是上一次的结果。");
+      pushMsg("agent", agentMode ? AGENT_TALK.taskRejected(resp.status)
+        : "任务提交失败（HTTP " + resp.status + "）。这份报告没有更新，右栏是上一次的结果。");
       return;
     }
     const { task_id } = await resp.json();
+    const startedAt = Math.floor(Date.now() / 1000) - 2;
+    try { sessionStorage.setItem("mb_pending", JSON.stringify({ task_id, startedAt })); } catch (e) {}
+    startReportWatch(startedAt, false);   // 长步骤的进度文案 + 刷新后接回的依据
 
     const es = new EventSource(API + "/api/stream/" + task_id);
     let stepCount = 0, t0 = performance.now();
+    let lastArtifactRid = "";
 
     es.addEventListener("step_end", (ev) => {
       const d = JSON.parse(ev.data);
       stepCount++;
       const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
-      const s = addStep(name, d.tool, desc);
-      s.setState("done", d.duration_ms + "ms");
-      if (d.args) s.addData("参数 " + d.args, "args");   // 任务书要求：调用了什么
-      if (d.summary) s.addData(d.summary);
+      if (agentMode) {
+        // 对话模式下执行过程不再另开一栏：每一步折成对话流里的一行，点开看明细
+        if (d.tool !== "planner") {
+          pushStep({ name: name, tool: d.tool,
+                     desc: d.args ? "参数 " + d.args : desc,
+                     summary: d.summary, ms: d.duration_ms });
+        }
+      } else {
+        const s = addStep(name, d.tool, desc);
+        s.setState("done", d.duration_ms + "ms");
+        if (d.args) s.addData("参数 " + d.args, "args");   // 任务书要求：调用了什么
+        if (d.summary) s.addData(d.summary);
+      }
       el.stepCount.textContent = stepCount + " 步";
       cprogSet(Math.min(93, 8 + stepCount * 14), name + " · " + (d.tool || ""), "正在执行任务");
+    });
+
+    /* 拆步骤：planner 给的步骤概览长成一张计划卡（仅展示，不锁定执行顺序） */
+    es.addEventListener("plan", (ev) => {
+      if (!agentMode) return;
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (d.steps && d.steps.length) pushCard("plan", d);
+    });
+
+    /* 产物卡：make_report 成功即推，但绝不自动撑开右栏——由用户点开才预览 */
+    es.addEventListener("artifact", (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (!d.rid) return;
+      lastArtifactRid = d.rid;
+      lastReportId = d.rid;
+      pushCard("artifact", d);
+      const h = $("drawerHandle");
+      if (h && agentMode) h.hidden = false;
     });
 
     // 后端提示（如时间范围无法裁剪、数据源无观看时间等）
@@ -1562,6 +2191,38 @@
         const d = JSON.parse(ev.data);
         if (d.message) pushMsg("agent", d.message);
       } catch (e) {}
+    });
+
+    // 失败重试：中间态也要看得见（任务书「执行过程可见」+ 加分项「失败重试」）
+    es.addEventListener("retry", (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) {}
+      const note = document.createElement("div");
+      note.className = "retry-note " + (d.phase || "failed");
+      const label = d.phase === "recovered" ? "✓ 重试后成功"
+        : d.phase === "redo" ? "↻ 已修正参数，再试一次"
+        : "⚠ 第 " + (d.attempt || 1) + " 次尝试失败";
+      note.textContent = label + (d.message ? " · " + d.message : "");
+      stepHost().appendChild(note);
+      stepHost().scrollTop = stepHost().scrollHeight;
+      if (d.phase === "failed") {
+        pushMsg("agent", `工具 ${d.tool || ""} 执行失败：${d.message || ""}。错误已回灌给模型，它会自己修参数再试一次。`);
+      }
+    });
+
+    // 多智能体协作：独立评审员对刚生成的报告做一次自审
+    es.addEventListener("review", (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) {}
+      const note = document.createElement("div");
+      note.className = "review-note " + (d.pass ? "pass" : "reject");
+      note.textContent = (d.pass ? "✓ 评审员：通过" : "↺ 评审员：打回重做")
+        + (d.note ? " · " + d.note : "");
+      stepHost().appendChild(note);
+      stepHost().scrollTop = stepHost().scrollHeight;
+      if (!d.pass && (d.issues || []).length) {
+        pushMsg("agent", "评审意见：" + d.issues.join("；"));
+      }
     });
 
     // 危险操作：Agent 停下来等用户点同意/取消
@@ -1580,38 +2241,62 @@
     });
 
     es.addEventListener("done", async (ev) => {
+      stopReportWatch();
+      clearPendingTask();
       const d = JSON.parse(ev.data);
       es.close();
       const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
       const foot = document.createElement("div");
       foot.className = "timeline-foot";
       foot.textContent = `✅ 完成：${stepCount} 步 · ${elapsed}s · ${d.summary || ""}`;
-      el.timeline.appendChild(foot);
-      pushMsg("agent", `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
+      stepHost().appendChild(foot);
+      pushMsg("agent", agentMode
+        ? AGENT_TALK.done(stepCount, elapsed)
+        : `检测完成（${stepCount} 步 · ${elapsed}s）。报告已在右侧生成，可下载离线查看。`);
       cprogDone("检测完成", `${stepCount} 步 · ${elapsed}s，报告已生成`);
       analyzed = true; el.sendBtn.disabled = false;
       if (d.report_id) {
-        showReport(d.report_id);
         loadReportHistory(d.report_id);   // 顺手刷新「历史报告」下拉，方便和上一份对比
+        if (agentMode) {
+          // 产物卡由 artifact 事件负责；老后端没推事件时补一张，保证一定有东西可点
+          if (lastArtifactRid !== d.report_id) {
+            lastReportId = d.report_id;
+            pushCard("artifact", {
+              rid: d.report_id, title: "信息茧房检测报告",
+              subtitle: "7 节 · 点击预览",
+              word_url: "/api/report/" + d.report_id + ".docx",
+            });
+            const h = $("drawerHandle"); if (h) h.hidden = false;
+          }
+        } else {
+          showReport(d.report_id);
+        }
       } else {
         el.reportArea.innerHTML = `<div class="report-empty"><p>${d.summary || "完成"}</p></div>`;
       }
       setRunning(false);
       setPhase("done");
-      el.startHint.textContent = "已完成，可以就报告提问";
-      el.identityInput.placeholder = "就报告结果自由提问…";
+      el.startHint.textContent = agentMode ? AGENT_TALK.hintDone : "已完成，可以就报告提问";
+      el.identityInput.placeholder = agentMode
+        ? AGENT_TALK.placeholderDone
+        : "就报告结果自由提问…";
+      if (el.intakeHint && agentMode) el.intakeHint.textContent = AGENT_TALK.hintDone;
 
       // 【一次采集 → 一份报告 → 立刻清场】（用户 10-27 定）
       // 原始记录只服务这一次分析：报告一出来就删掉，按钮全部回到初始态。
       // 为什么必须「立刻删 + 复位」：数据留着会先弹一次「覆盖上次数据」的确认框，
       // 而且上一轮残留的 dataReady / active / 进度条会把下一次采集卡住——
       // 表现就是「再点采集，好像什么都没采到」。
-      if (ONLINE && (currentSample === "bilibili" || currentSample === "imported")) {
+      // 对话模式下不清场：追问改稿还要用这一次的原始数据，删了下一轮就没得分析。
+      // 旧三栏手动模式仍保持「一次采集 → 一份报告 → 立刻清场」的既有规则。
+      if (ONLINE && !agentMode && (currentSample === "bilibili" || currentSample === "imported")) {
         await autoCleanupAfterReport();
       }
     });
 
     es.addEventListener("failed", (ev) => {
+      stopReportWatch();
+      clearPendingTask();
       es.close();
       let msg = "检测未完成";
       try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
@@ -1625,7 +2310,15 @@
 
     es.addEventListener("error", () => {
       es.close();
-      if (running) { pushMsg("agent", "连接中断，已返回已有结果。"); cprogError("连接中断", "已返回已有结果，可重试", { retry: () => runLive() }); setRunning(false); }
+      // 后端任务线程不会随 SSE 断掉：切成「自动接回」模式，报告落盘后照样显示
+      stopReportWatch();
+      startReportWatch(startedAt, true);
+      if (running) {
+        pushMsg("agent", agentMode ? AGENT_TALK.disconnected
+          : "连接中断，但后台仍在跑这次检测；报告生成后会自动显示，不用重新点开始。若反复中断，可双击 minibuddy\\启动.vbs 重启服务。");
+        cprogError("连接中断", "后台仍在生成报告，出来会自动接回显示", { retry: () => runLive() });
+        setRunning(false);
+      }
     });
   }
 
@@ -2005,11 +2698,19 @@
     2: ["想少刷一点", "想刷到的东西真能用上", "想少刷又能学到东西"],
   };
 
+  /* 对话模式下快捷芯片换成「一句话」示例，点击直接进主循环；
+     手动模式仍用原来的「了解你」两轮问诊短语。 */
+  const AGENT_QUICK = [
+    "帮我看看最近是不是一直在刷美食，想换点别的",
+    "分析一下我的信息茧房，出一份报告",
+    "我几点最容易刷进去？是不是老在看同一个人",
+  ];
   function renderQuick() {
     const box = el.quickReplies;
     if (!box) return;
     const n = intakeAnswers.length;
-    const items = n >= 2 ? [] : (QUICK[n + 1] || []);
+    const items = agentMode ? AGENT_QUICK
+      : (n >= 2 ? [] : (QUICK[n + 1] || []));
     box.innerHTML = "";
     items.forEach((t) => {
       const b = document.createElement("button");
@@ -2017,6 +2718,7 @@
       b.className = "quick-chip";
       b.textContent = t;
       b.addEventListener("click", () => {
+        if (agentMode) { agentSend(t); return; }
         if (intakeBusy) return;
         pushMsg("user", t);
         sendIntake(t);
@@ -2273,6 +2975,8 @@
     const text = el.identityInput.value.trim();
     if (!text) return;
     el.identityInput.value = "";
+    // 对话模式：这一句就是任务本身，直接交给主循环拆步骤、调工具、出成果
+    if (agentMode) { agentSend(text); return; }
     // 检测前的「了解你」对话不能靠 data-phase 判断：
     // 报告生成后、或者刷新页面恢复上次报告时，phase 会被置成 "done"，
     // 而重新采集并不会把它改回 "intake"。于是第二轮采集之后，用户说的
@@ -2385,25 +3089,106 @@
   // 调试用：?phase=running / ?phase=done 可直接预览对应布局
   const _ph = _q.get("phase");
   setPhase(["intake", "running", "done"].includes(_ph) ? _ph : "intake");
+  applyMode();
   updateStartState();
+
+  /* 刷新后把这条会话的产物卡接回来：报告文件还在本机，不需要重跑检测 */
+  async function restoreAgentSession() {
+    if (!ONLINE || !agentMode) return;
+    try {
+      const d = await fetch(API + "/api/agent/session?session_id=" + encodeURIComponent(agentSessionId),
+        { cache: "no-store" }).then((r) => r.json());
+      const arts = (d && d.artifacts) || [];
+      if (!arts.length) return;
+      pushMsg("agent", AGENT_TALK.restoreSession);
+      arts.slice(-3).forEach((a) => pushCard("artifact", {
+        rid: a.rid, title: a.title || "信息茧房检测报告",
+        subtitle: a.subtitle || (a.at || "") + " · 点击预览",
+        word_url: a.word_url, version: a.version,
+      }, true));
+      if (d.last_rid) {
+        lastReportId = d.last_rid;
+        const h = $("drawerHandle"); if (h) h.hidden = false;
+      }
+      el.chatLog.scrollTop = el.chatLog.scrollHeight;
+    } catch (e) { /* 会话恢复失败不影响首屏 */ }
+  }
   // 刻意不在启动时读 /api/data-status，也不自动导入本机残留文件：
   // 上一版这么做过，结果后端留着上次采集的 1785 条旧记录，
   // 用户刚打开页面、什么都没采，按钮就亮了，还可能拿旧数据出报告。
   // 规则改成硬性的：dataReady 只能由用户**这一次**主动采集/导入置 true。
   // 采集前的 discardPreviousData() 会先把旧记录清掉，所以本次检测不会混进旧数据。
-  // 首屏就把用户拉进对话：先聊现状，再聊目标
-  pushMsg("agent", INTAKE.greeting);
+  // 对话模式首屏就是「一句话」入口；手动模式保留原来的「先聊现状，再聊目标」
+  pushMsg("agent", agentMode ? AGENT_TALK.greeting : INTAKE.greeting);
   renderQuick();
   el.identityInput.focus();
+  restoreAgentSession();
 
   /* ================= 新手引导（使用说明） =================
-     第一次进来的人不知道「数据从哪来、三栏各看什么、报告怎么读」，
-     所以做成一次性的分步说明：讲清三步操作 + 界面分区，关掉后不再自动弹，
-     随时可以从右上角「? 使用说明」重新打开。
+     默认对话模式：讲清「说一句话 → 计划卡 → 步骤行 → 文件卡 → 右栏收放 → 追问改稿」，
+     不再提「选数据源 / 点开始检测 / 看右栏」那套旧三栏操作。
+     手动模式仍显示原来的 4 页；关掉后不再自动弹，右上角「? 使用说明」可重开。
      没做成"贴一屏长文"：那种没人读；也没做成悬浮气泡引导：三栏都能拖拽，
      气泡对准的元素一动就跑偏。 */
-  const GUIDE_KEY = "mw_guide_seen";
-  const GUIDE_STEPS = [
+  const GUIDE_KEY = "mw_guide_seen_v2";   // 换 key：改版后的说明至少自动出现一次
+  /* 对话模式（默认）：5 页，全程不出现「开始检测」按钮 */
+  const GUIDE_STEPS_AGENT = [
+    {
+      icon: "💬",
+      title: "一句话就够了",
+      key: "这里<b>没有「开始检测」按钮</b>——把想看的事说一句就行。",
+      points: [
+        "比如「帮我看看最近是不是一直在刷美食，想换点别的」",
+        "我会先给一张计划卡，说清打算分几步",
+        "采集、检测、出报告都在同一条对话里接着做，不用换页面",
+      ],
+      tip: "不想打字就点输入框上方的快捷句，点一下直接开跑。",
+    },
+    {
+      icon: "⚙️",
+      title: "我会自己拆步骤、调工具",
+      key: "<b>计划 → 工具 → 结果回灌</b>，每一步都在这条对话里看得见。",
+      points: [
+        "计划卡：这一步打算做哪几件事（实际顺序由每步的真实结果决定）",
+        "步骤行：调了哪个工具、耗时多少、返回了什么，点开能看明细",
+        "失败会自动重试、必要时请你二次确认，不会假装成功",
+      ],
+    },
+    {
+      icon: "📄",
+      title: "报告是一张文件卡",
+      key: "<b>点卡片才从右侧放出报告</b>，右栏可收起、可再放出。",
+      points: [
+        "报告生成后出现在对话里，不会自动占满屏幕",
+        "点「打开预览 →」右侧滑出；头部「收起 ›」收回，右边留一条细把手",
+        "卡片上可直接下载 Word；刷新页面，文件卡会从本机会话接回",
+      ],
+    },
+    {
+      icon: "📥",
+      title: "数据从哪来 · 钥匙",
+      key: "首次要你自己的 <b>DeepSeek API key</b> 和一次观看记录采集。",
+      points: [
+        "没 key 会锁死：点「🔑 钥匙管理」填自己的 key，真实验证后激活",
+        "说了第一句后，我会给一张「去采集」卡：B站 / 抖音点一下即可",
+        "采集完成会自动接着刚才那句跑，不用再说一遍、也不用点按钮",
+        "B站 / 抖音需浏览器已登录，并允许一次远程调试 <code>edge://inspect</code>",
+      ],
+    },
+    {
+      icon: "🔁",
+      title: "接着聊 · 留了退路",
+      key: "出完报告还能在<b>同一条会话</b>里改，不用从头再来。",
+      points: [
+        "「换个角度再来一版」→ 新报告标 v2，报告下拉可切回旧版对比",
+        "「多给点抖音的资源」「把第二节换个说法」都能接着说",
+        "右上角「✚ 新对话」清空会话；「▦ 手动模式」或 <code>?mode=classic</code> 切回旧三栏（那里才用「开始检测」）",
+      ],
+      tip: "投屏演示用 <code>?guide=1~5</code> 直接翻页；右上角「? 使用说明」随时重看。",
+    },
+  ];
+  /* 手动模式（旧三栏）：保留原来的 4 页，退回旧界面时说明才不会对不上 */
+  const GUIDE_STEPS_CLASSIC = [
     {
       icon: "🎯",
       title: "它是干什么的",
@@ -2446,13 +3231,16 @@
       ],
     },
   ];
+  function guideSteps() { return agentMode ? GUIDE_STEPS_AGENT : GUIDE_STEPS_CLASSIC; }
 
   let guideIdx = 0;
   const guideMask = $("guideMask");
 
   function guidePaint() {
-    const st = GUIDE_STEPS[guideIdx];
-    $("guideStepNo").textContent = (guideIdx + 1) + " / " + GUIDE_STEPS.length;
+    const steps = guideSteps();
+    if (guideIdx >= steps.length) guideIdx = 0;
+    const st = steps[guideIdx];
+    $("guideStepNo").textContent = (guideIdx + 1) + " / " + steps.length;
     $("guideBody").innerHTML =
       '<div class="guide-head">' +
         '<span class="guide-ico">' + st.icon + "</span>" +
@@ -2462,11 +3250,11 @@
       '<ul class="guide-list">' + st.points.map(function (t) { return "<li>" + t + "</li>"; }).join("") + "</ul>" +
       (st.tip ? '<p class="guide-tip">' + st.tip + "</p>" : "");
     $("guideBody").scrollTop = 0;
-    $("guideDots").innerHTML = GUIDE_STEPS.map(function (_, i) {
+    $("guideDots").innerHTML = steps.map(function (_, i) {
       return '<i class="' + (i === guideIdx ? "on" : "") + '"></i>';
     }).join("");
     $("guidePrev").style.visibility = guideIdx === 0 ? "hidden" : "visible";
-    $("guideNext").textContent = guideIdx === GUIDE_STEPS.length - 1 ? "开始使用" : "下一步";
+    $("guideNext").textContent = guideIdx === steps.length - 1 ? "开始使用" : "下一步";
   }
 
   function openGuide() {
@@ -2490,7 +3278,7 @@
       if (guideIdx > 0) { guideIdx--; guidePaint(); }
     });
     $("guideNext").addEventListener("click", function () {
-      if (guideIdx < GUIDE_STEPS.length - 1) { guideIdx++; guidePaint(); }
+      if (guideIdx < guideSteps().length - 1) { guideIdx++; guidePaint(); }
       else closeGuide();
     });
     // 点遮罩关掉（和别处弹窗一致）
@@ -2500,13 +3288,13 @@
     document.addEventListener("keydown", function (e) {
       if (guideMask.hidden) return;
       if (e.key === "Escape") { closeGuide(); return; }
-      if (e.key === "ArrowRight" && guideIdx < GUIDE_STEPS.length - 1) { guideIdx++; guidePaint(); }
+      if (e.key === "ArrowRight" && guideIdx < guideSteps().length - 1) { guideIdx++; guidePaint(); }
       if (e.key === "ArrowLeft" && guideIdx > 0) { guideIdx--; guidePaint(); }
     });
 
     // ?guide=3 直接翻到第 3 页（投屏演示、截图用；不影响正常流程）
     const guideWant = parseInt(_q.get("guide") || "0", 10);
-    if (guideWant >= 1 && guideWant <= GUIDE_STEPS.length) {
+    if (guideWant >= 1 && guideWant <= guideSteps().length) {
       setTimeout(function () { openGuide(); guideIdx = guideWant - 1; guidePaint(); }, 200);
     } else {
       // 首次进入自动展示（投屏/回看报告的链接不打扰）
@@ -2544,6 +3332,9 @@
       el.statusText.textContent = "已恢复上次报告";
     } catch (e) { /* 拉不到就安静跳过，不影响正常检测 */ }
   })();
+
+  // 刷新后若上次检测还没结束，自动等报告落盘并接回显示
+  restorePendingReport();
 
   // 启动时不再自动跑 /api/auto-discover。它会扫描项目目录和「下载」文件夹，
   // 把以前导出的 CSV 自动导入并点亮「开始检测」——等于用旧数据代替了本次采集。

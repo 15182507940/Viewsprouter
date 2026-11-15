@@ -1,0 +1,269 @@
+"""把 Viewsprouter 打成 Windows 目录版 exe（onedir）。
+
+用法（在副本根目录）：
+    _exe_build\\.venv\\Scripts\\python.exe _exe_build\\build_exe.py
+
+产出：
+    _exe_build\\out\\Viewsprouter\\Viewsprouter.exe   ← 整个文件夹发给别人
+
+只读取源码树，不修改源码；构建产物全部留在 _exe_build/ 内。
+安全红线：.env / key.env / .devmode / workspace 运行缓存 / _bak-* / .venv 一律不进包。
+"""
+import io
+import os
+import re
+import sys
+import json
+import shutil
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))          # _exe_build/
+ROOT = os.path.dirname(HERE)                                # 包根
+MB = os.path.join(ROOT, "minibuddy")
+TOOLS = os.path.join(MB, "tools")
+VENV_PY = os.path.join(HERE, ".venv", "Scripts", "python.exe")
+SPEC = os.path.join(HERE, "Viewsprouter.spec")
+# 允许用环境变量换输出目录：旧产物被别的进程占用时，不删不改名，往新目录里打
+OUT = os.path.join(HERE, os.environ.get("BUILD_OUT", "out"))
+WORK = os.path.join(HERE, os.environ.get("BUILD_WORK", "work"))
+MODULES_JSON = os.path.join(HERE, "tools_modules.json")
+
+SKIP_TOOLS = {"__init__", "base", "registry"}
+
+
+def tool_modules():
+    names = []
+    for fn in sorted(os.listdir(TOOLS)):
+        if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        n = fn[:-3]
+        if n in SKIP_TOOLS:
+            continue
+        names.append(n)
+    return names
+
+
+def data_files():
+    """(源绝对路径, 包内相对路径)。只挑发布必需的静态资源。"""
+    out = []
+    frontend = os.path.join(MB, "frontend")
+    for fn in sorted(os.listdir(frontend)):
+        p = os.path.join(frontend, fn)
+        if os.path.isfile(p) and not fn.startswith("."):
+            out.append((p, os.path.join("minibuddy", "frontend")))
+    # 离线种子：只要 *.seed.json。hunt_cache.json / hunt_seen.json 是本机痕迹，绝不外发。
+    ws = os.path.join(MB, "workspace")
+    for fn in sorted(os.listdir(ws)):
+        if fn.endswith(".seed.json"):
+            out.append((os.path.join(ws, fn), os.path.join("minibuddy", "workspace")))
+    # 演示样例（纯 CSV，无密钥）
+    samples = os.path.join(ROOT, "samples")
+    for fn in sorted(os.listdir(samples)):
+        if fn.endswith(".csv"):
+            out.append((os.path.join(samples, fn), "samples"))
+    engine = os.path.join(ROOT, "cpp-engine", "engine.exe")
+    if os.path.isfile(engine):
+        out.append((engine, "cpp-engine"))
+    icon = os.path.join(ROOT, "assets", "icon", "icon-N17.ico")
+    if os.path.isfile(icon):
+        out.append((icon, os.path.join("assets", "icon")))
+    out.append((MODULES_JSON, "."))
+    return out
+
+
+SPEC_TEMPLATE = '''# -*- mode: python ; coding: utf-8 -*-
+# 由 build_exe.py 生成，请勿手工维护。
+import os
+
+PROJECT_ROOT = {root!r}
+MB = {mb!r}
+DATAS = {datas!r}
+HIDDEN = {hidden!r}
+EXCLUDES = {excludes!r}
+ICON = {icon!r}
+ENTRY = {entry!r}
+
+a = Analysis(
+    [ENTRY],
+    pathex=[PROJECT_ROOT, MB, {here!r}],
+    binaries=[],
+    datas=DATAS,
+    hiddenimports=HIDDEN,
+    hookspath=[],
+    hooksconfig={{}},
+    runtime_hooks=[],
+    excludes=EXCLUDES,
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='Viewsprouter',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,                       # 静默启动，日志写用户目录
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=ICON,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name='Viewsprouter',
+)
+'''
+
+START_HERE = """Viewsprouter · 信息破茧  Windows 目录版
+=========================================
+
+【怎么启动】
+  双击 Viewsprouter.exe。等 1~2 秒会自动打开浏览器（127.0.0.1:8000）。
+  启动后没有窗口是正常的：日志写在
+      %LOCALAPPDATA%\\Viewsprouter\\exe\\logs\\backend.log
+  可双击同目录的「查看日志.bat」直接打开。
+  关闭浏览器页面约 3 秒后后端会自动退出。
+  若浏览器没自动打开，手动在地址栏输入 127.0.0.1:8000 即可。
+
+  未签名的 exe 可能被 Windows Defender SmartScreen 拦一次：
+  弹窗时点「更多信息」→「仍要运行」。这不影响程序本身。
+  8000 端口被占用时，可在命令行 set PORT=8011 后再启动 exe。
+
+【对话模式（默认）】
+  打开就是一条对话：说一句话，Agent 自己拆步骤、调工具，最后把报告做成一张文件卡。
+  界面上没有「开始检测」按钮，也不用去左栏选数据源；一句话发出去就由 Agent 接着跑。
+  首次使用若还没有观看记录，对话里会给一张「去采集」卡片，点它采集 B站 / 抖音；
+  采集完成后会自动接着你刚才那句继续，不用再说一遍、也不用点任何按钮。
+  点文件卡才会从右侧放出报告栏；右栏头部「收起 ›」可随时收回去，
+  收起后右边留一条细把手，点一下再放出。刷新页面后文件卡会从本机会话里接回来。
+  报告生成后可以直接接着说「换个角度再来一版」或「多给点抖音的资源」，不用从头走一遍。
+  右上角「▦ 手动模式」可切回旧三栏（左栏选数据源、点开始检测）；
+  在地址后面加 ?mode=classic 也能直接以手动模式打开。
+  应用内「? 使用说明」已改为对话模式 5 页；投屏可用 ?guide=1~5 直接翻页。
+
+【第一次使用必须有自己的钥匙】
+  本程序不带任何 API key。首次打开会显示锁死提示，点「🔑 钥匙管理」
+  填入你自己的 DeepSeek API key 并验证激活即可。
+  钥匙保存在本机 %APPDATA%\\Viewsprouter\\key.env，不会随本文件夹外传，
+  也不会因为覆盖/换版本而丢失。没有 key 时所有功能都是锁定的，这是设计不是故障。
+
+【不要删的东西】
+  _internal\\ 是 Python 运行时和依赖，删了 exe 就打不开；
+  minibuddy\\frontend、cpp-engine\\engine.exe、assets\\ 是页面与指标引擎。
+  整个文件夹整体复制/压缩分发，别只拿 exe。
+
+【技能插件化（加分项现场演示）】
+  把任意 .py 插件放进
+      %LOCALAPPDATA%\\Viewsprouter\\exe\\workspace\\plugins\\
+  重启本程序，启动日志会打印「[工具发现] 外部插件：N 个」，新工具自动出现在
+  模型可用的工具列表里。该目录里已放好「放插件到这里.txt」和「_示例插件.py.txt」，
+  把示例文件名末尾的 .txt 去掉即可当场验证；删掉再重启，工具就消失。
+  整个过程不需要改主程序、也不需要重装。
+
+【数据源】
+  B 站 / 抖音观看记录的读取依赖本机浏览器已登录，并按项目说明开启远程调试；
+  这部分登录态不在本包里，对方需要自己的浏览器与账号。
+  破茧资源来自 B 站公开搜索实时抓取，报告中已标注来源。
+
+【打包来源】
+  本包由 _exe_build\\build_exe.py 从源码树构建，构建脚本和 venv 不在分发目录内。
+  不含 .env / key.env / .devmode / 个人缓存 / 备份目录。
+"""
+
+
+def check_clean(target):
+    """分发安全校验：包里不许出现任何凭据或个人运行痕迹。"""
+    bad = []
+    for base, dirs, files in os.walk(target):
+        dirs[:] = [d for d in dirs if not d.startswith("_bak")]
+        for fn in files:
+            low = fn.lower()
+            if (low == ".env" or low.endswith("key.env") or low == ".devmode"
+                    or low in ("hunt_cache.json", "hunt_seen.json", "up_fans.json",
+                               "douyin_diag.json", "discovered.json", "session.json",
+                               "agent_session.json")
+                    or low.endswith(".pyc") and "__pycache__" in base):
+                bad.append(os.path.join(base, fn))
+        for d in list(dirs):
+            if d.startswith("_bak") or d == "__pycache__" or d == ".venv":
+                bad.append(os.path.join(base, d) + "\\")
+    return bad
+
+
+def main():
+    if not os.path.isfile(VENV_PY):
+        print("缺少构建环境：", VENV_PY)
+        print("请先运行： python -m venv _exe_build\\.venv 并 pip install -r minibuddy\\requirements.txt + pyinstaller")
+        return 1
+
+    names = tool_modules()
+    io.open(MODULES_JSON, "w", encoding="utf-8").write(json.dumps(names, ensure_ascii=False, indent=2))
+    print("[1/5] 工具模块清单：%d 个 → tools_modules.json" % len(names))
+
+    hidden = (["runtime_paths", "app", "sandbox", "session_store",
+               "agent.loop", "agent.reviewer", "tools.base", "tools.registry"]
+              + ["tools." + n for n in names])
+    excludes = ["tkinter", "matplotlib", "numpy", "PIL", "pytest", "IPython",
+                "jupyter", "scipy", "pandas", "PyQt5", "PySide2", "wx"]
+    icon = os.path.join(ROOT, "assets", "icon", "icon-N17.ico")
+    spec_src = SPEC_TEMPLATE.format(
+        root=ROOT, mb=MB, here=HERE, datas=data_files(), hidden=hidden,
+        excludes=excludes, icon=icon if os.path.isfile(icon) else None,
+        entry=os.path.join(HERE, "exe_entry.py"))
+    io.open(SPEC, "w", encoding="utf-8").write(spec_src)
+    print("[2/5] 已生成 spec：", SPEC)
+
+    if os.path.isdir(OUT):
+        # 不批量删除旧产物（安全策略会拦，且留一份便于回滚）：
+        # 直接改名归档，让 PyInstaller 往全新的目录里写。
+        import time
+        prev = OUT + "-prev-" + time.strftime("%Y%m%d-%H%M%S")
+        os.rename(OUT, prev)
+        print("    旧产物已归档：", prev)
+    cmd = [VENV_PY, "-m", "PyInstaller", "--noconfirm", "--clean",
+           "--distpath", OUT, "--workpath", WORK, SPEC]
+    print("[3/5] 开始打包（约 1~3 分钟）…")
+    r = subprocess.run(cmd, cwd=ROOT)
+    if r.returncode != 0:
+        print("打包失败，PyInstaller 退出码：", r.returncode)
+        return r.returncode
+
+    target = os.path.join(OUT, "Viewsprouter")
+    if not os.path.isfile(os.path.join(target, "Viewsprouter.exe")):
+        print("打包结果里找不到 exe：", target)
+        return 2
+
+    io.open(os.path.join(target, "START-HERE.txt"), "w", encoding="utf-8-sig").write(START_HERE)
+    io.open(os.path.join(target, "查看日志.bat"), "w", encoding="gbk").write(
+        '@echo off\r\nstart "" notepad "%LOCALAPPDATA%\\Viewsprouter\\exe\\logs\\backend.log"\r\n')
+    print("[4/5] 已写入 START-HERE.txt / 查看日志.bat")
+
+    bad = check_clean(target)
+    size = sum(os.path.getsize(os.path.join(b, f))
+               for b, _, fs in os.walk(target) for f in fs)
+    print("[5/5] 成品：", target)
+    print("      文件数：%d，体积：%.1f MB" % (
+        sum(len(fs) for _, _, fs in os.walk(target)), size / 1024 / 1024))
+    if bad:
+        print("      ⚠️ 安全校验发现 %d 项：" % len(bad))
+        for p in bad[:20]:
+            print("        ", p)
+        return 3
+    print("      安全校验通过：无 .env / key.env / .devmode / 个人缓存 / 备份目录")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

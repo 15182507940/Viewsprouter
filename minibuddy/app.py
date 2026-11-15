@@ -25,7 +25,9 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify, Response, send_from_directory
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import runtime_paths as P      # 源码树 / exe 冻结包 双兼容的路径垫片
+
+HERE = P.HERE
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +79,7 @@ import auto_discover
 from agent.loop import run as loop_run
 from agent.planner import plan
 import chat_flow
+import session_store
 from tools.read_records import ReadRecords
 from tools.compute_metrics import ComputeMetrics
 from tools.profile_psych import ProfilePsych
@@ -371,7 +374,7 @@ def _write_bili_csv(rows):
     return path
 
 
-app = Flask(__name__, static_folder="frontend", static_url_path="")
+app = Flask(__name__, static_folder=P.FRONTEND, static_url_path="")
 
 
 # ---------------------------------------------------------------------------
@@ -383,8 +386,13 @@ app = Flask(__name__, static_folder="frontend", static_url_path="")
 #   /api/activate-key 锁死弹窗里填 key 激活：先真实验证，通过才写钥匙文件
 #   /api/open-key-folder 打开钥匙目录（锁死态也要能开，否则按钮调不到）
 #   /api/reload-key   手动放好 key.env 后重读钥匙文件，读到就当场解锁
+#   /api/key-info     「钥匙管理」面板的只读状态：脱敏 key / 来源 / 路径
+#   /api/clear-key    面板里的「移除本机钥匙」（锁死态也要能撤销误填的 key）
 # ---------------------------------------------------------------------------
-_GATE_ALLOW = {"/api/ai-status", "/api/alive", "/api/activate-key", "/api/open-key-folder", "/api/reload-key"}
+_GATE_ALLOW = {
+    "/api/ai-status", "/api/alive", "/api/activate-key", "/api/open-key-folder",
+    "/api/reload-key", "/api/key-info", "/api/clear-key",
+}
 
 
 @app.before_request
@@ -533,9 +541,87 @@ def api_reload_key():
     return jsonify({"ok": True, "ai_ready": ready, "message": msg})
 
 
+# ---------------------------------------------------------------------------
+# 「钥匙管理」面板：在软件里查看 / 更换 key，不再让用户去翻资源管理器。
+# 安全底线：任何接口都绝不回显完整 key，只给脱敏串与文件路径。
+# ---------------------------------------------------------------------------
+def _read_key_file_value():
+    """读钥匙文件里 DEEPSEEK_API_KEY= 后面的值，只用于判断来源，绝不外发。"""
+    if not os.path.isfile(KEY_FILE):
+        return ""
+    try:
+        with open(KEY_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if s.startswith("DEEPSEEK_API_KEY") and "=" in s:
+                    return s.split("=", 1)[1].strip().strip('"\'')
+    except (OSError, UnicodeError):
+        pass
+    return ""
+
+
+def _mask_key(k):
+    """只留前缀 + 末 4 位，中间打点。前端永远拿不到完整钥匙。"""
+    if not k:
+        return ""
+    if len(k) <= 10:
+        return k[:3] + "•" * 4
+    return k[:3] + "•" * min(18, len(k) - 7) + k[-4:]
+
+
+@app.route("/api/key-info")
+def api_key_info():
+    """面板数据源：有没有、是哪把（脱敏）、从哪来、存在哪。锁死态也可用。"""
+    k = api_key()
+    file_exists = os.path.isfile(KEY_FILE)
+    file_key = _read_key_file_value()
+    if not k:
+        source = "未配置"
+    elif file_key and file_key == k:
+        source = "本机钥匙文件"
+    else:
+        source = "系统环境变量"
+    return jsonify({
+        "ok": True,
+        "has_key": bool(k),
+        "masked": _mask_key(k),
+        "source": source,
+        "key_path": KEY_FILE,
+        "key_path_hint": r"%APPDATA%\Viewsprouter\key.env",
+        "file_exists": file_exists,
+        "ai_ready": bool(ai_ready() or MOCK_MODE),
+        "mock": bool(MOCK_MODE),
+    })
+
+
+@app.route("/api/clear-key", methods=["POST"])
+def api_clear_key():
+    """移除本机钥匙 → 刷新后回到启动检查。用于换号 / 撤回误填的 key。"""
+    removed = False
+    try:
+        if os.path.isfile(KEY_FILE):
+            os.remove(KEY_FILE)
+            removed = True
+    except OSError as e:
+        return jsonify({"ok": False, "message": "删除失败（%s），可手动删除：%s"
+                        % (e.strerror or e, KEY_FILE)}), 500
+    os.environ.pop("DEEPSEEK_API_KEY", None)
+    return jsonify({
+        "ok": True, "removed": removed,
+        "ai_ready": bool(ai_ready() or MOCK_MODE),
+        "message": ("已移除本机钥匙，刷新页面即可重新激活" if removed
+                    else "本机没有钥匙文件，已清空进程内的钥匙"),
+    })
+
+
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 LAST_RUN = {"task": "", "summary": ""}  # 跨轮记忆：上一轮任务与结果摘要（多轮上下文）
+# 跨会话记忆：启动时把上次落盘的报告上下文 / 上一轮任务摘要恢复回来，
+# 进程重启后用户还能接着问「上次那份报告」。文件损坏时 load() 自己回退成空记忆。
+_SESSION_BOOT = session_store.load()
+chat_contexts.update(_SESSION_BOOT.get("contexts") or {})
+LAST_RUN.update(_SESSION_BOOT.get("last_run") or {})
 PENDING_CONFIRMS = {}  # confirm_id -> {"event": Event, "allow": bool, "message": str}
 CHAT_PENDING = {}      # confirm_id -> {"tool": Tool, "args": dict}（对话里的危险操作）
 CONFIRM_TIMEOUT = 120  # 秒；超时按「取消」处理
@@ -749,7 +835,8 @@ def _extract_asks(dialog):
     return picked
 
 
-def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
+def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
+              session_id="default"):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
@@ -758,6 +845,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
     dialog：检测前的完整对话往返 [{role, content}]（含 AI 回复）。
           报告必须逐条回应用户在这里提出的问题和要求——
           以前这条链路只传一句拼接的「用户任务」，对话上下文到前端就断了。
+    session_id：对话模式下的一条会话 id。历史消息从这里读出并注入主循环，
+          不再只靠前端每轮重传；报告产出也登记成这条会话里的产物卡。
     """
     path = SAMPLES[sample]
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
@@ -798,6 +887,13 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
               if isinstance(d, dict) and str(d.get("content") or "").strip()]
     dialog = dialog[-16:]
     asks = _extract_asks(dialog)
+    # 【对话模式】把这条会话的历史读出来，交给主循环注入 Memory。
+    # 以前只靠 LAST_RUN 里 300 字摘要假装「多轮」，模型其实看不到上一句说了什么。
+    session_id = str(session_id or "default")
+    try:
+        session_history = session_store.load_agent(session_id).get("messages", [])[-12:]
+    except Exception:
+        session_history = []
     if range_note:
         base_task = f"数据范围：{range_note}\n{base_task}"
     # 【对话关联】检测前有对话时，把诉求清单写进任务文本——主循环和所有工具
@@ -822,6 +918,9 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
             "summary": " → ".join(overview[:6]),
             "ok": True, "duration_ms": 0, "data": {"steps": overview},
         }))
+        # 对话模式专用：把「拆步骤」作为一条独立消息推进会话，
+        # 前端据此在对话流里渲染计划卡（step_end 仍保留给旧三栏看）。
+        q.put(("plan", {"steps": overview, "task": user_part[:120]}))
     except Exception:
         pass
 
@@ -853,6 +952,26 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
                 rid = d.get("report_id", "")
                 if rid:
                     report_id = rid
+                    # 【对话模式】报告不是「右栏自动出现的一块 DOM」，而是
+                    # 这条会话里的一张产物卡；登记 + 推事件，由用户点开才预览。
+                    try:
+                        _, version = session_store.add_agent_artifact({
+                            "rid": rid,
+                            "title": "信息茧房检测报告",
+                            "subtitle": "7 节 · 可预览 / 下载 Word",
+                            "url": f"/api/artifact/{rid}.html",
+                            "word_url": f"/api/report/{rid}.docx",
+                            "sections": 7,
+                        }, session_id=session_id)
+                        q.put(("artifact", {
+                            "rid": rid, "version": version,
+                            "title": "信息茧房检测报告",
+                            "subtitle": f"{time.strftime('%H:%M')} 生成 · 7 节 · 点击预览",
+                            "url": f"/api/artifact/{rid}.html",
+                            "word_url": f"/api/report/{rid}.docx",
+                        }))
+                    except Exception as e:
+                        print(f"[会话] 产物卡登记失败（不影响报告本身）：{e}")
         q.put(("step_end", {
             "index": step, "tool": tool_name, "args": _brief_args(args),
             "summary": result.get("summary", ""), "ok": result.get("ok", True),
@@ -860,23 +979,36 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None):
         }))
 
     def on_done(summary, steps):
+        try:
+            arts = session_store.load_agent(session_id).get("artifacts", [])[-3:]
+            session_store.append_agent_message("agent", "完成：" + str(summary or "")[:300],
+                                               session_id=session_id)
+        except Exception:
+            arts = []
         if report_id:
             chat_contexts[report_id] = dict(ctx)
-            q.put(("done", {"summary": summary, "steps": steps, "report_id": report_id}))
+            q.put(("done", {"summary": summary, "steps": steps,
+                            "report_id": report_id, "artifacts": arts}))
         else:
             # 对话类任务（answer_user）没有报告，也正常完成：前端只展示文字结果
-            q.put(("done", {"summary": summary, "steps": steps}))
+            q.put(("done", {"summary": summary, "steps": steps, "artifacts": arts}))
         LAST_RUN["task"] = base_task
         LAST_RUN["summary"] = (summary or "")[:300]
+        session_store.save(chat_contexts, LAST_RUN)
 
     try:
         result = loop_run(
             task=task_text, identity=identity_full,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
-            dialog=dialog, asks=asks,
+            dialog=dialog, asks=asks, history=session_history,
             on_confirm=lambda msg: _ask_confirm(
                 msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
             ),
+            on_retry=lambda step, tool, args, msg, attempt, phase: q.put(("retry", {
+                "index": step, "tool": tool, "args": _brief_args(args),
+                "message": msg, "attempt": attempt, "phase": phase,
+            })),
+            on_review=lambda verdict: q.put(("review", verdict)),
         )
         # 致命错误（数据不可用/步数用尽）→ 当作失败；对话类任务正常结束
         if result.get("fatal"):
@@ -999,8 +1131,53 @@ def create_task():
         days = int(data.get("days") or 0)
     except (TypeError, ValueError):
         days = 0
-    threading.Thread(target=run_agent, args=(task_id, task, identity, sample, q, days, data.get("dialog") or []), daemon=True).start()
+    sid = str(data.get("session_id") or "default")
+    try:
+        session_store.append_agent_message("user", task or "分析我的观看记录", session_id=sid)
+    except Exception:
+        pass
+    threading.Thread(target=run_agent,
+                     args=(task_id, task, identity, sample, q, days,
+                           data.get("dialog") or [], sid), daemon=True).start()
     return jsonify({"task_id": task_id})
+
+
+@app.route("/api/agent/session", methods=["GET", "POST"])
+def agent_session():
+    """对话模式的一条会话：读消息流 / 追加消息 / 清空开新对话。
+
+    前端刷新页面后靠 GET 把「这句话 → 计划 → 步骤 → 产物卡」接回来；
+    不存任何 API key、不存观看记录全文，落盘位置与其它可写数据一致。
+    """
+    sid = str(request.args.get("session_id") or "default")
+    if request.method == "GET":
+        return jsonify(session_store.load_agent(sid))
+    try:
+        data = request.get_json(force=True) or {}
+    except Exception:
+        data = {}
+    sid = str(data.get("session_id") or sid)
+    if data.get("clear"):
+        return jsonify(session_store.clear_agent(sid))
+    return jsonify(session_store.append_agent_message(
+        str(data.get("role") or "user"), str(data.get("content") or ""),
+        session_id=sid))
+
+
+def _sse_safe(obj):
+    """SSE 事件里混进非 JSON 类型时降级成可序列化形式。
+
+    曾经因为工具结果里带了一个 set，json.dumps 抛 TypeError，
+    整个生成器断掉 → 前端进度卡住 → 连接掉线 → 后端随后自动退出。
+    宁可丢一条明细，也不能把整条事件流打死。
+    """
+    if isinstance(obj, (set, frozenset)):
+        return sorted(str(x) for x in obj)
+    if isinstance(obj, (bytes, bytearray)):
+        return obj.decode("utf-8", "replace")
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    return str(obj)
 
 
 @app.route("/api/stream/<task_id>")
@@ -1013,7 +1190,14 @@ def stream(task_id):
         while True:
             try:
                 event, payload = q.get(timeout=30)
-                yield f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                try:
+                    body = json.dumps(payload, ensure_ascii=False, default=_sse_safe)
+                except Exception as ex:
+                    # 单个事件坏了就降级，后面的步骤（含 done）还得继续送到前端
+                    print(f"[SSE] 事件数据异常，已跳过明细：{type(ex).__name__}: {ex}")
+                    body = json.dumps({"message": "这一步的数据明细格式异常，已跳过明细",
+                                       "error": str(ex)[:120]}, ensure_ascii=False)
+                yield f"event: {event}\ndata: {body}\n\n"
                 if event in ("done", "failed"):
                     break
             except queue.Empty:
@@ -1035,6 +1219,8 @@ def _chat_env(data_path):
         "chat_contexts": chat_contexts,
         "mock_reply": _mock_chat_reply,
         "data_path": data_path,
+        "session": session_store,      # 跨会话记忆（重启后仍能接上上次聊到哪）
+        "last_run": LAST_RUN,
     }
 
 
@@ -1206,6 +1392,26 @@ def _make_report_docx(meta, rid):
         total = evd.get("total") or 0
         distinct = evd.get("distinct_titles") or 0
         rep = evd.get("repeat_ratio") or 0
+        # 茧房地图：Word 是打印稿，把 8 大类的命中分布逐行写出来，
+        # 和网页版同一份数据（_build_html 里算好塞进 meta.bubble）。
+        _bub = meta.get("bubble") or {}
+        if _bub.get("valid"):
+            parts.append(_dx_p([_dx_run("茧房地图：8 个大类里你踩过几类"
+                                        "（分母是这次读到的真实标题）",
+                                        bold=True, size=20, color="0F8F7E")],
+                               before=80, after=30))
+            for r in (_bub.get("rows") or []):
+                n = int(r.get("n") or 0)
+                mark = ("空白 · 0 次命中" if not n else
+                        f'{n} 次 · {float(r.get("share") or 0) * 100:.0f}%')
+                parts.append(_dx_bullet(f'{r.get("group", "")}：{mark}',
+                                        size=17, color="666666"))
+            parts.append(_dx_p([_dx_run(
+                f'茧房浓度 {int(_bub.get("narrow") or 0)}/100；'
+                f'{int(_bub.get("blank") or 0)} 类一次都没出现。'
+                '资源池已改成「空白大类优先」：先给原来没有的入口，'
+                '不是把观看记录再照一遍给你。', size=18, color="374151")],
+                after=60))
         if total and distinct:
             if rep >= 0.35:
                 lead = (f"{total} 条记录，只有 {distinct} 个不同的标题——"
@@ -1289,91 +1495,75 @@ def _make_report_docx(meta, rid):
         for i, x in enumerate(meta["method"], 1):
             parts.append(_dx_p([_dx_run(f"{i}. ", bold=True, size=20, color="0F8F7E"),
                                 _dx_run(x, size=20)], after=40))
-    # 破茧路线：从用户现在的位置往外走，一站一站排。
-    # Word 版把链接写成可复制的纯文本——答辩现场是打印稿或投屏，
-    # 能看见 dot-com 比「点我」有用。
-    sec += 1
-    res_list = meta.get("resources") or []
-    real_res = [r for r in res_list if r.get("real") and not r.get("alt")]
-    alt_res = [r for r in res_list if r.get("real") and r.get("alt")]
-    real_res.sort(key=lambda r: r.get("step") or 9)
-    parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、破茧路线：{len(real_res)} 站，从你现在的位置往外走",
-                                bold=True, size=28)], before=200, after=60))
-    step_aim = {
-        1: "门槛最低：不换你爱看的形式，只换内容",
-        2: "同一个领域，从「看个热闹」到「看懂」",
-        3: "换的不再是题材，是解释世界的方式",
-        4: "你从没碰过的方向，多开一扇窗",
-        5: "万一前几站不合口味，从这里拐",
-    }
-    if real_res:
-        cached_all = all(r.get("cached") for r in real_res)
-        parts.append(_dx_p([_dx_run(("这次没连上外网，下面是之前搜到并缓存的结果，链接仍然是真的。"
-                                     if cached_all else
-                                     "下面不是推荐清单，是一条路：每一条都是 Agent 现场搜回来的，"
-                                     "粉丝数、播放量、收藏率都来自平台，链接可以直接打开。"),
-                                    size=18, color="666666")], after=100))
-        for i, r in enumerate(real_res, 1):
-            v = r.get("video") or {}
-            tag = str(r.get("step_label") or r.get("tag") or "")
-            parts.append(_dx_p([_dx_run(f"第 {r.get('step') or i} 站　", bold=True, size=21, color="0F8F7E"),
-                                _dx_run(str(r.get("who", "")), bold=True, size=22)],
-                               before=80, after=10))
-            if tag:
-                parts.append(_dx_p([_dx_run(tag, size=17, color="0F8F7E")], after=10))
-            if step_aim.get(r.get("step")):
-                parts.append(_dx_p([_dx_run(step_aim[r["step"]], size=17, color="999999")], after=20))
-            bits = []
-            if r.get("fans_text"):
-                bits.append(f'粉丝 {r["fans_text"]}')
-            if v.get("duration"):
-                bits.append(f'时长 {v["duration"]}')
-            if v.get("play_text"):
-                bits.append(f'{v["play_text"]}播放')
-            if v.get("fav_text"):
-                rate = v.get("fav_rate") or 0
-                bits.append(f'收藏 {v["fav_text"]}'
-                            + (f'（{rate * 100:.1f}%）' if rate else ""))
-            parts.append(_dx_p([_dx_run(_dx_title(v.get("title", "")), size=20),
-                                _dx_run("　" + " · ".join(bits), size=17, color="0F8F7E")],
-                               after=20))
-            if r.get("why"):
-                parts.append(_dx_p([_dx_run("为什么给你：" + str(r["why"]), size=19, color="374151")],
-                                   after=20))
-            if v.get("url"):
-                parts.append(_dx_p([_dx_run(f'视频：{v["url"]}', size=16, color="2563EB")], after=10))
-            if r.get("space"):
-                parts.append(_dx_p([_dx_run(f'主页：{r["space"]}', size=16, color="2563EB")], after=40))
-        if alt_res:
-            parts.append(_dx_p([_dx_run(f'不合口味就换——这一轮一共捞到 {len(real_res) + len(alt_res)} 位，'
-                                        f'下面这些也过了同样的筛子：', size=18, color="666666")],
-                               before=120, after=30))
-            for a in alt_res:
-                v = a.get("video") or {}
-                parts.append(_dx_bullet(f'{a.get("who", "")}｜{_dx_title(v.get("title", ""))}｜'
-                                        f'{v.get("duration", "")}｜{v.get("url", "")}',
-                                        size=17, color="555555"))
-    elif res_list:
-        parts.append(_dx_p([_dx_run("这次没连上外网，下面是去哪儿找的指引：",
-                                    size=18, color="666666")], after=60))
-        for r in res_list:
-            parts.append(_dx_p([_dx_run(str(r.get("who", "")) + "：", bold=True, size=21),
-                                _dx_run(str(r.get("what", "")) + "（" + str(r.get("why", "")) + "）",
-                                        size=21, color="555555")], after=40))
-
-    # 资源池：一条路之外的整张地图。Word 版把链接写成纯文本，打印出来也能抄。
+    # 资源池：报告里唯一的内容出口。Word 版把链接写成纯文本，打印出来也能抄。
     pool = meta.get("pool") or []
     pool_n = sum(len(g.get("items") or []) for g in pool)
     if pool and pool_n >= 6:
         sec += 1
-        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、资源池：{len(pool)} 个领域，{pool_n} 位",
+        parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、资源池：{len(pool)} 组关键词，{pool_n} 条",
                                     bold=True, size=28)], before=200, after=60))
-        parts.append(_dx_p([_dx_run("上面那条路是「先看什么」，这里是一张地图——"
-                                    "哪一栏顺眼就从哪一栏开始。每一条都过了同一套筛子："
-                                    "30 万播放以上、收藏率 1% 以上、原创号、非时评非搬运、非猎奇。"
-                                    "每栏 1 位标杆 + 1-2 位腰部，不全是你在首页见过的那几个。",
+        parts.append(_dx_p([_dx_run("这是一张按你给的关键词摊开的地图——默认不是「最熟的先来」，"
+                                    "而是「没碰过的先来」：空白大类排在前，每栏再按"
+                                    "茧外 → 半步 → 茧内排，每栏都写了为什么算破茧。"
+                                    "一栏一个词，栏里的视频标题都真的出现这个词，"
+                                    "每一栏都留在自己的类目里，不跨领域、不借别处的内容凑数。"
+                                    "标「B站·本轮」的是这一轮"
+                                    "现场调 B 站公开搜索接口抓回来的，过了标题实词 / 分区 / 播放 / "
+                                    "原创号 / 反垃圾那套筛子；标「B站·补位库」的取自随包真实"
+                                    "视频快照（更早用同批词真抓过的 B 站视频，带真实 BV 号、播放、"
+                                    "收藏、发布时间），在断网或窄词搜空时补足，同样只认标题命中，"
+                                    "不是模型编的名字。",
                                     size=18, color="666666")], after=60))
-        for g in pool:
+        parts.append(_dx_p([_dx_run("资源从哪来：这一轮用同一批关键词搜了 B 站和抖音两个平台。"
+                                    "B 站条目是现场调公开搜索接口抓的（标「B站·本轮」）或随包真实"
+                                    "视频快照补的位（标「B站·补位库」）；抖音条目是在抖音页面自己的"
+                                    "上下文里读搜索结果（标「抖音·站内搜索」），不读收藏 / 观看历史，"
+                                    "也不伪造请求签名。软件会自动拉起一个独立 profile 的 Chrome/Edge，"
+                                    "首次在窗口里登录一次抖音后长期复用，登录态只留本机、不随包分发；"
+                                    "没连上就只出 B 站内容，不编造。抖音条目与 B 站按同一套词归类，"
+                                    "标题必须真的出现该词，并过时长 / 点赞 / 反整活、反游戏实况、"
+                                    "反带货、反平台活动投稿筛子，"
+                                    "对不上词的一律丢掉，不单独成块、不为凑数硬塞。",
+                                    size=16, color="888888")], after=60))
+        # 与 HTML 报告共用同一句资源池导语
+        _anchor = str(meta.get("anchor_text") or "")
+        if _anchor:
+            parts.append(_dx_p([_dx_run(_anchor, size=18, color="0F8F7E")], after=60))
+        # 破茧起点：HTML 版那三张卡在 Word 里压成三条能抄下来的清单。
+        _starts = meta.get("starts") or []
+        if _starts:
+            parts.append(_dx_p([_dx_run("先走这三步（都来自记录里没出现过的方向）",
+                                        bold=True, size=20, color="0F8F7E")],
+                               before=100, after=30))
+            for i, s in enumerate(_starts, 1):
+                parts.append(_dx_bullet(
+                    f'{i}. 「{s.get("word", "")}」（{s.get("group", "")} · '
+                    f'{s.get("zone_label", "")}）：{s.get("why", "")} '
+                    f'先看 {s.get("title", "")}　{s.get("url", "")}',
+                    size=17, color="555555"))
+        # 与 HTML 版同一份「8 大类 → 关键词 → 该词的真实视频」编排，Word 里压成清单
+        _tree = meta.get("pool_tree") or []
+        if _tree:
+            parts.append(_dx_p([_dx_run("兴趣分类：按你给的词分成 8 类，"
+                                        "空白大类排在前，括号里标这一栏离茧有多远",
+                                        bold=True, size=20, color="0F8F7E")], before=80, after=30))
+            for br in _tree:
+                bits = []
+                for t in (br.get("tags") or []):
+                    n_it = len(t.get("items") or [])
+                    bits.append(f'{t.get("tag", "")}（{n_it} 条视频 · '
+                                f'{t.get("zone_label", "未判定")}）')
+                sugs = br.get("suggest") or []
+                if sugs:
+                    words = [str(x.get("word") or "") if isinstance(x, dict) else str(x)
+                             for x in sugs]
+                    bits.append("还没碰过：" + "、".join(w for w in words if w))
+                if bits:
+                    parts.append(_dx_bullet(f'{br.get("group", "")}：' + "；".join(bits),
+                                            size=17, color="555555"))
+        # 与 HTML 版一致（2026-11-15）：抖音条目按关键词挂在各自那一栏里，
+        # 和 B 站条目并列；不再单独提前成「抖音·关键词搜索」大锅。
+        for g in (pool or []):
             parts.append(_dx_p([_dx_run(f'{g.get("label", "")}（{len(g.get("items") or [])} 位）',
                                         bold=True, size=21, color="0F8F7E")],
                                before=100, after=30))
@@ -1388,8 +1578,17 @@ def _make_report_docx(meta, rid):
                     bits.append(f'{v["play_text"]}播放')
                 if v.get("fav_rate"):
                     bits.append(f'收藏率 {v["fav_rate"] * 100:.1f}%')
+                if it.get("dy"):
+                    _src = "[抖音·站内搜索] "
+                elif it.get("seed"):
+                    _src = "[B站·补位库] "
+                else:
+                    _src = "[B站·本轮] "
+                if (v.get("extra") or "") and " · ".join(bits) == "":
+                    bits.append(v["extra"])
                 parts.append(_dx_p([_dx_run(f'{it.get("who", "")}　', bold=True, size=19),
-                                    _dx_run(" · ".join(bits), size=16, color="0F8F7E")], after=10))
+                                    _dx_run(_src + " · ".join(bits),
+                                            size=16, color="0F8F7E")], after=10))
                 parts.append(_dx_p([_dx_run(_dx_title(v.get("title", "")), size=18, color="374151")],
                                    after=10))
                 if v.get("url"):
@@ -2027,19 +2226,19 @@ def index():
     前端资源版本号不写死：这里按 frontend/ 目录里最新的修改时间算一个戳注入进去。
     改了 css/js 之后浏览器一定拿到新的，不用人记得去改 ?v=（那是「改了没生效」的头号原因）。
     """
-    path = os.path.join(HERE, "frontend", "index.html")
+    path = os.path.join(P.FRONTEND, "index.html")
     try:
         html = io.open(path, encoding="utf-8").read()
         html = re.sub(r"\?v=[0-9A-Za-z_.-]+", "?v=" + _frontend_stamp(), html)
         return Response(html, mimetype="text/html; charset=utf-8")
     except Exception as e:
         print(f"[首页] 读取失败：{e}")
-        return send_from_directory("frontend", "index.html")
+        return send_from_directory(P.FRONTEND, "index.html")
 
 
 def _frontend_stamp():
     """frontend/ 下所有文件的最新修改时间，作为静态资源版本戳。"""
-    d = os.path.join(HERE, "frontend")
+    d = P.FRONTEND
     newest = 0.0
     try:
         for f in os.listdir(d):
@@ -2085,8 +2284,8 @@ def _kill_old_instance(port):
             info = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
                                   capture_output=True, timeout=10)
             name = info.stdout.decode("utf-8", "ignore").lower()
-            if "python" not in name:            # 不是本程序，别动
-                continue
+            if "python" not in name and not (P.FROZEN and "viewsprouter" in name):
+                continue   # 不是本程序，别动
             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
                            capture_output=True, timeout=10)
             killed.append(pid)
@@ -2151,16 +2350,17 @@ def _shortcut_path():
 
 
 def _shortcut_target():
-    """快捷方式该指向什么：优先静默启动器（全程无黑框），没有才退回 run.bat。"""
-    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    silent = os.path.join(base, "启动.vbs")
-    return silent if os.path.exists(silent) else os.path.join(base, "run.bat")
+    """快捷方式该指向什么：exe 包指向 exe 自己；源码树优先静默启动器。"""
+    if P.FROZEN:
+        return P.EXE_PATH
+    silent = os.path.join(P.HERE, "启动.vbs")
+    return silent if os.path.exists(silent) else os.path.join(P.HERE, "run.bat")
 
 
 def _icon_path():
     """嫩芽图标。源码目录和分发包里位置不一样，两处都找。"""
-    here = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
-    root = os.path.dirname(here)                            # 包根
+    here = P.HERE                                          # minibuddy/
+    root = P.ROOT                                           # 包根
     for p in (os.path.join(root, "assets", "icon", "icon-N17.ico"),
               os.path.join(here, "assets", "icon", "icon-N17.ico")):
         if os.path.exists(p):
@@ -2226,7 +2426,7 @@ def _cleanup_legacy_shortcuts():
 
 def _make_shortcut():
     import subprocess
-    base = os.path.dirname(os.path.abspath(__file__))      # minibuddy/
+    base = P.ROOT if P.FROZEN else P.HERE                 # exe 目录 / minibuddy/
     target = _shortcut_target()
     icon = _icon_path() or target                          # 图标缺失就拿目标文件当图标，别让创建失败
     lnk = _shortcut_path()
@@ -2277,7 +2477,29 @@ def shortcut_create():
     return jsonify(dict(ok=(st["state"] == "ok"), **st))
 
 
-if __name__ == "__main__":
+def _open_browser_when_ready(port, timeout=90):
+    """等服务真正监听了再开浏览器。
+
+    单文件版（onefile）启动时要先把几十 MB 解到临时目录，固定等 1.5 秒
+    会打开一个「无法访问此页面」。这里改成轮询端口，最多等 90 秒。
+    """
+    import socket
+    import webbrowser
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                pass
+            webbrowser.open(url)
+            return
+        except OSError:
+            time.sleep(0.4)
+    print("[提示] 服务未就绪，未自动打开浏览器；可手动访问 " + url)
+
+
+def main():
+    """启动入口：源码树 `python app.py`，exe 包由 exe_entry.py 调用本函数。"""
     _startup_tool_check()
     threading.Thread(target=_exit_watchdog, daemon=True).start()
     port = int(os.getenv("PORT", 8000))
@@ -2297,9 +2519,10 @@ if __name__ == "__main__":
     else:
         _state = "未接入 API：所有功能已锁定，请放入钥匙文件后重启"
     print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  ({_state})")
-    try:
-        import webbrowser
-        threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{port}")).start()
-    except Exception:
-        pass
+    if os.getenv("VIEWSPROUTER_NO_BROWSER", "").lower() not in ("1", "true", "yes"):
+        threading.Thread(target=_open_browser_when_ready, args=(port,), daemon=True).start()
     app.run(host="127.0.0.1", port=port, threaded=True)
+
+
+if __name__ == "__main__":
+    main()

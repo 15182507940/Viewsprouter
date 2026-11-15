@@ -10,6 +10,9 @@
 """
 import time
 
+# 顶层导入：PyInstaller 静态分析能稳定收进 PYZ（函数内动态 import 有漏包风险）
+from . import reviewer
+
 MAX_STEPS = 10
 MAX_RETRY = 2
 MAX_NUDGE = 2   # 模型没调工具就收尾时，最多催它 2 次
@@ -19,13 +22,21 @@ MAX_REPORT_NUDGE = 2   # 「没出报告就想结束」最多拉回来 2 次
 REPORT_OPT_OUT = ("不要报告", "别出报告", "不用报告", "别生成报告", "不要生成报告",
                   "不用生成报告", "不想看报告", "只想聊", "就聊两句", "不用分析", "别分析")
 
+REVIEW_NUDGE = (
+    "评审员给出了一次不通过意见（见上一条 [评审员 意见]）。请针对意见做一次修正："
+    "缺哪个板块就补齐对应参数后重新调用 make_report，最多重做一次；"
+    "若意见属于评审员误判（数据本来就没有）、在你最终的答复里说明原因即可。"
+    "不要因此重新开始整条流水线。"
+)
+
 REPORT_NUDGE = (
-    "本产品的默认交付物是一份 HTML 检测报告，用户并没有明确说不要报告。"
-    "你刚才的答复可以保留，但任务不能就这么结束：请继续调用下一个工具，"
+    "这一轮用户要的是一份检测报告，报告还没生成。请继续调用下一个工具，"
     "按「读记录 → 算指标 → 心理画像 → 联网找破壁资源 → 雷达图 → make_report」把流水线走完，"
     "最后用 finish 收尾。只有数据真的不可用（读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
     "注意：报告里必须有「回应你的问题」内容——调 make_report 时把任务文本里"
-    "「检测前用户明确提出的问题/要求」原样作为 asks 参数传入（列表），别丢。"
+    "「用户在会话里明确提出的问题/要求」原样作为 asks 参数传入（列表），别丢。"
+    "例外：如果用户这一句只是打招呼、问概念、或追问上一份报告里的某个结论，"
+    "并没有要求重新分析，那就不要出报告，直接调用 answer_user 回答即可。"
 )
 
 SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能体。用户会给你身份描述和一句任务。
@@ -42,23 +53,34 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 
 决策规则：
 1. 需要产出文件的任务（报告/图表/文档）：调用相应工具完成；调用顺序由你自己根据上下文判断，没有固定顺序。
-2. **本产品的默认交付物是一份 HTML 检测报告**。除非用户在任务或身份描述里明确说了
-   「不要报告 / 别生成报告 / 只想聊两句 / 不用分析」，否则必须把流水线走完并调用 make_report：
-   哪怕用户只说了句「你好」「随便看看」，也要先读数据、算指标、出报告。
-   闲聊几句可以放在答复里，但**不能代替报告**。
-3. 只有下面两种情况才允许只用 answer_user 结束、不出报告：
-   ① 用户明确说过不要报告；② 数据不可用（读不到记录、缺字段、引擎缺失）。
+2. **需要检测/分析时，默认交付物是一份 HTML 检测报告**。用户表达了「分析一下 / 看看我的茧房 /
+   出报告 / 破茧 / 换一批资源」等意图，或任务里带了数据文件时，必须把流水线走完并调用 make_report。
+3. 下面三种情况允许只用 answer_user 结束、不出报告：
+   ① 用户明确说过不要报告；② 用户只是打招呼、问概念、或追问上一份报告里的某个结论，
+   没有要求重新分析——这时直接基于上下文回答，不要为了答一句话重跑整条流水线；
+   ③ 数据不可用（读不到记录、缺字段、引擎缺失）。
 4. 工具参数优先从对话里的 [工具 xxx 返回] 提取；metrics 参数要传完整的 dict；
-   search_resources 会同时返回 resources（5 站路线）和 pool（按领域分组的资源池），
-   调 make_report 时**两个都要传**——只传 resources 报告会少掉「还有这些领域」那一节；
+   search_resources 会返回 resources（破壁素材）、plan（动作清单）与 pool/hot/fresh；
+   调 make_report 时 resources 和 plan **都要传**——「破壁方案」和「回应你的问题」
+   两节要用它们，只传一个会丢内容；报告不再单独列一条视频路线，
+   给用户看的视频清单统一在「资源池」；
    pool / hot / fresh（资源池、当下热点、近期上新）由后端自动补齐，不用手抄；
    read_records 的 path **直接用任务里「数据文件：」后面那个绝对路径**，不要自己编路径
    （编成 workspace/xxx.csv 之类会直接「文件不存在」失败）。
 5. 工具失败时错误信息会回灌给你，修正参数重试。
 6. 最多 10 步。检测类任务全部完成后调用 finish；answer_user 调用后任务即结束。
+7. 用户说「只换一批资源」「只看某个结论」「这版换个说法」时，属于局部调整：
+   能基于上下文回答就直接回答，需要新素材时只调对应工具，不必每次都从头重跑整条流水线；
+   用户明确要「再来一份 / 重新生成一版报告」时才再调一次 make_report。
+8. 【界面约束·必须遵守】你运行在「对话模式」界面：这里**没有「开始检测」按钮**，
+   也没有左栏可让用户选数据源，报告会由界面自动做成一张文件卡。
+   绝对不要让用户「点开始检测」「去左栏选数据源」「点按钮出报告」「请点击继续」，
+   也不要提「右栏会自动弹出报告」——产物由界面以文件卡呈现。
+   数据还没就绪时只说一句「需要先采集一次观看记录」，其余交给工具；
+   数据就绪就直接把活干完，不要让用户替你调度流程。
 
 对话关联（★ 用户最在意的一点）：
-任务里可能带一段「检测前用户明确提出的问题/要求」。这不是背景装饰——
+任务里可能带一段「用户在会话里明确提出的问题/要求」。这不是背景装饰——
 报告必须把这些问题当成一等公民：
 - profile_psych / search_resources / make_report 都支持 identity 里携带
   「用户诉求：…」，把这些问题写进去，让茧型诊断、破壁方案、资源路线贴着用户的问题写；
@@ -68,7 +90,7 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 
 
 def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None,
-        dialog=None, asks=None):
+        dialog=None, asks=None, on_retry=None, on_review=None, history=None):
     """主循环。
 
     参数：
@@ -81,6 +103,9 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         on_confirm(msg) -> bool: 危险操作确认回调
         dialog: 检测前完整对话往返 [{role, content}]（可空）
         asks: 从对话里抽出的用户问题/要求清单（list[str]，可空）
+        on_retry(step, tool, args, message, attempt, phase): 失败重试过程（SSE 推送）
+        on_review(verdict): 评审 Agent 的自审结论（SSE 推送）；传 None 则关闭评审
+        history: 本条会话此前的消息 [{role, content}]，注入上下文实现真·多轮
 
     返回：{ok, summary, steps, context}
     """
@@ -99,6 +124,16 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
     mem = Memory()
     mem.add_system(SYSTEM_PROMPT)
+    # 【多轮上下文】把这条会话此前的消息注入，模型才真的「记得上一句」，
+    # 而不是只靠后端 300 字摘要假装多轮。截断到最近 12 条、每条 200 字。
+    hist = [h for h in (history or [])
+            if isinstance(h, dict) and str(h.get("content") or "").strip()]
+    if hist:
+        lines = "\n".join(
+            f"{'用户' if h.get('role') == 'user' else '助手'}：{str(h.get('content'))[:200]}"
+            for h in hist[-12:]
+        )
+        mem.add_user("【本会话此前的对话（用于衔接，不要重复执行已完成的任务）】\n" + lines)
     # 【对话关联】任务文本之外，把检测前对话原文作为独立背景注入：
     # 模型能看到 AI 当时怎么回应、用户怎么追问，报告的回答才接得上语境。
     if dialog:
@@ -111,6 +146,7 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
     nudges = 0
     report_nudges = 0
     report_done = False                       # make_report 成功过没有
+    reviewed = False                          # 评审员只审一次，避免来回拉扯
     blob = f"{task or ''} {identity or ''}"
     wants_report = not any(k in blob for k in REPORT_OPT_OUT)
 
@@ -144,6 +180,17 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         # 【执行】调工具，失败则错误回灌模型重试
         t0 = time.time()
         result = None
+        retried = 0
+
+        def _emit_retry(tool, args, message, attempt, phase):
+            """失败重试过程也要看得见（任务书「执行过程可见」）。"""
+            if not on_retry:
+                return
+            try:
+                on_retry(step, tool, args, message, attempt, phase)
+            except Exception:
+                pass          # 前端断开不该影响后端把任务跑完
+
         for retry in range(MAX_RETRY + 1):
             try:
                 result = executor.run(tc["name"], tc["args"], on_confirm=on_confirm)
@@ -153,17 +200,26 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
                 result = {"ok": False, "summary": str(e), "data": {}, "artifacts": []}
 
             if not result.get("ok") and not result.get("fatal") and retry < MAX_RETRY:
+                retried = retry + 1
+                _emit_retry(tc["name"], tc["args"],
+                            result.get("summary", "未知错误"), retried, "failed")
                 # 【回灌错误】让模型修参数再试
                 mem.add_error(tc["name"], result.get("summary", "未知错误"))
                 red = llm.chat(mem.get(), tools=executor.schema())
                 mem.add_assistant(red["content"], red.get("tool_call"))
                 new_tc = red.get("tool_call")
-                if new_tc and new_tc["name"] != "finish":
-                    tc = new_tc
+                # 【边界】模型没给新工具（或想直接收尾）就停止重试。
+                # 否则会拿旧参数空转一轮，白烧一次请求、前端还看不出为什么。
+                if not new_tc or new_tc["name"] == "finish":
+                    break
+                tc = new_tc
+                _emit_retry(tc["name"], tc["args"], "模型已修正参数", retried, "redo")
             else:
                 break
 
         duration_ms = int((time.time() - t0) * 1000)
+        if retried and result and result.get("ok"):
+            _emit_retry(tc["name"], tc["args"], "重试后成功", retried, "recovered")
 
         # 【回写】把真实结果追加进上下文（★ 最关键）
         if result and result.get("ok"):
@@ -173,6 +229,26 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
         if on_step:
             on_step(step, tc["name"], tc["args"], result, duration_ms)
+
+        # 【多智能体·评审员】报告出来后，由独立角色按三条判据自审一次。
+        # 两个角色共用同一个 LLM 客户端、由本主循环决定何时切换角色与是否重做，
+        # 调度逻辑全在这里自己写 —— 没有引入任何 Agent 编排框架（任务书红线）。
+        if (result and result.get("ok") and tc["name"] == "make_report"
+                and not reviewed and on_review and not getattr(llm, "mock", False)
+                and step < MAX_STEPS - 2):
+            reviewed = True
+            try:
+                verdict = reviewer.review(llm, result.get("data") or {}, asks)
+                try:
+                    on_review(verdict)
+                except Exception:
+                    pass
+                mem.add_user("[评审员 意见] " + str(verdict.get("note") or ""))
+                if not verdict.get("pass"):
+                    mem.add_user(REVIEW_NUDGE)
+            except Exception as e:
+                # 评审只是加分项，绝不能让它把整次检测拖挂
+                print(f"[评审员] 自审跳过：{type(e).__name__}: {e}")
 
         # 【终止·对话类】answer_user 是终端工具 —— 但「还没出报告」时不许直接结束，
         # 否则用户说句「你好」就被判定成「不需要报告」，右边一份报告都没有。

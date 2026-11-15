@@ -23,6 +23,70 @@ from .base import Tool
 from . import evidence as ev_mod
 from . import creator_hunt as hunt_mod
 
+# 抖音站内搜索：默认开启。软件会自己拉起独立 profile 的 Chrome/Edge
+# （见 douyin_search.ensure_browser），首次需在该窗口登录一次抖音，之后复用。
+# 没找到浏览器 / 没登录 / 页面没结果时自动降级只出 B 站，绝不编内容。
+# 想彻底关掉这一档，改成 False 即可，_no_douyin() 会在数据出口再拦一道。
+ENABLE_DOUYIN = True
+
+
+def _no_douyin(pool):
+    """开关关闭时，剔掉抖音栏与抖音条目。
+
+    保留这道闸是为了：光靠开关挡不住旧缓存、旧报告数据里混进来的抖音内容，
+    需要一个能直接单测的数据出口函数；也方便以后一键退回纯 B 站。
+    """
+    clean = []
+    for g in (pool or []):
+        if g.get("dy") or str(g.get("platform") or "") == "抖音":
+            continue
+        items = [it for it in (g.get("items") or [])
+                 if not it.get("dy")
+                 and str(it.get("platform") or "") != "抖音"
+                 and "douyin.com" not in str((it.get("video") or {}).get("url") or "")]
+        if items:
+            ng = dict(g)
+            ng["items"] = items
+            clean.append(ng)
+    return clean
+
+
+def attach_douyin(pool, dy_rows, kp):
+    """把抖音候选按关键词挂回资源池对应栏；返回 (挂上条数, 丢掉条数)。
+
+    2026-11-15：抖音条目不再单独成块。搜索页 hook 会把「相关推荐 / 猜你
+    喜欢」一起收进来，所以这里必须逐条复核标题真的出现该词；对不上就丢，
+    宁缺毋滥，不硬塞内容。质量筛（时长 / 点赞 / 反整活反带货）已在采集侧
+    douyin_search._ok() 做过，这里不重复叠加，免得两套筛子把正常教学片误杀。
+    每栏最多 1 条抖音，别把 B 站代表作挤掉。
+    """
+    by_word = {}
+    for g in (pool or []):
+        if g.get("keyword") and g.get("label"):
+            by_word.setdefault(str(g["label"]), g)
+    # 同一个词常有好几条候选：优先留「讲清楚一件事」的那条（教学 / 解析 /
+    # 原理 / 科普 / 攻略…），别把打一局的录屏排在教程前面。
+    pending = {}
+    for r in dy_rows or []:
+        w = str(r.get("kw") or "").strip()
+        if not w or w not in by_word:
+            continue
+        title = str((r.get("video") or {}).get("title") or "")
+        if not kp.match(w, title):
+            continue
+        score = sum(1 for m in kp.KW_GOOD_MARK if m in title)
+        if w not in pending or score > pending[w][0]:
+            pending[w] = (score, r)
+    attached = 0
+    for w, (_score, r) in pending.items():
+        g = by_word[w]
+        items = list(g.get("items") or [])
+        if any(x.get("dy") for x in items):
+            continue
+        g["items"] = items + [r]
+        attached += 1
+    return attached, len(dy_rows or []) - attached
+
 # 平台入口只能写这些，且只写「大致在哪」，不写死菜单层级——
 # 各 App 版本一换菜单就搬，写死了第二天就是错的信息，比不写更糟。
 PLATFORM_HINT = {
@@ -191,30 +255,94 @@ class SearchResources(Tool):
             source = "未联网：给出搜索关键词与动作"
             pool = []
 
+        # 资源池：只按用户给的那批关键词分栏，8 大类每类都有真视频。
+        # 放在 if real / else 之后，连「没联网 → pool=[]」这条极端路径也接得住：
+        # keyword_pool 会退回随包真实视频快照，不编内容、不画空栏、不跨领域借位。
+        try:
+            from . import keyword_pool as _KP
+        except ImportError:
+            import keyword_pool as _KP
+        try:
+            pool = _KP.build(ev)
+            print(f"[资源] 关键词资源池：{len(pool)} 栏 / "
+                  f"{sum(len(g['items']) for g in pool)} 条真视频")
+        except Exception as e:
+            print(f"[资源] 关键词资源池失败：{type(e).__name__}: {e}")
+            pool = []
+
+        # ② 同一批关键词，抖音站内也搜一遍。不读收藏 / 观看历史，
+        # 搜索请求由抖音页面自己发（签名也由页面补），我们只读已经收到的结果。
+        # 浏览器由 douyin_search 自己拉起，连不上就快速降级，不拖慢主流程。
+        #
+        # 2026-11-15：抖音条目不再单独倒进一个「抖音·关键词搜索」大锅。
+        # 搜索页 hook 会把「相关推荐 / 猜你喜欢」一起收进来，旧版全量展示，
+        # 于是健身词下出现《第五人格》整活、20 秒碎片、2260 赞的路人片——
+        # 用户说的「低质量且分类杂乱」就是这么来的。现在每条都必须：
+        #   ① 用 keyword_pool.match 复核标题里真的出现这个关键词
+        #   ② 过一遍与 B 站同口径的垃圾词 / tag 堆砌 / 时长 / 点赞门槛
+        #   ③ 挂回它自己的那个关键词栏，和 B 站条目并列、标抖音徽标
+        # 挂不上就丢掉，宁缺毋滥，绝不为了「有抖音」硬塞内容。
+        dy_diag = {"tried": 0, "got": 0, "raw": 0, "attached": 0,
+                   "dropped": 0, "enabled": ENABLE_DOUYIN,
+                   "browser": "", "reason": "" if ENABLE_DOUYIN else "抖音采集已关闭"}
+        if ENABLE_DOUYIN:
+            try:
+                from . import douyin_search as _DS
+                # 和资源池用同一批词，每大类取一个，最多 6 个摊在不同类目里。
+                words, seen_g = [], set()
+                for c in (_KP.cards(ev, per_group=3) or []):
+                    g = str(c.get("group") or "")
+                    if g in seen_g:
+                        continue
+                    w = str(c.get("word") or "").strip()
+                    if w:
+                        seen_g.add(g)
+                        words.append(w)
+                    if len(words) >= 6:
+                        break
+                if not words:
+                    words = [str(g.get("label") or "") for g in (pool or [])[:2]
+                             if g.get("label")]
+                dy_rows, _why = _DS.collect(words)
+                dy_diag.update({"tried": (_why or {}).get("tried", 0),
+                                "raw": len(dy_rows),
+                                "browser": (_why or {}).get("browser", ""),
+                                "reason": (_why or {}).get("reason", "")})
+                attached, dropped = attach_douyin(pool, dy_rows, _KP)
+                dy_diag.update({"got": attached, "attached": attached,
+                                "dropped": dropped})
+                print(f"[资源] 抖音：抓到 {len(dy_rows)} 条候选，"
+                      f"按词复核后挂进树枝 {attached} 条")
+            except Exception as e:
+                dy_diag["reason"] = "%s: %s" % (type(e).__name__, str(e)[:100])
+
+        # 开关关掉时，不管上游缓存 / 旧报告数据里混进什么，都在数据出口
+        # 再拦一道，保证池子里不出现抖音栏与抖音条目。
+        if not ENABLE_DOUYIN:
+            pool = _no_douyin(pool)
         pool_n = sum(len(g["items"]) for g in (pool or []))
         return {
             "ok": True,
             "summary": f"{source}：{len(real)} 位博主"
                        + (f"（另备选 {len(extras)} 位）" if extras else "")
-                       + (f"，资源池 {pool_n} 位 / {len(pool)} 个领域" if pool else "")
+                       + (f"，资源池 {pool_n} 条 / {len(pool)} 组关键词" if pool else "")
                        + f" + {len(plan)} 条动作",
             "data": {"resources": resources, "plan": plan, "check": check,
                      "method": method, "source": source, "pool": pool,
                      "hot": hot, "fresh": fresh,
                      "hunt": {"directions": (diag or {}).get("directions", []),
                               "offline": (diag or {}).get("offline", False),
-                              "fetched": len(real)}},
+                              "fetched": len(real), "douyin": dy_diag}},
             "artifacts": [],
         }
 
     # ---------- 联网抓取 ----------
     def _hunt(self, m, ev, identity):
-        """算出破茧路径 → 去 B站 搜真实视频 → 反推博主 → 排掉你看过的人。
+        """抓一批真实视频 → 反推博主 → 排掉你看过的人（供第五节动作清单使用）。
 
-        两轮：
-          ① 路线（5 站）：有台阶，回答「我先看什么」
-          ② 资源池（十来个领域）：并列，回答「还有谁值得看」
-        只做①，用户会觉得「你就给我五个人」；只做②，用户不知道从哪开始。
+        这里抓的是旧版路线用的那批视频，2026-11-15 起报告已不再展示那条路线，
+        但第五节的动作清单仍拿它当素材。资源池改由 keyword_pool.build() 单独
+        按关键词建（不跨领域），两件事彻底分开，避免「穿搭栏里挂社会学」这类错位。
         """
         try:
             hunt_mod.reset()
@@ -239,27 +367,12 @@ class SearchResources(Tool):
             # 备选留 8 位：用户想换一批、或者主推里有人不合口味时，还有得挑
             extras = [c for c in cands if c["who"] not in chosen][:8]
 
-            # ② 资源池：把没走到的领域也铺开。用单独一次抓取，不掺进路线候选里，
-            #    否则站的名额会被池子里的人挤掉（路线会被打乱）。
-            taken = chosen | {c["who"] for c in extras}
-            # 不排除路线用过的方向：社会学在路线里是「第三步」，
-            # 在池子里是「这个领域还有谁」——两件事都成立，人不同就行。
-            seed = f"{identity}|{ev.get('total')}|{len(cands)}"
-            pdirs = hunt_mod.pool_directions(per=3, seed=seed)
-            pool = []
-            if pdirs:
-                # 池子有十六个方向，每方向只翻 1 页、只走收藏路：
-                # 再翻一倍请求换来的边际收益，远不如「多铺两个领域」。
-                #
-                # use_seen=False：池子是「这张地图上还有谁」，稳定是优点——
-                # 用户第二次打开还想找到上次看到的那个人。让「换一批」只发生在路线上。
-                pcands = hunt_mod.hunt(pdirs, exclude=exclude | taken, per_dir=3,
-                                       pages=(1,), fresh=False, use_seen=False)
-                pool = self._pool(pcands, taken, seed=seed)
+            # ② 资源池不再在这里建。2026-11-14 起它只按用户给的关键词分栏
+            #    （keyword_pool.build），不铺学科方向、不把别领域的人挂到熟词下。
+            #    这里省下十几个方向的请求，也让「资源池莫名其妙跨领域」彻底没有入口。
             # 记下这一轮真正推出去的人：下次重跑，这批人自动往后站。
             hunt_mod.seen_mark(picks + extras)
-            hunt_mod.seen_mark([it.get("mid") for g in pool for it in (g.get("items") or [])])
-            return picks, extras, pool, {"directions": dirs, **hunt_mod.status()}
+            return picks, extras, [], {"directions": dirs, **hunt_mod.status()}
         except Exception as e:
             print(f"[资源] 抓取失败，退回关键词方案：{type(e).__name__}: {e}")
             return [], [], [], {"directions": [], "offline": True}
@@ -277,13 +390,19 @@ class SearchResources(Tool):
             if c.get("who") in taken:
                 continue
             s = c.get("sample") or {}
-            if (s.get("fav_rate") or 0) < MIN_FAV_RATE:
+            # L1 放宽档抓到的候选：同一套池子里按对应地板走，
+            # 否则刚放宽出来的真内容会在这一层又被原门槛整批砍掉。
+            rx = bool(c.get("relaxed"))
+            min_rate = hunt_mod.RELAX_MIN_FAV_RATE if rx else MIN_FAV_RATE
+            min_play = hunt_mod.RELAX_MIN_PLAY if rx else POOL_MIN_PLAY
+            min_fans = hunt_mod.RELAX_MIN_FANS if rx else POOL_MIN_FANS
+            if (s.get("fav_rate") or 0) < min_rate:
                 continue
-            if (s.get("play") or 0) < POOL_MIN_PLAY:
+            if (s.get("play") or 0) < min_play:
                 continue
             # 池子是用来「挑人」的，粉丝太少会显得小众——这正是上一版的毛病。
             # 没有粉丝数据（断网且种子缓存也没覆盖）时放行，不因为查不到就排除人。
-            if (c.get("fans") or 0) and c["fans"] < POOL_MIN_FANS:
+            if (c.get("fans") or 0) and c["fans"] < min_fans:
                 continue
             label = c.get("direction") or c.get("kw") or "其他"
             groups.setdefault(label, []).append(c)
@@ -331,8 +450,18 @@ class SearchResources(Tool):
             # 用这一栏最好那位的分数排序：报告是从上往下读的，
             # 第一栏的质量决定他会不会继续往下翻。原来按 FRAMES 固定顺序排，
             # 两份不同画像的报告开头永远是「物理、气候、生物」同一串。
-            out.append({"label": label, "items": rows,
-                        "_best": max((c.get("score") or 0) for c in items)})
+            # 锚点栏（熟词当门牌）在同等质量下优先露面：它们走的是
+            # WEAK_DIRS 的窄方向，常只有 1-2 位合格博主，分数比不过供给稳的
+            # 老方向；不加权会被 out[:max_groups] 整批截掉，等于白改。
+            # 只给 1.15 倍，质量明显差的仍排在后面，不会把烂内容顶到第一。
+            is_anchor = any(c.get("anchor") for c in items)
+            out.append({
+                "label": label, "items": rows,
+                "gate": next((c.get("gate") for c in items if c.get("gate")), ""),
+                "anchor": bool(is_anchor),
+                "_best": max((c.get("score") or 0) for c in items)
+                         * (1.15 if is_anchor else 1.0),
+            })
         out.sort(key=lambda g: (-g["_best"],
                                 order.index(g["label"]) if g["label"] in order else 99))
         for g in out:

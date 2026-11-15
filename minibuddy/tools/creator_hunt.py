@@ -45,7 +45,17 @@ import time
 import urllib.parse
 import urllib.request
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+try:
+    from . import interests as interests_mod      # 正常包内导入
+except ImportError:                              # 被当独立脚本 / spec 加载时
+    try:
+        import interests as interests_mod
+    except ImportError:
+        import sys as _sys, os as _os
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import interests as interests_mod
+
+UA =("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 SEARCH_API = "https://api.bilibili.com/x/web-interface/wbi/search/type"
 NAV_API = "https://api.bilibili.com/x/web-interface/nav"
@@ -62,6 +72,9 @@ _MIXIN_TAB = [
 
 TIMEOUT = 8                 # 单个请求上限，检测流程不能被网络拖死
 THROTTLE = 0.35             # 两次请求之间的最小间隔，太快必吃 -352
+# 整轮资源抓取的总预算。B站 风控/超时/新方向冷缓存叠加时，这一层能跑到五六分钟，
+# 前端看着就是「卡在 64%」。到点后不再发新请求，用已抓到的 + 本地种子把报告收尾。
+HUNT_BUDGET = 105           # 秒；路线五站优先，池子排在后面
 CACHE_TTL = 0               # 每次联网：不读本地缓存，推荐随 B站 实时变化；断网时仍走种子兜底
 FANS_TTL = 30 * 86400       # 粉丝量变动慢，缓存久一点
 
@@ -82,7 +95,14 @@ _LOCK = threading.Lock()
 _WBI = {"key": "", "ts": 0.0}
 _OFFLINE = {"down": False}   # 一旦确认网络不通，本轮不再重试，避免每个关键词都等 8 秒
 _NET = {"req": 0}            # 本轮真实发出的请求数：0 表示全部走缓存
+_BUDGET = {"deadline": 0.0, "hit": False}   # 本轮抓取预算（reset 时重设）
 _MEM_SEARCH = {}             # 本轮搜索内存缓存：同一关键词在不同站之间复用
+
+
+def _over_budget():
+    """本轮联网抓取是否超时。deadline=0 表示没设预算（被单独调用时）。"""
+    dl = _BUDGET["deadline"]
+    return bool(dl) and time.time() >= dl
 
 
 # ---------------------------------------------------------------- 基础请求
@@ -176,8 +196,13 @@ def _wan(n):
 
 # ---------------------------------------------------------------- 磁盘缓存
 def _ws(*parts):
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # → minibuddy/
-    return os.path.join(here, "workspace", *parts)
+    # 冻结包：种子随包只读，运行缓存写用户目录（bootstrap 已把种子铺过去）。
+    try:
+        import runtime_paths as P
+        return os.path.join(P.default_workspace(), *parts)
+    except ImportError:                       # 被当独立脚本加载时退回源码树
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(here, "workspace", *parts)
 
 
 def _cache_path():
@@ -315,7 +340,7 @@ def fans(mid):
     if item and time.time() - item.get("ts", 0) < FANS_TTL:
         _FANS_MEM[mid] = _int(item.get("fans"))
         return _FANS_MEM[mid]
-    if _OFFLINE["down"]:
+    if _OFFLINE["down"] or _BUDGET["hit"]:
         return _int((item or {}).get("fans"))
     try:
         j = _http_json(STAT_API + mid, referer="https://space.bilibili.com/")
@@ -338,7 +363,7 @@ def fans_batch(mids, workers=4):
     mids = [m for m in {str(x) for x in (mids or []) if x}]
     if not mids:
         return {}
-    if len(mids) == 1 or _OFFLINE["down"]:
+    if len(mids) == 1 or _OFFLINE["down"] or _BUDGET["hit"]:
         return {m: fans(m) for m in mids}
     out = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
@@ -353,7 +378,7 @@ def fans_batch(mids, workers=4):
 
 # ---------------------------------------------------------------- 搜索
 def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
-                  use_cache=True, recent_days=0):
+                  use_cache=True, recent_days=0, min_sec=None):
     """按关键词搜视频。返回清洗后的列表。
 
     order=stow 按收藏（默认，代表「值得看」），click 按播放，pubdate 按最新。
@@ -365,10 +390,13 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
     内容，既有真时效又有质量，比从 stow 老片堆里碰运气可靠得多。
     """
     ck = f"v4|{keyword}|{order}|{duration or 'all'}|{page}|{tids or ''}"
-    # 只有带时间范围的请求才改 key：不这么做，随包种子缓存里所有旧 key
-    # 都会失配，断网演示直接开天窗。
+    # 只有带时间范围 / 非默认时长地板的请求才改 key：不这么做，随包种子缓存里
+    # 所有旧 key 都会失配，断网演示直接开天窗。关键词栏用 min_sec=60，
+    # 单独一套 key，也不会把学科长片的缓存混进短片栏。
     if recent_days:
         ck += f"|r{recent_days}"
+    if min_sec is not None and min_sec != MIN_SEC:
+        ck += f"|s{min_sec}"
     # 本轮内存缓存：第一站和第二站搜的是同一个关键词（一站要短的、一站要长的），
     # 磁盘缓存 TTL 是 0（每次都要新的），如果不在这里拦一下，
     # 同一个词会在同一轮里被完整搜两遍，白白多花一半请求。
@@ -395,12 +423,21 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
         now = int(time.time())
         params["pubtime_begin_s"] = now - int(recent_days) * 86400
         params["pubtime_end_s"] = now
+    if _over_budget():
+        # 预算用完：不再发新请求，改用本地缓存/种子把剩下的方向补完。
+        # 不等于断网，status().offline 仍是真实网络状态，别让报告导语说错话。
+        _BUDGET["hit"] = True
+        got = _cache_get(ck, allow_stale=True) or []
+        if got:
+            _MEM_SEARCH[ck] = got
+        return got
     for attempt in range(2):
         try:
             url = f"{SEARCH_API}?{_sign(params)}"
             j = _http_json(url)
             if j.get("code") == 0:
-                out = _clean_videos((j.get("data") or {}).get("result") or [])
+                out = _clean_videos((j.get("data") or {}).get("result") or [],
+                                    min_sec=min_sec)
                 _MEM_SEARCH[ck] = out
                 _cache_put(ck, out)
                 time.sleep(THROTTLE)
@@ -421,7 +458,7 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
     return got
 
 
-def search_wide(keyword, pages=(1, 2), tids=None, fresh=True):
+def search_wide(keyword, pages=(1, 2), tids=None, fresh=True, min_sec=None):
     """一个关键词，收藏（质量）+ 最新发布（新鲜）各取一半。
 
     以前只按收藏排，推出来的永远是「长期收藏高的经典老片」——质量稳但没有时效，
@@ -437,7 +474,8 @@ def search_wide(keyword, pages=(1, 2), tids=None, fresh=True):
     # 断网时**不能**在这里 break：search_videos 自己会退回随包的种子缓存，
     # 而 break 会让第二个关键词之后全部空着——「断网也能出真链接」就只剩第一句有效。
     for p in pages:
-        for v in search_videos(keyword, order="stow", page=p, tids=tids):
+        for v in search_videos(keyword, order="stow", page=p, tids=tids,
+                               min_sec=min_sec):
             if v["bvid"] in seen:
                 continue
             seen.add(v["bvid"])
@@ -461,11 +499,14 @@ def search_wide(keyword, pages=(1, 2), tids=None, fresh=True):
     return out
 
 
-def _clean_videos(raw):
+def _clean_videos(raw, min_sec=None):
+    """min_sec：关键词资源池用。学科长片要 8 分钟以上，但「穿搭 / 羽毛球」
+    这类词的优质内容多是 1-5 分钟，沿用 MIN_SEC 会把整栏搜空。"""
+    floor = MIN_SEC if min_sec is None else min_sec
     out = []
     for v in raw:
         sec = _sec(v.get("duration"))
-        if sec < MIN_SEC or sec > MAX_SEC:
+        if sec < floor or sec > MAX_SEC:
             continue
         bvid = str(v.get("bvid") or "")
         if not bvid:
@@ -618,19 +659,124 @@ FRAMES = [
     ("密码学|加密算法|加密方式", "密码学"),
     ("微积分|数论|拓扑", "数学与逻辑"),
     ("博弈论|纳什|策略", "博弈论"),
+    # ── 兴趣相邻层（2026-11-11 扩充）──
+    # 这一组不是「又一批硬知识」，而是从用户真实兴趣出发一步能跨过去的地方：
+    # 看羽毛球的人不缺羽毛球视频，缺的是「为什么弧圈球会拐弯」；
+    # 看烘焙的人不缺配方，缺的是「美拉德反应到底在干什么」。
+    # 仍然严守上面的铁律：全部是标题里真会出现的实词，不是领域名。
+    # 它们统一进 WEAK_DIRS + 独立分区白名单：供给没验证稳之前，
+    # 不占第一站/资源池的保底名额，搜空也不会拖垮主路线。
+    # 下面每个词都实测过（2026-11-11，B站 收藏序 1 页 + 全套过滤链）。
+    # 淘汰记录：「马格努斯效应」搜索结果 0 条；「运动生理」16 条全被标题相关性剔掉；
+    # 「分镜」落在同人·手书 / 影视杂谈；「和声」落在翻唱；「字体设计」「排版」搜不到；
+    # 「操作系统」「编译原理」「图灵机」全是课程或标题不含词。
+    # 换词后各方向合格作者数：光圈 6 / 肌肉酸痛 5 / 香料 5 / 冯诺依曼 4 /
+    # 美拉德反应 3 / 伯努利·空气阻力·乳化·律制·十二平均律·三幕式·
+    # 碰撞检测·纺织工艺·网格系统 各 2 / 其余各 1。
+    ("伯努利|空气阻力", "球类物理"),
+    ("肌肉酸痛|肌纤维|乳酸阈值", "运动生理"),
+    ("美拉德反应|乳化", "食品科学"),
+    ("帧率|原画设计", "动画原理"),
+    ("十二平均律|律制|和弦", "乐理与声音"),
+    ("碰撞检测|游戏引擎", "游戏技术"),
+    ("纺织工艺|面料", "服装与纺织"),
+    ("光圈|构图", "影像语言"),
+    # 「叙事结构」是标题里真会写的写法（《双螺旋叙事结构》），补进来当实词，
+    # 否则这类贴切内容会因为词表太窄被剔掉，反倒留下一堆借词上位的。
+    ("三幕式|故事结构|叙事结构", "叙事结构"),
+    ("网格系统|版式设计", "视觉设计"),
+    # 2026-11-13：原词是「香料|气味|调香」，「香料」在 B站 几乎全是卤味/做菜，
+    # 穿搭栏串进美食视频就来自这里。换成香氛类标题里真会出现的实词。
+    ("调香|香水|香氛", "气味与香料"),
+    ("冯诺依曼|数据结构", "计算机科学"),
 ]
+
+# 兴趣相邻方向：它们是「入口」，不是一个新的知识族。
+# 全部按 WEAK_DIRS 处理——供给没实测稳之前不占第一站与池子的保底名额；
+# 真正在主路线里挑大梁的仍是那 39 个验证过的领域。
+INTEREST_DIRS ={"球类物理", "运动生理", "食品科学", "动画原理", "乐理与声音",
+                 "游戏技术", "服装与纺织", "影像语言", "叙事结构", "视觉设计",
+                 "气味与香料", "计算机科学"}
+
+# 这些方向的内容多半落在兴趣分区，而不是「科学科普」。
+# 全局 GOOD_TYPENAME 保持不变（不能为一个新方向把游戏实况放进物理那一栏），
+# 改为**按方向**追加允许的分区，只在 hunt_one 里对这一方向生效。
+DIR_TYPES = {
+    "球类物理": {"运动综合", "运动文化", "科学科普"},
+    "运动生理": {"运动综合", "运动文化", "健身", "科学科普"},
+    "食品科学": {"美食制作", "美食记录", "科学科普"},
+    "动画原理": {"动漫杂谈", "绘画", "设计·创意"},
+    "乐理与声音": {"音乐综合", "原创音乐", "音乐教学", "音乐杂谈"},
+    "游戏技术": {"游戏杂谈", "计算机技术", "科工机械"},
+    "服装与纺织": {"穿搭", "时尚潮流", "人文历史", "设计·创意"},
+    "影像语言": {"摄影", "绘画", "设计·创意", "数码"},
+    "叙事结构": {"人文历史", "社科·法律·心理", "动漫杂谈", "影视杂谈"},
+    "视觉设计": {"设计·创意", "绘画", "计算机技术"},
+    # 2026-11-13 晚：去掉「美食制作」。实测「香料|气味|调香」按收藏序搜回来
+    # 大半是做菜/卤味视频，美妆时尚大类一跨到这个门，穿搭栏就全是美食。
+    # 香味是嗅觉与调香工艺，不是菜谱；香水/调香类词仍可走这个门，
+    # 但只允许美妆护肤、科学科普、人文历史三类分区。
+    "气味与香料": {"美妆护肤", "科学科普", "人文历史"},
+    "计算机科学": {"计算机技术", "科工机械", "极客DIY"},
+}
+
+
+def _dir_types(name):
+    """写进 direction 字典的分区白名单，必须是 JSON 可序列化类型。
+
+    directions 会随工具结果经 SSE 推给前端。这里早期直接放 set，
+    json.dumps 抛 TypeError 后整条 SSE 生成器断掉，前端表现为「进度卡住后掉线」。
+    内部查找仍走 DIR_TYPES 的 set，只有对外输出时转成有序 list。
+    """
+    return sorted(DIR_TYPES.get(name) or ())
+
 
 # 方向名 → 关键词。BRIDGE / 池子 / 路线都从这里查，不再各写一份。
 # 上一版 BRIDGE 自己维护了一套词（政治学只写「国际关系|政治制度」，漏了「地缘」），
 # 同一个方向在路线里能搜到 2 人，在桥接站里是 0 人——第一站直接空掉。
 FRAME_KW = {name: kw for kw, name in FRAMES}
 
+# 「标题含实词」还不够：同一个词在不同语境里是完全不同的内容。
+# 「伯努利」在球类物理里是流体力学，在数学里是《伯努利数，巧妙的高幂求和》；
+# 「论文」在科学方法里指研究方法，在社会调查里是《论文代写聚集地》。
+# 这些是典型的牵强匹配，单靠关键词命中拦不住，按方向补一条语境排除。
+DIR_TITLE_BAN = {
+    "球类物理": ("伯努利数", "高幂", "求和"),
+    "科学方法": ("论文代写", "代写", "被黑", "袁隆平"),
+    "战争史": ("辩论", "辩论赛"),          # 《辩论史上最经典的战役》不是战争史
+    "食物与农业": ("解读中国经济", "新农村", "农村有多穷"),
+}
+# 不依赖方向、全局都该拦的借词上位（联网实抓和补位库共用）。
+CONTEXT_CLASH = ("论文代写", "代写聚集", "伯努利数", "高幂求和")
+
+# 内容判定用的「强实词」，与搜索召回词分开。FRAME_KW 里的词为了召回可以宽
+# （伯努利 / 推理 / 论文），但判断一条视频是不是真讲这个方向，必须用更具体
+# 的写法。否则《名柯最强推理》挂进「逻辑与推理」、《伯努利序列里偷点运气》
+# 挂进「球类物理」这类错分就拦不住——词是沾了，内容完全不是一回事。
+DIR_ACCEPT = {
+    "球类物理": ("空气阻力", "流体力学", "马格努斯", "弧圈球", "旋转球"),
+    "叙事结构": ("叙事结构", "故事结构", "三幕式", "起承转合"),
+    "游戏技术": ("游戏引擎", "碰撞检测", "物理引擎", "渲染", "帧率"),
+    "乐理与声音": ("乐理", "和弦", "十二平均律", "律制", "音阶"),
+    "视觉设计": ("版式设计", "网格系统", "排版", "平面设计", "配色"),
+    "食品科学": ("美拉德反应", "乳化", "发酵", "食品工业"),
+    "逻辑与推理": ("逻辑学", "逻辑谬误", "形式逻辑", "三段论", "归纳"),
+    "服装与纺织": ("面料", "纺织", "剪裁", "版型", "服装史", "云锦"),
+    "物理": ("量子力学", "相对论", "流体力学", "物理"),
+    "气候与地球": ("冰川", "气候", "极端天气"),
+    "生物与演化": ("细胞", "进化论", "物种起源", "演化"),
+    "动物与演化": ("动物学", "演化", "动物行为"),
+    "科学方法": ("实验设计", "科研方法", "对照实验", "双盲", "可证伪"),
+    "战争史": ("战役", "二战", "战争史"),
+    "食物与农业": ("农业", "饮食史", "食品工业"),
+}
+
 # 实测每个方向按「第一站」口径只捞到 1 位合格博主。
 # 它们仍进资源池和备选（「这个方向存在」本身有价值），但排在门和池子的后面：
 # 那两处要的是「一定有人能看」，抽到窄方向就等于又把名额让给补位。
 WEAK_DIRS = {"天文与宇宙", "古生物", "地理与地貌", "医学与健康", "遗传与基因",
              "经济史", "教育学", "地图与测绘", "声学", "数学与逻辑", "博弈论",
-             "哲学"}
+             "哲学"} | INTEREST_DIRS
 
 # 实测**一个合格博主都捞不到**的方向，已剔除，记在这里防止再加回来：
 #   海洋与深海（只剩「恐怖生物」猎奇）、统计与数据（全是考研课）、
@@ -664,7 +810,26 @@ FRAME_CATS = {
     # 方法与工具
     "逻辑与推理": "方法工具", "科学方法": "方法工具", "密码学": "方法工具",
     "数学与逻辑": "方法工具", "博弈论": "方法工具",
+    # 兴趣相邻方向**不另起一族**，而是各自挂回真正的知识大类。
+    # 试过把它们单列「兴趣创作」：第一站球类物理，第二站就跳到服装与纺织，
+    # 站名写着「看深一层」，内容却毫不相干——又变成补位错位。
+    # 挂回原大类后，球类物理的下一站是物理 / 气候这种讲得更硬的同族内容。
+    "球类物理": "自然科学", "气味与香料": "自然科学",
+    "运动生理": "生命医学", "食品科学": "生命医学",
+    "动画原理": "人文社会", "服装与纺织": "人文社会", "影像语言": "人文社会",
+    "叙事结构": "人文社会", "视觉设计": "人文社会",
+    "乐理与声音": "工程制造", "游戏技术": "工程制造",
+    "计算机科学": "方法工具",
 }
+
+# BRIDGE 里再挂几个兴趣大类别名：不同数据源的 category 字段写法不统一
+# （有的写「运动」，有的写「体育」「影视」「动画」「阅读」），
+# 命中不了就退回「其他」，不能让第一站直接空掉。
+for _alias, _base in {"体育": "运动", "动漫": "影视", "动画": "影视",
+                      "影视": "影视", "科技": "科技", "数码": "科技",
+                      "阅读": "人文", "学习": "知识", "时尚": "时尚",
+                      "美妆": "时尚", "手工": "生活", "舞蹈": "音乐"}.items():
+    BRIDGE.setdefault(_alias, list(BRIDGE.get(_base, BRIDGE["其他"])))
 
 
 def _siblings(name):
@@ -846,7 +1011,7 @@ def _fresh(kw, seen_kw):
     return not any(t in s or s in t for t in toks for s in (seen_kw or []) if len(s) >= 2)
 
 
-def _profile_seed(ev, identity, main_cat, top1, total, cat_names):
+def _profile_seed(ev, identity, main_cat, top1, total, cat_names, interest_line=""):
     """画像指纹：让不同的人拿到不同的路线。
 
     旧版种子只有「主品类|占比|总数|分区数」四项。绝大多数手机用户抓下来
@@ -867,7 +1032,11 @@ def _profile_seed(ev, identity, main_cat, top1, total, cat_names):
     n_auth = len(ev.get("authors_all") or [])
     ident = hashlib.md5(str(identity or "").encode("utf-8")).hexdigest()[:6]
     day = time.strftime("%Y%m%d")
-    return f"{main_cat}|{round(top1, 2)}|{total}|{len(cat_names)}|{kws}|{slots}|{rr}|{n_auth}|{ident}|{day}"
+    # 兴趣标签进指纹：两个「娱乐 0.83 / 180 条」的人，一个刷羽毛球一个刷原神，
+    # 拿到的不该是同一条路。标题高频词已经能部分区分，显式标签更稳。
+    itag = "|".join(str(t) for t in str(interest_line or "").split("、")[:5])
+    return (f"{main_cat}|{round(top1, 2)}|{total}|{len(cat_names)}|{kws}|{slots}|"
+            f"{rr}|{n_auth}|{itag}|{ident}|{day}")
 
 
 def directions(ev, m=None, identity=""):
@@ -914,24 +1083,39 @@ def directions(ev, m=None, identity=""):
                         "label": name, "kw": words[0], "kws": words, "why": why,
                         "aim": _AIM.get(step, ""),
                         "order": "stow", "duration": None, "tids": None,
+                        "types": _dir_types(name),
                         "pick": pick, "need": need})
             return True
         return False
 
     main_cat = cat_names[0] if cat_names else "娱乐"
-    rng = random.Random(_profile_seed(ev, identity, main_cat, top1, total, cat_names))
+
+    # ── 兴趣画像：先认出「这个人到底在迷什么」 ──
+    # 粗分区只能把人分成「娱乐 / 游戏 / 美食」十几种，同一格里的两个人
+    # （一个刷羽毛球、一个刷原神）会拿到一模一样的桥接路线。
+    # 兴趣图谱从真实标题里认出具体标签，再映射到「相邻但陌生」的方向，
+    # 让第一站从他最熟的地方起步，而不是从一个随机挑的知识领域起步。
+    ip = interests_mod.detect(ev)
+    iframe = [n for n in (ip.get("frames") or []) if n in FRAME_KW]
+    rng = random.Random(_profile_seed(ev, identity, main_cat, top1, total,
+                                      cat_names, ip.get("line", "")))
 
     # ── 第一站：形式熟悉、门槛最低，先把脚放进一个新领域 ──
     # 只推 1 位：第一站的任务是「让他真的点开并看完」，不是把同领域的人都摆上。
     #
     # 旧版直接取 BRIDGE 列表第一项 —— 娱乐用户的第一站永远是「基建工程」。
-    # 现在按画像指纹打乱：同样是娱乐茧，不同的人第一站落在不同方向。
-    pool1 = [(_frame_kw(n), n) for n in (BRIDGE.get(main_cat) or BRIDGE["其他"])]
-    rng.shuffle(pool1)
-    # 第一站一旦搜空，整条路就断了——所以窄方向排到最后
-    pool1.sort(key=lambda x: x[1] in WEAK_DIRS)
-    why1 = (f"你 {total} 条里「{main_cat}」占 {_pct(top1)}，"
-            f"这一站不换你爱看的形式，只换内容")
+    # 现在顺序是：兴趣映射的门（最多 5 个）→ 按画像打乱的粗分区桥接。
+    # 兴趣门搜空时 repair_dirs 会换成同族或全局有货的方向，不会留空站。
+    pool1 = [(_frame_kw(n), n) for n in iframe[:5]]
+    bridge_pool = [(_frame_kw(n), n) for n in (BRIDGE.get(main_cat) or BRIDGE["其他"])]
+    rng.shuffle(bridge_pool)
+    # 第一站一旦搜空，整条路就断了——所以桥接里的窄方向排到最后
+    bridge_pool.sort(key=lambda x: x[1] in WEAK_DIRS)
+    pool1 += bridge_pool
+    _iline = interests_mod.summary_line(ip)
+    why1 = (f"你 {total} 条里「{main_cat}」占 {_pct(top1)}；"
+            + (_iline if _iline else "")
+            + "这一站从你熟的地方起步，不换你爱看的形式，只换内容")
     if not _add(1, "第一站 · 先看点好看的", pool1, why1, pick="entry", need=1):
         _add(1, "第一站 · 先看点好看的",
              [(_frame_kw(n), n) for n in BRIDGE["其他"]], why1, pick="entry", need=1)
@@ -972,6 +1156,7 @@ def directions(ev, m=None, identity=""):
                 "why": f"「{d1['label']}」那站让你先看得进去；"
                        f"这一站是同一类里更硬的一端，长片、讲原理",
                 "order": "stow", "duration": None, "tids": None,
+                "types": _dir_types(name2),
                 "pick": "deep", "need": 1})
 
     # ── 第三到五站：各开一扇门。破茧不是把一个新领域挖到底，
@@ -1001,16 +1186,21 @@ def directions(ev, m=None, identity=""):
                     "why": f"你的记录里没有「{name}」——这一站是全新的框架，"
                            f"不是换个题材继续看",
                     "order": "stow", "duration": None, "tids": None,
+                    "types": _dir_types(name),
                     "pick": "entry", "need": 1})
         used.update(words)
         used.add(name)
 
     # ── 备选池：再铺几个方向，让人「有得挑」而不是只有五条 ──
-    extra_pool = []
+    # 兴趣映射里没排上第一站的方向先留着，再打乱粗分区桥接和全库：
+    # 备选区也是「有得挑」，先给跟他有关的门更容易被点开。
+    extra_pool = [(_frame_kw(n), n) for n in iframe[5:12]]
+    rest = []
     for c in cat_names[1:4]:
-        extra_pool.extend((_frame_kw(n), n) for n in (BRIDGE.get(c) or []))
-    extra_pool.extend(FRAMES)
-    rng.shuffle(extra_pool)
+        rest.extend((_frame_kw(n), n) for n in (BRIDGE.get(c) or []))
+    rest.extend(FRAMES)
+    rng.shuffle(rest)
+    extra_pool += rest
     for _ in range(2):
         _add(0, "备选方向", extra_pool,
              f"你 {total} 条里只有 {len(cat_names)} 个分区，这些是你还没碰过的地界",
@@ -1047,11 +1237,15 @@ def repair_dirs(dirs, cands, exclude=None, seed="", tries=4):
         near = [n for _, n in _siblings(d.get("label") or "") if n not in used]
         far = [n for _, n in FRAMES if n not in used and n not in WEAK_DIRS]
         rnd.shuffle(near)
+        # 同族里也是供给稳的先上：兴趣相邻方向还没验证过货，
+        # 拿它去补一个已经搜空的站，只会连着空两次。
+        near.sort(key=lambda n: n in WEAK_DIRS)
         rnd.shuffle(far)
         for name in (near + far)[:tries]:
             nd = dict(d)
             kw = _frame_kw(name)
-            nd.update({"label": name, "kw": _kws_of(kw)[0], "kws": _kws_of(kw)})
+            nd.update({"label": name, "kw": _kws_of(kw)[0],
+                       "kws": _kws_of(kw), "types": _dir_types(name)})
             nd["why"] = (f"你的记录里没有「{name}」——这一站是全新的框架，"
                          f"不是换个题材继续看")
             if st == 2:
@@ -1271,6 +1465,8 @@ def _relevant(v, kw):
     tag 是 UP 主自己填的，不是内容属性；标题才是他真正在讲什么。
     """
     title = v.get("title") or ""
+    if any(w in title for w in CONTEXT_CLASH):
+        return False                          # 借词上位的语境，实抓时也不放行
     toks = [t for t in str(kw).split() if len(t) >= 2]
     return (not toks) or any(t in title for t in toks)
 
@@ -1279,14 +1475,54 @@ def _author_ok(name):
     return bool(name) and not any(b in name for b in BAD_AUTHOR)
 
 
-def _typename_ok(name):
-    """只收知识类分区。没有分区信息时放行（种子缓存可能缺字段）。"""
+def _typename_ok(name, extra=None):
+    """只收知识类分区。没有分区信息时放行（种子缓存可能缺字段）。
+
+    extra 是「仅对当前这个方向」额外放行的分区：兴趣相邻方向（食品科学、
+    动画原理…）的好内容常落在美食制作 / 动漫杂谈 / 音乐综合，而不是科学科普。
+    全局白名单不因此放宽——否则「桥梁」那一栏又会混进游戏区的整活视频。
+    """
     n = (name or "").strip()
-    return (not n) or n in GOOD_TYPENAME
+    return (not n) or n in GOOD_TYPENAME or (extra is not None and n in extra)
 
 
 def _typename_bad(name):
     return (name or "").strip() in BAD_TYPENAME
+
+
+# 非美食大类的「熟词门牌」栏，禁止落到任何食物分区（2026-11-13 晚）。
+# 分区是 B站 官方标的，比标题可靠；标题硬拦只在分区字段缺失时兜底
+# （离线种子早期裁剪过字段，不能保证每条都有 typename）。
+FOOD_TYPENAMES = {"美食制作", "美食记录", "美食测评", "探店", "美食"}
+FOOD_TITLE_HARD = ("菜谱", "食谱", "做法", "家常菜", "下饭菜", "探店", "好吃",
+                   "烤肉", "火锅", "螺蛳粉", "红烧肉", "奶茶", "蛋糕", "面包",
+                   "甜品", "夜宵", "年夜饭", "米其林", "卤味", "做菜")
+# 分区字段存在但被标成「日常 / 生活」的做菜视频也要拦。这里只用不会
+# 跟穿搭撞词的强信号（「面包服」「蛋糕裙」「奶茶色」都是正经时尚词，
+# 留在 FOOD_TITLE_HARD 里、仅在分区缺失时兜底）。
+FOOD_TITLE_STRONG = ("菜谱", "食谱", "家常菜", "下饭菜", "卤味", "红烧肉",
+                     "螺蛳粉", "年夜饭", "米其林", "做菜", "探店", "好吃")
+GROUP_BAN_TYPES = {
+    g: FOOD_TYPENAMES for g in
+    ("运动", "影视动漫", "游戏", "音乐", "美妆时尚", "阅读学习", "创造力")
+}
+
+
+def _offtopic_ok(v, ban_types):
+    """锚点栏反串味：非美食门牌下不许出现食物内容。
+
+    ban_types 为空＝不是「熟词门牌」栏（主路线 / 普通池子），不额外干预，
+    免得误伤「食品科学」这种本来就该讲吃的正经方向。
+    """
+    if not ban_types:
+        return True
+    tname = (v.get("typename") or "").strip()
+    if tname and tname in ban_types:
+        return False
+    title = v.get("title") or ""
+    # 有分区时只查强信号，没分区时用全量词表兜底（离线种子早期裁过字段）。
+    words = FOOD_TITLE_STRONG if tname else FOOD_TITLE_HARD
+    return not any(w in title for w in words)
 
 
 def _exam_ok(v):
@@ -1327,7 +1563,7 @@ def _pick_by_band(items, pick):
     return got
 
 
-def pool_directions(used=None, per=3, limit=20, fixed=6, seed=""):
+def pool_directions(used=None, per=3, limit=20, fixed=6, seed="", ev=None):
     """资源池：把领域并列铺开，每个领域要几位博主。
 
     和 directions() 的分工：
@@ -1371,20 +1607,254 @@ def pool_directions(used=None, per=3, limit=20, fixed=6, seed=""):
         random.shuffle(tail_solid)
         random.shuffle(tail_weak)
     room = max(0, limit - len(head))
-    picked = head + tail_solid[:room] + tail_weak[:max(0, room - len(tail_solid))]
+    chosen_tail = tail_solid[:room] + tail_weak[:max(0, room - len(tail_solid))]
+    # 兴趣锚点栏目（2026-11-13）：栏目名用用户熟的词，内容走跨层方向。
+    # 这批词以前只用来画「兴趣版图」卡，池子里最多做 3 个名额的偏好替换，
+    # 结果这张地图的语言全是学科名，跟用户真实在看的东西不接。
+    # 现在按命中兴趣生成锚点栏，插到抽样栏前面；栏数不变＝请求数不涨。
+    # 锚点走的是 FRAME_KW 里已实测的实词，不是拿标签名直接搜——
+    # 搜「羽毛球」回来的还是羽毛球，那叫加固茧，不叫破茧。
+    anchor_dirs = []
+    if ev:
+        try:
+            alist = interests_mod.anchors(ev, limit=6)
+        except Exception:
+            alist = []
+        head_names = {x[1] for x in head}
+        used_gates = set()
+        for a in alist:
+            gates = [g for g in (a.get("doors") or [])
+                     if g in FRAME_KW and g not in head_names and g not in used_gates]
+            if not gates:
+                continue
+            # 熟到烂的兴趣（far）取第二层门：第一层还是同类切片；
+            # 只有一层门时不硬跨，宁可留在最近的一层。
+            gate = gates[1] if (a.get("far") and len(gates) > 1) else gates[0]
+            words = _kws_of(FRAME_KW[gate])[:2]
+            if not words:
+                continue
+            used_gates.add(gate)
+            label = str(a.get("label") or gate)
+            grp = str(a.get("group") or "")
+            # 一个门搜空就换同一兴趣的另一个门再抓一次（仍过全部质量线）。
+            # 不是放宽筛子，是换条路找；「网上明明有视频」多数是撞上窄门。
+            fallback = [g for g in gates if g != gate][:1]
+            anchor_dirs.append({
+                "key": "pool|anchor|" + label, "step": 0, "step_label": "资源池",
+                "label": label, "gate": gate, "group": grp,
+                "kw": words[0], "kws": words,
+                "why": "从「%s」跨到%s" % (label, gate),
+                "order": "stow", "duration": None, "tids": None,
+                "types": _dir_types(gate), "fallback_gates": fallback,
+                # 熟词门牌栏的反串味白名单：穿搭栏不许落到美食制作分区。
+                "ban_types": sorted(GROUP_BAN_TYPES.get(grp, ())),
+                "pick": "entry", "need": per, "anchor": True,
+            })
+    if anchor_dirs:
+        anchor_gates = {d["gate"] for d in anchor_dirs}
+        keep = [x for x in chosen_tail if x[1] not in anchor_gates]
+        chosen_tail = anchor_dirs + keep[:max(0, room - len(anchor_dirs))]
+    picked = head + chosen_tail
     out = []
-    for words, name in picked:
+    for d in picked:
+        if isinstance(d, dict):     # 兴趣锚点栏，已带 gate / types / anchor
+            out.append(d)
+            continue
+        words, name = d
         out.append({
             "key": "pool|" + words[0], "step": 0, "step_label": "资源池",
             "label": name, "kw": words[0], "kws": words, "why": "",
             "order": "stow", "duration": None, "tids": None,
+            "types": _dir_types(name),
             "pick": "entry", "need": per,
         })
     return out
 
 
-def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True, use_seen=True):
+# ---------------------------------------------------------------- 绝不空：真实视频兜底库
+# 用户要求：报告里任何一栏、任何一根树枝都不能空着。空栏从来不是「网上没有
+# 视频」，而是「这一轮请求没回来 / 质量线把整栏砍了 / 这个窄门刚好搜空」。
+# 这里把随包种子（392 个真实查询 / 2856 条真视频）与本机缓存合成一个
+# **只含真实抓过的 B站 视频**的库。补位只从库里取，绝不生成标题、作者或链接；
+# 补进来的条目带 seed 标记，报告里如实标注「补位」，不冒充现场抓到的主推。
+RELAX_MIN_PLAY = 80000          # L1 放宽后的播放地板
+RELAX_MIN_FAV_RATE = 0.006      # L1 收藏率地板
+RELAX_MIN_FANS = 5000           # L1 粉丝地板
+_SEED_LIB = {"data": None}
+
+
+def seed_library():
+    """随包真实视频库：去重、过垃圾、按播放排序。"""
+    if _SEED_LIB["data"] is not None:
+        return _SEED_LIB["data"]
+    fans = _read_json(_seed_fans_path())
+    try:
+        fans.update(_read_json(_fans_path()))
+    except Exception:
+        pass
+    seen, out = set(), []
+    for _key, item in (_cache_load() or {}).items():
+        for v in (item.get("videos") or []):
+            bvid = str(v.get("bvid") or "")
+            title = (v.get("title") or "").strip()
+            author = (v.get("author") or "").strip()
+            if not bvid or bvid in seen or len(title) < 6 or not author:
+                continue
+            if not v.get("mid") or not _author_ok(author):
+                continue
+            if _typename_bad(v.get("typename")) or _is_collection(v):
+                continue
+            if not (_junk_ok(v) and _exam_ok(v) and _hype_ok(v)):
+                continue
+            if _int(v.get("play")) < 20000:
+                continue
+            seen.add(bvid)
+            x = dict(v)
+            f = fans.get(str(x.get("mid"))) or {}
+            x["_fans"] = _int(f.get("fans") if isinstance(f, dict) else f)
+            # 种子 key 形如 v4|伯努利|stow|all|1|，第二段就是当初搜的实词。
+            # 补位时优先取「本来就是搜这个词回来的」视频，而不是碰巧
+            # 标题里带这个字的高播放片（例：搜「宇宙」回来虫族抱脸虫）。
+            parts = str(_key).split("|")
+            x["_qword"] = parts[1] if len(parts) > 1 else ""
+            out.append(x)
+    out.sort(key=lambda x: -_int(x.get("play")))
+    _SEED_LIB["data"] = out
+    return out
+
+
+def _lib_row(v):
+    """真实视频 → 报告资源池的 row 结构（与 _pool 输出同形）。"""
+    mid = str(v.get("mid") or "")
+    play, fav = _int(v.get("play")), _int(v.get("fav"))
+    fans = _int(v.get("_fans"))
+    return {
+        "who": v.get("author") or "", "mid": mid,
+        "fans_text": _wan(fans) if fans else "",
+        "space": f"https://space.bilibili.com/{mid}" if mid else "",
+        "proof": "", "seed": True,
+        "video": {
+            "title": v.get("title") or "",
+            "url": f"https://www.bilibili.com/video/{v['bvid']}",
+            "duration": v.get("duration") or _fmt_dur(_int(v.get("sec"))),
+            "play_text": _wan(play), "fav_text": _wan(fav),
+            "fav_rate": round(fav / play, 4) if play > 0 else 0.0,
+            "bvid": v["bvid"],
+        },
+    }
+
+
+def library_rows(keywords=(), limit=2, ban_types=(), used=None):
+    """按实词从真实视频库挑内容，**只收标题真正对得上关键词的**。
+
+    旧版凑不够 limit 就拿全库播放最高的片子补齐，结果「羽毛球」栏里出现
+    《996 内卷打工人》、运动树枝下挂着藏传佛教——这就是与关键词完全无关的
+    条目。后来放宽到「当初搜过这个词也算」，又放进《十分钟开嗓练习》（挂在
+    乐理与声音）、《虚幻引擎5 实机演示》（挂在游戏技术）这类借搜索词上位的
+    牵强匹配。现在**只认标题命中**：标题里必须出现该方向实词，_qword 仅用于
+    排序加权。命中不到就返回空，宁可这一栏少一条，由上层换方向补，绝不硬塞。
+    """
+    used = set(used or ())
+    toks = []
+    for kw in keywords:
+        for part in _kws_of(kw):
+            toks.extend([t for t in str(part).split() if len(t) >= 2])
+        s = str(kw)
+        if len(s) >= 2 and not any(c in s for c in " |"):
+            toks.append(s)
+    toks = list(dict.fromkeys(toks))
+    dirs = [str(k) for k in keywords if str(k) in DIR_TITLE_BAN]
+    bans = tuple(w for d in dirs for w in DIR_TITLE_BAN[d]) + CONTEXT_CLASH
+    # 有方向专属强词时只认强词，不拿宽泛的召回词当「对得上」。
+    strong = [w for k in keywords if str(k) in DIR_ACCEPT
+              for w in DIR_ACCEPT[str(k)]]
+    if strong:
+        toks = list(dict.fromkeys(strong))
+    scored = []
+    for v in seed_library():
+        bvid = v.get("bvid") or ""
+        if bvid in used or not _offtopic_ok(v, ban_types):
+            continue
+        title = v.get("title") or ""
+        if bans and any(b in title for b in bans):
+            continue                          # 词对了但语境完全不对，不收
+        hit = sum(1 for t in toks if t in title)
+        qw = v.get("_qword") or ""
+        qhit = any(t in qw for t in toks)
+        if not hit:                      # 标题不沾词，一律不收，哪怕当初是搜它抓的
+            continue
+        score = (hit * 1000 + (600 if qhit else 0)
+                 + min(_int(v.get("play")), 3000000) / 1000)
+        scored.append((score, hit, v))
+    scored.sort(key=lambda x: (-x[0], -_int(x[2].get("play"))))
+    return [_lib_row(x[2]) for x in scored[:limit]]
+
+
+def ensure_pool(pool, ev=None, min_groups=12):
+    """资源池绝不空：缺哪一大类就补哪一大类，全部用真实视频。
+
+    正常联网时不干预（每一类都已从真实候选中抓到栏）；只有断网、风控、
+    预算耗尽或某个窄门搜空时才补。补的栏带 seed=True，报告里标注「补位」。
+    """
+    pool = [dict(g) for g in (pool or []) if (g.get("items") or [])]
+    try:
+        from . import interests as _I
+    except ImportError:
+        import interests as _I
+    labels = {str(g.get("label") or "") for g in pool}
+    used = set()
+    for g in pool:
+        for it in (g.get("items") or []):
+            v = it.get("video") or {}
+            k = v.get("bvid") or str(v.get("url") or "").rsplit("/", 1)[-1]
+            if k:
+                used.add(k)
+
+    def add(label, keywords, ban_types=()):
+        rows = library_rows(keywords, limit=2, ban_types=ban_types, used=used)
+        if not rows:
+            return False
+        pool.append({"label": label, "gate": label, "anchor": False,
+                     "items": rows, "seed": True})
+        labels.add(label)
+        used.update(r["video"].get("bvid") or "" for r in rows)
+        return True
+
+    # ① 8 大类每根树枝至少有一栏可领。某个方向在真实视频库里一个都对不上
+    # 时换下一个方向，不许拿别处的高播放片子硬凑进这一栏。
+    for gname in _I.GROUP_ORDER:
+        want = [d for d in (_I.GROUP_FRAMES.get(gname) or ()) if d in FRAME_KW]
+        if not want or any(d in labels for d in want):
+            continue
+        for dname in want:
+            if add(dname, (FRAME_KW[dname], dname), GROUP_BAN_TYPES.get(gname, ())):
+                break
+    # ①b 8 根树枝的主入口方向必须都在池子里，否则排在后面的大类展开是空枝。
+    # 仍然只按该方向自己的实词取真实视频，取不到就不补，不跨类借内容。
+    for gname, primary in (getattr(_I, "PRIMARY_DIR", None) or {}).items():
+        if primary in labels or primary not in FRAME_KW:
+            continue
+        add(primary, (FRAME_KW[primary], primary), GROUP_BAN_TYPES.get(gname, ()))
+    # ② 池子栏数下限：树枝领完还要给下方「其它方向」留货
+    if len(pool) < min_groups:
+        for dname, kw in FRAME_KW.items():
+            if len(pool) >= min_groups:
+                break
+            if dname in labels:
+                continue
+            add(dname, (kw, dname))
+    # ③ 任何一栏都不许只有标题没有内容
+    for g in pool:
+        if not (g.get("items") or []):
+            g["items"] = library_rows((g.get("label"),), limit=2, used=used)
+            g["seed"] = True
+    return [g for g in pool if g.get("items")]
+
+
+def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True,
+             use_seen=True, relax=None):
     """一个方向 → 至多 topn 位真实博主（每人带一条代表视频）。
+
 
     多关键词合并，不再「搜到一个够用的就停」。旧版每个方向只有 1 个词、
     2 页、十几个作者，挑 2 位——池子就那么大，换个用户还是这批人。
@@ -1396,28 +1866,81 @@ def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True, use_seen
     for raw in (direction.get("kws") or [direction["kw"]]):
         kws.extend(_kws_of(raw))
     pick = direction.get("pick") or "entry"
+    # 锚点栏的 label 是用户熟词（羽毛球），真正决定分区白名单与借题判断的
+    # 是 gate（球类物理）。用 label 去查会查不到 DIR_TYPES，白名单直接失效。
+    gate = direction.get("gate") or direction["label"]
+    allow_types = direction.get("types") or DIR_TYPES.get(gate)
+    ban_types = set(direction.get("ban_types") or ())
     chosen_kw, videos, seen_bvid = "", [], set()
-    for kw in kws:
-        raw = search_wide(kw, tids=direction.get("tids"), pages=pages, fresh=fresh)
-        base = [v for v in raw
-                if _relevant(v, kw) and _alive(v) and _hype_ok(v) and _exam_ok(v)
-                and _junk_ok(v) and _clash_ok(v, direction.get("label"))
-                and _author_ok(v["author"]) and v["author"] not in exclude]
-        if not base:
-            continue
-        # 只留知识分区。这里**不设兜底**——兜底等于把白名单作废：
-        # 实测「桥梁」在知识分区里搜不到货时，兜底会放进来游戏区的
-        # 《带朋友玩大坝真是太爽啦》。宁可这一栏空着，也不要烂内容。
-        got = _pick_by_band([v for v in base if _typename_ok(v.get("typename"))], pick)
-        if not got:
-            continue
-        if not chosen_kw:
-            chosen_kw = kw
-        for v in got:
-            if v["bvid"] not in seen_bvid:
-                seen_bvid.add(v["bvid"])
-                videos.append(v)
+    relaxed = bool(relax)
+
+    def common_ok(v, kw):
+        """不管放到哪一档都不能松的：标题实词、反垃圾、反串味、原创号。"""
+        title = v.get("title") or ""
+        if any(w in title for w in DIR_TITLE_BAN.get(gate, ())):
+            return False                      # 词对了但语境跑题，实抓时也不收
+        return (_relevant(v, kw) and _hype_ok(v) and _exam_ok(v) and _junk_ok(v)
+                and _clash_ok(v, gate) and _offtopic_ok(v, ban_types)
+                and _author_ok(v["author"]) and v["author"] not in exclude)
+
+    def collect(level):
+        nonlocal chosen_kw
+        for kw in kws:
+            raw = search_wide(kw, tids=direction.get("tids"), pages=pages, fresh=fresh)
+            if level == 0:
+                base = [v for v in raw if common_ok(v, kw) and _alive(v)
+                        and _typename_ok(v.get("typename"), allow_types)]
+                got = _pick_by_band(base, pick)
+            else:
+                # L1：分区白名单放宽为「非黑名单」，播放/互动地板各降一档。
+                # 实测把「桥梁」放回游戏区的那条《带朋友玩大坝》仍会被
+                # BAD_TYPENAME + JUNK_TITLE 拦住——放宽 ≠ 放水。
+                base = [v for v in raw if common_ok(v, kw)
+                        and not _typename_bad(v.get("typename"))
+                        and _int(v.get("play")) >= RELAX_MIN_PLAY
+                        and (_int(v.get("dm")) >= 20
+                             or (_int(v.get("play")) and
+                                 _int(v.get("like")) / _int(v.get("play")) >= 0.005))]
+                got = sorted(base, key=lambda v: -_int(v.get("play")))[:12]
+            if not got:
+                continue
+            if not chosen_kw:
+                chosen_kw = kw
+            for v in got:
+                if v["bvid"] not in seen_bvid:
+                    seen_bvid.add(v["bvid"])
+                    videos.append(v)
+
+    # 现场/缓存先按全套门槛抓；整批被筛光再放宽一档重过同一批结果。
+    # search_wide 有本轮内存缓存，第二遍不会重复发请求。
+    if relax is None:
+        collect(0)
+        # 「抓到了但全被播放地板砍掉」同样算空栏。不在这里降级的话，
+        # 后面 cands 会是空的，而 L1 永远不会触发——用户看到的还是空枝。
+        if videos:
+            l0_floor = MIN_PLAY_DEEP if pick == "deep" else MIN_PLAY_ENTRY
+            if not any(_int(v.get("play")) >= l0_floor or v.get("fresh")
+                       for v in videos):
+                videos, seen_bvid, chosen_kw = [], set(), ""
     if not videos:
+        relaxed = True
+        collect(1)
+    if not videos and direction.get("fallback_gates"):
+        # 主门没搜到合格内容：换这个兴趣的下一层门重搜一次（只换一次）。
+        alt_gate = direction["fallback_gates"][0]
+        alt_kws = _kws_of(FRAME_KW.get(alt_gate, ""))[:2]
+        if alt_kws:
+            alt = dict(direction)
+            alt.pop("fallback_gates", None)
+            alt.update({
+                "gate": alt_gate, "kws": alt_kws, "kw": alt_kws[0],
+                "types": _dir_types(alt_gate),
+                "why": "从「%s」换到%s" % (direction["label"], alt_gate),
+            })
+            return hunt_one(alt, exclude=exclude, topn=topn, pages=pages,
+                            fresh=fresh, use_seen=use_seen, relax=1)
+    if not videos:
+        # 这一栏真没货也不留空：上层 ensure_pool 会用真实视频库补位。
         return []
 
     by_author = collections.defaultdict(list)
@@ -1433,6 +1956,8 @@ def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True, use_seen
         # 否则「最近刚发的爆款」永远被百万播放的老片挤掉，时效性就没了。
         floor = (MIN_PLAY_ALT if best.get("fresh")
                  else {"deep": MIN_PLAY_DEEP, "entry": MIN_PLAY_ENTRY}.get(pick, MIN_PLAY_ALT))
+        if relaxed:
+            floor = min(floor, RELAX_MIN_PLAY)
         if _int(best.get("play")) < floor:
             continue
         mid = best["mid"]
@@ -1454,10 +1979,14 @@ def hunt_one(direction, exclude=None, topn=2, pages=(1, 2), fresh=True, use_seen
             },
             "kw": chosen_kw,
             "direction": direction["label"],
+            "anchor": bool(direction.get("anchor")),
+            "group": direction.get("group") or "",
+            "gate": direction.get("gate") or "",
             "step": direction.get("step") or 0,
             "step_label": direction.get("step_label") or "",
             "tip": direction.get("tip") or "",
             "reason": direction["why"],
+            "relaxed": bool(relaxed),
             "score": _score(best, len(vs), fans_n, pick, use_seen),
         })
     cands.sort(key=lambda c: -c["score"])
@@ -1718,6 +2247,7 @@ def direction_hotspots(dirs, limit=6, min_play=300000, fresh=None):
 def status():
     """给 upper 层判断这次是「真联网抓的」还是「吃了缓存/断网」。"""
     return {"offline": bool(_OFFLINE["down"]), "requests": _NET["req"],
+            "budget_hit": bool(_BUDGET["hit"]),
             "cache": _cache_path(),
             "cached": len(_cache_load()), "fans": len(_fans_load())}
 
@@ -1726,5 +2256,7 @@ def reset():
     """每次检测重新给一次机会：上一次断网不该让这一次直接放弃联网。"""
     _OFFLINE["down"] = False
     _NET["req"] = 0
+    _BUDGET["deadline"] = time.time() + HUNT_BUDGET
+    _BUDGET["hit"] = False
     _SEEN["data"] = None       # 推荐记忆重新读盘：上一轮刚写完，别用旧快照
     _MEM_SEARCH.clear()        # 新一轮要新结果，不能复用上一轮的搜索

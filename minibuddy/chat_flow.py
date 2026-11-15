@@ -53,7 +53,11 @@ _BASE = """你是 Viewsprouter，一个能"干活"的通用 AI 助手。用户�
 - 干脆利落，不支支吾吾。有观点就给，有建议就说，别「也许」「可能」绕弯子。
 - 语气像微信里最热情的那个朋友。感叹号多用，让人看着就开心。
 - 检测相关的就专业地答，顺便夸用户「你能意识到这个问题就已经赢了一半！」
-- 回复三五句最合适，像聊天不像写文章。"""
+- 回复三五句最合适，像聊天不像写文章。
+
+界面是「对话模式」：没有「开始检测」按钮，也没有左栏让用户选数据源，
+报告由界面自动做成一张文件卡。绝不要让用户「点开始检测」「去左栏选数据源」
+「点按钮继续」；需要数据时只说一句「先采集一次观看记录」，其余你自己接着做。"""
 
 _TOOL_RULES = """
 你手上有一整套工具（function calling 列表里全部可用），按用途分三类：
@@ -108,7 +112,7 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
     elif ctx:
         state = f"当前状态：用户已经做完一次检测（数据源：{label or '未知'}），结果就在下面。"
     elif data_path and n:
-        state = f"当前状态：用户还没点检测，但数据已经在服务器上（{label or '观看记录'}，{n} 条），随时可以分析。"
+        state = f"当前状态：用户还没发起检测，但数据已经在本机（{label or '观看记录'}，{n} 条），随时可以分析。"
     elif data_path:
         state = f"当前状态：数据源已就绪（{label or '观看记录'}），但条数为 0。"
     else:
@@ -160,7 +164,7 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
         parts.append("用户问起自己的观看数据时，可以调用工具算出真实结果再回答，不要凭印象编。")
     else:
         parts.append("用户还没做过检测、也没有数据。正常聊天即可；只有他主动问起刷视频习惯时，"
-                     "才顺口提一句「可以选个数据来源点开始检测」。")
+                     "才顺口提一句「直接说一句想看什么，我来采集并分析」，不要让他去找按钮。")
 
     if analyzed and not ctx:
         parts.append("注意：页面上显示已完成检测，但本次对话没拿到指标数据；回答具体数字前先用工具算一次。")
@@ -323,7 +327,10 @@ def events(payload, env):
     """
     message = (payload.get("message") or "").strip()
     report_id = payload.get("report_id") or ""
-    history = payload.get("history") or []
+    # 前端每轮会带上 history；页面刷新或重启 exe 后前端没了，就用落盘的会话记忆兜底。
+    _session = env.get("session")
+    history = payload.get("history") or (
+        _session.history_for(report_id) if _session else [])
     page_state = payload.get("page_state") or {}
     attachments = payload.get("attachments") or []
 
@@ -474,6 +481,21 @@ def events(payload, env):
                     "files": files, "need_confirm": None})
 
 
+def _remember_done(payload, env, data):
+    """一轮对话结束后把问答写进跨会话记忆（流式 / 非流式共用）。"""
+    s = env.get("session")
+    if not s:
+        return
+    try:
+        s.append_history(
+            payload.get("report_id") or "",
+            payload.get("message") or "",
+            data.get("reply") or "",
+            env.get("chat_contexts"), env.get("last_run"))
+    except Exception as e:
+        print(f"[对话] 会话记忆写入失败：{type(e).__name__}: {e}")
+
+
 def collect(payload, env):
     """把事件流收成一次性结果：/api/chat（非流式）用这个，和流式共用一份逻辑。"""
     reply, files, need_confirm = [], [], None
@@ -481,6 +503,7 @@ def collect(payload, env):
         if ev == "delta":
             reply.append(data.get("t", ""))
         elif ev == "done":
+            _remember_done(payload, env, data)
             if data.get("reply"):
                 reply = [data["reply"]]
             files = data.get("files") or files
@@ -497,6 +520,8 @@ def sse(payload, env):
     """SSE 包装：把事件转成 text/event-stream 的帧。"""
     try:
         for ev, data in events(payload, env):
+            if ev == "done":
+                _remember_done(payload, env, data)
             yield f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
     except Exception as e:
         yield ("event: error\ndata: "

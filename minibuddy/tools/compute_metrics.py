@@ -18,8 +18,13 @@ class ComputeMetrics(Tool):
     }
 
     def __init__(self, engine_path=None):
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.engine_path = engine_path or os.path.join(here, "..", "cpp-engine", "engine.exe")
+        try:
+            import runtime_paths as P
+            default_engine = P.ENGINE
+        except ImportError:                    # 被当独立脚本加载时的兜底
+            here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            default_engine = os.path.join(here, "..", "cpp-engine", "engine.exe")
+        self.engine_path = engine_path or default_engine
 
     @staticmethod
     def _watch_only(path):
