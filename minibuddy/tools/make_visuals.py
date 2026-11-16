@@ -121,7 +121,9 @@ def category_donut(ev):
     shown = sum(v for _, v in cats)
     rest = max(0.0, 1 - shown)
     if rest > 0.005:
-        cats = cats + [("其他", rest)]
+        # 不叫「其他」：那会让人以为又有一类没法归类。这里是 top5 之外的
+        # 零散小类合并，如实叫「其余」即可（用户 2026-11-16 要求别再出现「其他」）。
+        cats = cats + [("其余", rest)]
     palette = ["var(--teal)", "var(--green)", "var(--amber)", "var(--ink-2)",
                "var(--faint)", "var(--line)"]
     R, C = 42.0, 2 * math.pi * 42.0

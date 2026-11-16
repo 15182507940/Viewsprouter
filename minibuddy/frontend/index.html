@@ -101,6 +101,20 @@
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
         <button type="button" class="guide-open" id="modeToggleBtn"
                 title="对话模式：一句话交给 Agent 拆步骤、调工具、出成果；可切回旧三栏手动模式">▦ 手动模式</button>
+        <div class="history-wrap">
+          <button type="button" class="guide-open" id="historyBtn"
+                  title="打开之前生成的报告（本机保存）"
+                  aria-expanded="false" aria-controls="historyMenu">▤ 历史记录</button>
+          <div class="history-menu" id="historyMenu" hidden>
+            <h3>历史报告</h3>
+            <p class="history-tip">本机保存的检测报告，点一条就能在右侧打开。</p>
+            <div class="history-list" id="historyList"><div class="history-empty">正在读取…</div></div>
+            <div class="history-foot">
+              <span id="historyCount"></span>
+              <button type="button" class="history-refresh" id="historyRefreshBtn">刷新</button>
+            </div>
+          </div>
+        </div>
         <div class="layout-wrap">
           <button type="button" class="guide-open" id="layoutBtn" title="自由调整各个板块的大小"
                   aria-expanded="false" aria-controls="layoutMenu">▦ 布局</button>

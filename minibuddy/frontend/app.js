@@ -255,6 +255,9 @@
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
     deskBtn: $("deskBtn"), keyFolderBtn: $("keyFolderBtn"),
     layoutBtn: $("layoutBtn"), layoutMenu: $("layoutMenu"),
+    historyBtn: $("historyBtn"), historyMenu: $("historyMenu"),
+    historyList: $("historyList"), historyCount: $("historyCount"),
+    historyRefreshBtn: $("historyRefreshBtn"),
     sideToggleBtn: $("sideToggleBtn"), layoutResetBtn: $("layoutResetBtn"),
   };
   let pendingFiles = [];
@@ -548,7 +551,6 @@
     done: (n, s) =>
       `做完了（${n} 步 · ${s}s）。报告在下面的文件卡里，点开就从右侧放出预览；` +
       "想改就接着说「换个角度再来一版」「多给点抖音的资源」。",
-    restoreSession: "接着上次：这些是之前生成的报告，点卡片就能在右侧打开。",
     modeOn: "已切到对话模式：直接说一句话，我来拆步骤、调工具，把报告做成文件卡给你。",
     modeOff: "已切回手动模式：左栏选数据源、点「开始检测」，报告仍在右栏。",
     newSession: "新对话已开始。说一句你想看什么，我来判断该调哪些工具。",
@@ -722,6 +724,7 @@
       agentMode = !agentMode;
       applyMode();
       pushMsg("agent", agentMode ? AGENT_TALK.modeOn : AGENT_TALK.modeOff);
+      renderQuick();
       if (!agentMode && guideMask && !guideMask.hidden) { guideIdx = 0; guidePaint(); }
     });
     const dc = $("drawerCloseBtn");
@@ -1948,7 +1951,11 @@
       return;
     }
     pendingAgentTask = "";
-    await runLive();
+    // 有报告、且这句话不是「重新检测/换一批」时，按报告追问处理：
+    // 后端会基于那份报告的真实数据回答，而不是重跑一遍检测。
+    const NEW_ANALYSIS = /重新检测|重新分析|再检测|再分析|再出一份|再生成一份|重新生成|换一批|换一组|重做|从头|重新来/;
+    const isFollowup = !!(lastReportId && !NEW_ANALYSIS.test(text));
+    await runLive(isFollowup);
   }
 
   function buildTaskText() {
@@ -2052,8 +2059,10 @@
   }
 
   /* ================= LIVE 模式（SSE 接后端） ================= */
-  async function runLive() {
+  let currentRunIsFollowup = false;
+  async function runLive(isFollowup) {
     if (running) return;
+    currentRunIsFollowup = !!isFollowup;
     stopReportWatch();
     clearPendingTask();          // 用户主动重开：取消上一次的「自动接回」
     if (!dataReady) {
@@ -2063,20 +2072,27 @@
     }
     setRunning(true); analyzed = false; el.sendBtn.disabled = true;
     setPhase("running");
-    chatHistory = [];
+    if (!isFollowup) chatHistory = [];
     const identity = buildIdentity();
     if (!agentMode) el.timeline.innerHTML = "";
-    el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
-    el.downloadBtn.disabled = true;
-    if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
-    [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
+    // 追问不生成新报告，别把右栏现有报告清成「分析进行中」，也别禁用下载按钮
+    if (!isFollowup) {
+      el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
+      el.downloadBtn.disabled = true;
+      if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
+      [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
+    }
     el.stepCount.textContent = "0 步";
     cprogShow("正在执行任务", "任务已提交，等第一步结果…");
     const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录" };
-    pushMsg("agent", agentMode
-      ? `${AGENT_TALK.running}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。`
-      : `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
-    el.startHint.textContent = agentMode ? AGENT_TALK.hintRunning : "检测进行中…";
+    // 追问不再弹「开始分析/准备检测」那套话——后端会推一句「我来看一下那份报告」。
+    if (!isFollowup) {
+      pushMsg("agent", agentMode
+        ? `${AGENT_TALK.running}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。`
+        : `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
+    }
+    el.startHint.textContent = isFollowup ? "正在按报告内容回答…"
+      : (agentMode ? AGENT_TALK.hintRunning : "检测进行中…");
 
     let resp;
     try {
@@ -2091,6 +2107,9 @@
           // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
           days: biliDays,
           session_id: agentSessionId,
+          // 当前报告的 rid：追问时后端据此取那份报告的真实数据注入主循环，
+          // 让「我的茧型为什么这样」这类问题能基于报告回答，而不是重跑检测。
+          report_id: lastReportId || "",
         }),
       });
     } catch (e) {
@@ -2149,8 +2168,8 @@
       stepCount++;
       const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
       if (agentMode) {
-        // 对话模式下执行过程不再另开一栏：每一步折成对话流里的一行，点开看明细
-        if (d.tool !== "planner") {
+        // 追问不展示执行步骤卡（只有一步 answer_user，展示出来反而像又跑了一遍检测）
+        if (!currentRunIsFollowup && d.tool !== "planner") {
           pushStep({ name: name, tool: d.tool,
                      desc: d.args ? "参数 " + d.args : desc,
                      summary: d.summary, ms: d.duration_ms });
@@ -2167,7 +2186,7 @@
 
     /* 拆步骤：planner 给的步骤概览长成一张计划卡（仅展示，不锁定执行顺序） */
     es.addEventListener("plan", (ev) => {
-      if (!agentMode) return;
+      if (!agentMode || currentRunIsFollowup) return;
       let d = {};
       try { d = JSON.parse(ev.data); } catch (e) { return; }
       if (d.steps && d.steps.length) pushCard("plan", d);
@@ -2183,6 +2202,19 @@
       pushCard("artifact", d);
       const h = $("drawerHandle");
       if (h && agentMode) h.hidden = false;
+      // 破茧进度：和上一份报告对照的一句话。放产物卡之后、右栏不自动展开。
+      // 前端只负责显示后端算好的句子，不在这里算数，避免和报告里的数字对不上。
+      if (agentMode && d.progress && d.progress.state) {
+        const talk = {
+          baseline: "这是你的第一份基线，下次检测后能看到茧房前后对照。",
+          mismatch: "这次和上次采集范围差得多，数字只能粗看，报告里标了。",
+        }[d.progress.state];
+        const line = talk || (d.progress.new_count
+          ? `这次比上次多了 ${d.progress.new_count} 个原来没有的入口：`
+            + (d.progress.new_words || []).slice(0, 4).join("、") + "。"
+          : "这次没出现新入口，报告里有对照细节，下一步可以挑个没碰过的方向。");
+        pushMsg("agent", line);
+      }
     });
 
     // 后端提示（如时间范围无法裁剪、数据源无观看时间等）
@@ -2246,6 +2278,17 @@
       const d = JSON.parse(ev.data);
       es.close();
       const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+
+      // 报告追问：答案已由 agent 事件推成对话气泡，这里只做收尾。
+      // 不弹「检测完成」、不动报告区、不重置输入框提示——否则会把刚回答完的
+      // 对话又变回「等你说一句开始」的样子，看起来像没答上。
+      if (d.chat_answer) {
+        setRunning(false);
+        el.sendBtn.disabled = false;
+        cprogDone("已回答", `用了 ${elapsed}s`);
+        return;
+      }
+
       const foot = document.createElement("div");
       foot.className = "timeline-foot";
       foot.textContent = `✅ 完成：${stepCount} 步 · ${elapsed}s · ${d.summary || ""}`;
@@ -2373,13 +2416,51 @@
     try { localStorage.setItem("mw_last_report", rid); } catch (e) { /* 无痕模式忽略 */ }
   }
 
-  /* 历史报告：workspace 里的报告都还在，只是以前界面上没有入口。
-     「先看 7 天、再看 30 天」要把两份报告切着看，靠这个下拉。 */
+  /* 历史报告：workspace 里的报告都还在，只是以前界面上没有稳定入口。
+     顶栏「▤ 历史记录」和右栏下拉共用这一份列表；打开面板 / 启动时都会刷新。 */
+  let historyItems = [];
+
+  function renderHistoryList(items, currentRid) {
+    historyItems = Array.isArray(items) ? items : [];
+    if (!el.historyList) return;
+    el.historyList.dataset.loaded = "1";
+    el.historyList.innerHTML = "";
+    if (!historyItems.length) {
+      const empty = document.createElement("div");
+      empty.className = "history-empty";
+      empty.textContent = "还没有历史报告，先跑一次检测吧";
+      el.historyList.appendChild(empty);
+      if (el.historyCount) el.historyCount.textContent = "";
+      return;
+    }
+    historyItems.forEach((it) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "history-item";
+      if (it.rid === currentRid) b.classList.add("active");
+      b.dataset.rid = it.rid || "";
+      const when = document.createElement("b");
+      when.textContent = String(it.label || "");
+      const rid = document.createElement("span");
+      rid.textContent = String(it.rid || "");
+      b.append(when, rid);
+      if (it.grade) {
+        const g = document.createElement("em");
+        g.textContent = String(it.grade);
+        b.appendChild(g);
+      }
+      el.historyList.appendChild(b);
+    });
+    if (el.historyCount) el.historyCount.textContent = "共 " + historyItems.length + " 份";
+  }
+
   async function loadReportHistory(currentRid) {
-    if (!ONLINE || !el.reportPick) return;
+    if (!ONLINE) return;
     try {
       const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
       const items = d.items || [];
+      renderHistoryList(items, currentRid);
+      if (!el.reportPick) return;
       el.reportPick.innerHTML = "";
       if (items.length <= 1) { el.reportPick.hidden = true; return; }
       items.forEach((it) => {
@@ -2390,14 +2471,54 @@
         el.reportPick.appendChild(o);
       });
       el.reportPick.hidden = false;
-    } catch (e) { /* 列表拉不到不影响看当前报告 */ }
+    } catch (e) {
+      // 网络抖动时保留上一次的列表，只在从没加载成功过时给一句提示
+      if (el.historyList && !el.historyList.dataset.loaded) {
+        el.historyList.innerHTML = '<div class="history-empty">读取失败，点刷新重试</div>';
+      }
+    }
   }
 
   if (el.reportPick) {
     el.reportPick.addEventListener("change", () => {
       const rid = el.reportPick.value;
       if (!rid || !ONLINE) return;
-      showReport(rid);
+      openDrawer(rid);   // 对话模式下顺手把收起的报告抽屉放出来
+    });
+  }
+
+  function closeHistoryMenu() {
+    if (!el.historyMenu || !el.historyBtn) return;
+    el.historyMenu.hidden = true;
+    el.historyBtn.setAttribute("aria-expanded", "false");
+  }
+  if (el.historyBtn && el.historyMenu) {
+    el.historyBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = el.historyMenu.hidden;
+      el.historyMenu.hidden = !open;
+      el.historyBtn.setAttribute("aria-expanded", String(open));
+      if (open) loadReportHistory(lastReportId || "");
+    });
+    document.addEventListener("click", (e) => {
+      if (!el.historyMenu.contains(e.target) && e.target !== el.historyBtn) closeHistoryMenu();
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeHistoryMenu(); });
+  }
+  if (el.historyList) {
+    el.historyList.addEventListener("click", (e) => {
+      const item = e.target.closest(".history-item");
+      if (!item || !ONLINE) return;
+      const rid = item.dataset.rid;
+      if (!rid) return;
+      openDrawer(rid);   // showReport + 放出右栏；手动模式下只负责显示
+      closeHistoryMenu();
+    });
+  }
+  if (el.historyRefreshBtn) {
+    el.historyRefreshBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      loadReportHistory(lastReportId || "");
     });
   }
 
@@ -2700,17 +2821,77 @@
 
   /* 对话模式下快捷芯片换成「一句话」示例，点击直接进主循环；
      手动模式仍用原来的「了解你」两轮问诊短语。 */
-  const AGENT_QUICK = [
-    "帮我看看最近是不是一直在刷美食，想换点别的",
+  /* 首屏示例句不再写死三条。36 句覆盖「我到底在看什么 / 时段习惯 / 作者内容 /
+     想改变什么 / 破茧行动 / 资源博主 / 报告数据 / 说不清的困惑」八个方面；
+     每次只露三条，点「↻ 换一批」翻下三条。36 正好 12 批，一轮之内不重样，
+     轮完重新洗牌再换一轮，这样每次打开看到的三条也不一定相同。 */
+  const AGENT_QUICK_POOL = [
+    /* 我到底在看什么 */
     "分析一下我的信息茧房，出一份报告",
-    "我几点最容易刷进去？是不是老在看同一个人",
+    "我是不是只盯着一类内容刷？帮我看清楚到底在刷什么",
+    "我的兴趣圈子是不是太窄了，和别人比差在哪",
+    "帮我看看我一直在重复看哪些话题",
+    "我的内容盘子长什么样，能不能画出来给我看",
+    "我想知道算法到底给我贴了什么标签",
+    /* 时段与习惯 */
+    "我几点最容易刷进去？是不是总在深夜停不下来",
+    "我一天里哪个时段刷得最凶，有什么规律吗",
+    "我是不是连着刷同一个人就停不下来",
+    "刷完经常一片空白，我到底把时间花哪了",
+    "工作日和周末我的刷法有什么不一样",
+    /* 作者与内容 */
+    "我是不是老在看同几个博主，换都换不掉",
+    "我关注的人是不是越来越像，帮我数数",
+    "我看的视频是不是都太短了，从来不点长的",
+    "哪些内容我总是点开又很快划走",
+    /* 想改变什么 */
+    "我想少刷一点，但总是控制不住，能帮我吗",
+    "我想刷到的东西真能用上，不是纯消磨时间",
+    "我想把视野打开一点，不知道从哪开始",
+    "我想戒掉睡前刷视频的习惯",
+    "我想知道怎么刷才不算浪费时间",
+    /* 破茧行动 */
+    "帮我看看最近是不是一直在刷美食，想换点别的",
+    "给我设计一条破茧路线，一步一步来",
+    "我现在最该跳出来看的是哪个领域",
+    "给我推荐几个我从没看过但可能喜欢的方向",
+    "帮我找点茧外的新入口，别还是老几样",
+    "从明天开始我具体该做哪三件事",
+    "有没有那种一看就想点开的长视频推荐",
+    /* 资源与博主 */
+    "给我推几个高质量博主，别是那种标题党",
+    "我想看点有深度的长片，你帮我挑",
+    "有没有跨领域的好内容，我想换换口味",
+    "帮我找些冷门但真有料的账号",
+    /* 报告与数据 */
+    "这次和上次的报告比，我有没有进步",
+    "我的「连刷克制」分怎么算的，为什么这么低",
+    "把报告导出成 Word，我要存档",
+    /* 说不清的困惑 */
+    "感觉自己被算法困住了，能帮我逃出来吗",
+    "我说不清哪里不对，就是觉得刷得越来越没意思",
   ];
+  let quickOrder = null;   // 洗牌后的示例句顺序
+  let quickCursor = 0;     // 当前从哪一条开始露三条
+  function shuffledQuick() {
+    const a = AGENT_QUICK_POOL.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
   function renderQuick() {
     const box = el.quickReplies;
     if (!box) return;
     const n = intakeAnswers.length;
-    const items = agentMode ? AGENT_QUICK
-      : (n >= 2 ? [] : (QUICK[n + 1] || []));
+    const items = agentMode ? [] : (n >= 2 ? [] : (QUICK[n + 1] || []));
+    if (agentMode) {
+      if (!quickOrder) quickOrder = shuffledQuick();
+      for (let i = 0; i < 3; i++) {
+        items.push(quickOrder[(quickCursor + i) % quickOrder.length]);
+      }
+    }
     box.innerHTML = "";
     items.forEach((t) => {
       const b = document.createElement("button");
@@ -2725,6 +2906,19 @@
       });
       box.appendChild(b);
     });
+    if (agentMode) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "quick-chip quick-refresh";
+      more.textContent = "↻ 换一批";
+      more.title = "换三个问题看看：一共 36 句，覆盖茧房、习惯、破茧、资源等好多方面";
+      more.addEventListener("click", () => {
+        quickCursor = (quickCursor + 3) % quickOrder.length;
+        if (quickCursor === 0) quickOrder = shuffledQuick();
+        renderQuick();
+      });
+      box.appendChild(more);
+    }
     box.classList.toggle("has-items", items.length > 0);
   }
 
@@ -3092,27 +3286,8 @@
   applyMode();
   updateStartState();
 
-  /* 刷新后把这条会话的产物卡接回来：报告文件还在本机，不需要重跑检测 */
-  async function restoreAgentSession() {
-    if (!ONLINE || !agentMode) return;
-    try {
-      const d = await fetch(API + "/api/agent/session?session_id=" + encodeURIComponent(agentSessionId),
-        { cache: "no-store" }).then((r) => r.json());
-      const arts = (d && d.artifacts) || [];
-      if (!arts.length) return;
-      pushMsg("agent", AGENT_TALK.restoreSession);
-      arts.slice(-3).forEach((a) => pushCard("artifact", {
-        rid: a.rid, title: a.title || "信息茧房检测报告",
-        subtitle: a.subtitle || (a.at || "") + " · 点击预览",
-        word_url: a.word_url, version: a.version,
-      }, true));
-      if (d.last_rid) {
-        lastReportId = d.last_rid;
-        const h = $("drawerHandle"); if (h) h.hidden = false;
-      }
-      el.chatLog.scrollTop = el.chatLog.scrollHeight;
-    } catch (e) { /* 会话恢复失败不影响首屏 */ }
-  }
+  /* 不再在对话里推送往期报告卡：历史报告统一从顶栏「▤ 历史记录」进入，
+     刷新后对话首屏保持干净，只有本轮真正新生成的报告才会推产物卡。 */
   // 刻意不在启动时读 /api/data-status，也不自动导入本机残留文件：
   // 上一版这么做过，结果后端留着上次采集的 1785 条旧记录，
   // 用户刚打开页面、什么都没采，按钮就亮了，还可能拿旧数据出报告。
@@ -3122,7 +3297,9 @@
   pushMsg("agent", agentMode ? AGENT_TALK.greeting : INTAKE.greeting);
   renderQuick();
   el.identityInput.focus();
-  restoreAgentSession();
+
+  /* 历史记录入口：启动就拉一次，不必等跑完检测才出现 */
+  if (ONLINE) loadReportHistory(lastReportId || "");
 
   /* ================= 新手引导（使用说明） =================
      默认对话模式：讲清「说一句话 → 计划卡 → 步骤行 → 文件卡 → 右栏收放 → 追问改稿」，
@@ -3142,7 +3319,7 @@
         "我会先给一张计划卡，说清打算分几步",
         "采集、检测、出报告都在同一条对话里接着做，不用换页面",
       ],
-      tip: "不想打字就点输入框上方的快捷句，点一下直接开跑。",
+      tip: "不想打字就点输入框上方的示例句，点一下直接开跑；想换话题点「↻ 换一批」，36 句轮着出。",
     },
     {
       icon: "⚙️",
@@ -3161,7 +3338,7 @@
       points: [
         "报告生成后出现在对话里，不会自动占满屏幕",
         "点「打开预览 →」右侧滑出；头部「收起 ›」收回，右边留一条细把手",
-        "卡片上可直接下载 Word；刷新页面，文件卡会从本机会话接回",
+        "卡片上可直接下载 Word；往期报告从顶栏「▤ 历史记录」随时翻回",
       ],
     },
     {

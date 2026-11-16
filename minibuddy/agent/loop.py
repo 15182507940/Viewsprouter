@@ -79,6 +79,15 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
    数据还没就绪时只说一句「需要先采集一次观看记录」，其余交给工具；
    数据就绪就直接把活干完，不要让用户替你调度流程。
 
+报告追问（★ 对话模式的关键能力）：
+用户拿到报告后会在对话里继续问「我的茧型是什么意思」「这几条资源为什么推荐」。
+这类问题必须能基于刚才那份报告回答，而不是被当成新检测重跑一遍流水线。
+调用方（app.py）在识别到追问时会传入 report_ctx（那份报告的结构化内容）和
+followup=True；这时：
+- 报告内容注入上下文，模型看得到五维/茧型/方案/资源；
+- wants_report 关闭，模型可直接调 answer_user 用文字回答，不会被 REPORT_NUDGE 拉回去出报告；
+- 只有用户明确说「重新检测 / 再出一份 / 换一批」时，调用方才不置 followup，照常走流水线。
+
 对话关联（★ 用户最在意的一点）：
 任务里可能带一段「用户在会话里明确提出的问题/要求」。这不是背景装饰——
 报告必须把这些问题当成一等公民：
@@ -89,8 +98,67 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 哪怕用户没提任何问题（asks 为空），也正常走流水线，报告不要出现空板块。"""
 
 
+def _report_brief(report_ctx):
+    """把一份已生成的报告压成模型能读懂的追问背景，不需要再跑任何工具。"""
+    if not isinstance(report_ctx, dict) or not report_ctx:
+        return ""
+    lines = ["【用户正在追问的、上一次已经生成的检测报告（直接基于这些真实数据回答，"
+             "不要臆造数字，也不要重新跑检测）】"]
+    m = report_ctx.get("metrics") or {}
+    if m:
+        dims = " / ".join(f"{k}={m[k]}" for k in
+                          ("entropy", "diversity", "repeat_rate", "night_ratio",
+                           "save_rate", "streak_best", "total") if k in m)
+        lines.append("五维与规模：" + (dims or str(m)[:400]))
+    psych = report_ctx.get("psych")
+    if psych:
+        lines.append("茧型诊断：" + str(psych)[:1200])
+    plan = report_ctx.get("plan") or []
+    if plan:
+        lines.append("破壁方案：" + "; ".join(str(p)[:120] for p in plan[:8]))
+    res = report_ctx.get("resources") or []
+    if res:
+        picked = []
+        for r in res[:8]:
+            if isinstance(r, dict):
+                picked.append(f"{r.get('who','')}·{r.get('what','')}"
+                              f"（{str(r.get('why',''))[:80]}）")
+            else:
+                picked.append(str(r)[:100])
+        lines.append("报告里推荐的资源：" + "; ".join(picked))
+    # 证据明细：没有这段，追问「我几点刷得最多」「是不是总看一个人」时
+    # 模型只看得到五维分数，只能编一句空话。这里给的是那次检测的真实数字。
+    evi = report_ctx.get("evidence") or {}
+    if evi:
+        lines.append("【这次检测的真实明细（回答时段/作者/内容类问题时直接引用）】")
+        if evi.get("hour_slots"):
+            lines.append("刷得最多的时段：" + " / ".join(
+                f"{s.get('slot')} {s.get('n')}条(在看{s.get('cat')})"
+                for s in evi["hour_slots"][:4]))
+        if evi.get("streak_author"):
+            lines.append(f"连刷：{evi['streak_author']} 最多连着 {evi['streak_count']} 条")
+        if evi.get("top_authors"):
+            lines.append("看得最多的作者：" + "; ".join(
+                f"{a[0]}({a[1]}条)" for a in evi["top_authors"][:3]))
+        if evi.get("topic_clusters"):
+            lines.append("反复看的内容：" + "; ".join(
+                f"{c.get('name')}占{round(float(c.get('share') or 0) * 100)}%"
+                for c in evi["topic_clusters"][:3]))
+        if evi.get("top_categories"):
+            lines.append("品类分布：" + "; ".join(
+                f"{c[0]}占{round(float(c[1]) * 100)}%" for c in evi["top_categories"][:4]))
+        if evi.get("short_video_ratio") is not None:
+            lines.append(f"短内容占比 {round(float(evi['short_video_ratio']) * 100)}%，"
+                         f"长片占比 {round(float(evi.get('long_form_ratio') or 0) * 100)}%，"
+                         f"单条观看中位数 {evi.get('watched_p50_sec')} 秒")
+    if report_ctx.get("asks"):
+        lines.append("用户当时提的问题：" + "; ".join(str(a)[:120] for a in report_ctx["asks"][:6]))
+    return "\n".join(lines)
+
+
 def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None,
-        dialog=None, asks=None, on_retry=None, on_review=None, history=None):
+        dialog=None, asks=None, on_retry=None, on_review=None, history=None,
+        report_ctx=None, followup=False):
     """主循环。
 
     参数：
@@ -106,6 +174,8 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         on_retry(step, tool, args, message, attempt, phase): 失败重试过程（SSE 推送）
         on_review(verdict): 评审 Agent 的自审结论（SSE 推送）；传 None 则关闭评审
         history: 本条会话此前的消息 [{role, content}]，注入上下文实现真·多轮
+        report_ctx: 若本轮是对已生成报告的追问，传那份报告的结构化内容（dict）
+        followup: True=这是报告追问，直接基于 report_ctx 回答，不强制出报告
 
     返回：{ok, summary, steps, context}
     """
@@ -142,13 +212,19 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
             for d in dialog[-16:]
         )
         mem.add_user(f"【检测前对话记录】（报告要回应这里的诉求）\n{dlg_lines}")
+    # 【报告追问】把上一次报告的真实内容注入上下文——这是能答上来的前提。
+    # 没有这段，模型只看到「用户问了句关于报告的话」却看不到报告本身，只能瞎猜。
+    brief = _report_brief(report_ctx)
+    if brief:
+        mem.add_user(brief)
     mem.add_user(f"身份描述：{identity}\n任务：{task}")
     nudges = 0
     report_nudges = 0
-    report_done = False                       # make_report 成功过没有
+    report_done = bool(brief)                 # 追问场景：报告其实已经生成过了
     reviewed = False                          # 评审员只审一次，避免来回拉扯
     blob = f"{task or ''} {identity or ''}"
-    wants_report = not any(k in blob for k in REPORT_OPT_OUT)
+    # 追问时关掉「必须出报告」：报告已存在，再出一份是答非所问。
+    wants_report = (not followup) and not any(k in blob for k in REPORT_OPT_OUT)
 
     for step in range(MAX_STEPS):
         # 【思考】带着上下文调模型，决定下一步

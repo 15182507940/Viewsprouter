@@ -249,16 +249,16 @@ print(f"   画像: {pp['data']['psych'][:70]}…")
 assert pp["data"]["evidence_used"] is True, "画像应使用真实记录证据"
 assert any(a in pp["data"]["psych"] for a in real_authors), "画像应引用真实 UP 主"
 
-# 短板优先：收藏率 100%（收藏克制 0 分）时不能判「信息均衡」
-bad_metrics = dict(metrics_one, save_rate=1.0, entropy=0.95, diversity=0.9,
+# 短板优先：连刷 8 条（连刷克制 0 分）时不能判「信息均衡」
+bad_metrics = dict(metrics_one, streak_best=8, entropy=0.95, diversity=0.9,
                    repeat_rate=0.05, night_ratio=0.05)
 rep = MakeReport(workspace=A.WORKSPACE).run(metrics=bad_metrics, psych="x",
                                             resources=[], plan=[], identity="t", task_id="worstcase")
 html_bad = open(rep["data"]["report_path"], encoding="utf-8").read()
-print("   收藏全部失衡时的判定:", "信息失衡" if "信息失衡" in html_bad else
+print("   连刷全部失衡时的判定:", "信息失衡" if "信息失衡" in html_bad else
       ("信息亚健康" if "信息亚健康" in html_bad else "信息均衡"))
 assert "信息均衡" not in html_bad, "单项崩掉时不能判「信息均衡」"
-assert "最短板：<b>收藏克制 0%</b>" in html_bad, "报告应标出最短板"
+assert "最短板：<b>连刷克制 0%</b>" in html_bad, "报告应标出最短板"
 assert "数据来源：" in html_bad, "报告应标注数据来源"
 
 print("\n" + "=" * 60)

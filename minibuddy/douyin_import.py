@@ -87,14 +87,43 @@ def _kw_table():
     return _KW_CACHE
 
 
+# 六类没命中时的标签兜底。用户 2026-11-16 明确要求：「尽量不要出现其他这个类别，
+# 视频也是有标签的吧」——话题标签本身就是一种分类，用它比一律记「其他」更看得见
+# 「我到底在刷什么」。只收短而干净的中文标签，避免长句 / 时间戳 / 纯英文脏数据
+# 当品类（那只是另一种形式的「无法分类」）。
+_TOPIC_NOISE = {
+    "日常", "生活", "记录生活", "日常记录", "分享", "热门", "推荐", "原创",
+    "我的日常", "今天", "这个", "那个", "视频", "日常vlog", "快乐", "搞笑视频",
+    "美好生活", "日常分享", "记录", "随手拍",
+}
+
+
+def _clean_topic(t):
+    """把话题标签洗成能当品类显示的短中文词；不合格返回空串。"""
+    s = str(t or "").strip().lstrip("#").strip()
+    s = re.sub(r"\s+", "", s)
+    if not (2 <= len(s) <= 10):
+        return ""
+    if not re.search(r"[\u4e00-\u9fff]", s):
+        return ""
+    if s.lower() in _TOPIC_NOISE:
+        return ""
+    return s
+
+
 def classify(topics, title=""):
-    """把话题标签 + 标题映射到六类之一，认不出来归「其他」。"""
+    """话题标签 + 标题 → 品类。六类优先；认不出就用干净标签本身，尽量不落「其他」。"""
     parts = [t for t in (topics or []) if isinstance(t, str)]
     text = " ".join(parts) + " " + (title or "")
     text = re.sub(r"[#@]", " ", text).lower()
     for kw, cat in _kw_table():
         if kw in text:
             return cat
+    # 标签兜底：按原顺序取第一个干净的中文话题标签当品类。
+    for t in parts:
+        c = _clean_topic(t)
+        if c:
+            return c
     return "其他"
 
 

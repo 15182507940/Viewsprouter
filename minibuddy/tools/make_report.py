@@ -18,6 +18,7 @@ from .base import Tool
 from .make_chart import radar_svg, health_values, DIMS
 from . import evidence as ev_mod
 from . import bubble_map as B
+from . import cocoon_progress as CP
 from .make_visuals import TOKENS, icon, viz_section, poster_html
 
 # 资源池的距离筛选：报告是落盘的静态 HTML，筛选只用内联脚本改 hidden，
@@ -283,6 +284,25 @@ class MakeReport(Tool):
                     "data": {"error": "sandbox"}, "artifacts": []}
         os.makedirs(self.workspace, exist_ok=True)
         path_out, poster_out, meta_out = _paths["report"], _paths["poster"], _paths["meta"]
+
+        # 破茧进度：先算对照（读上一份快照），再存本次快照，顺序不能反——
+        # 反了就会把「本次」当成上一次，出现自己跟自己比、新入口恒为 0。
+        progress = {"state": "baseline", "new_count": 0, "new_words": []}
+        try:
+            snap = CP.make_snapshot(rid, metrics, ev,
+                                    grade=meta.get("grade", ""),
+                                    score=meta.get("score", 0))
+            progress = CP.compare(self.workspace, snap)
+            CP.save(self.workspace, snap)
+            # 对照卡插在「一眼看懂」之后：用户第一屏就能看到进度。
+            card = CP.card_html(progress)
+            anchor = "<h4>二、你的五个健康分</h4>"
+            if card and anchor in html:
+                html = html.replace(anchor, card + "\n" + anchor, 1)
+                html = html.replace("</style>", CP.PROGRESS_CSS + "\n</style>", 1)
+        except Exception as e:
+            print(f"[破茧进度] 快照/卡片失败（报告本身不受影响）：{e}")
+
         tmp = path_out + ".tmp"
         last_err = None
         for _ in range(5):
@@ -297,6 +317,7 @@ class MakeReport(Tool):
                              "resources": resources, "plan": plan,
                              "method": method, "check": check,
                              "asks": [str(a) for a in (asks or [])][:6]})
+                meta["progress"] = progress
                 with open(meta_out, "w", encoding="utf-8") as f:
                     json.dump(meta, f, ensure_ascii=False, indent=1)
                 last_err = None
@@ -340,27 +361,35 @@ class MakeReport(Tool):
             "ok": True,
             "summary": f"报告已生成：{path_out}",
             "data": {"report_path": path_out, "report_id": rid,
-                     "poster_path": poster_out, "review": review_info},
+                     "poster_path": poster_out, "review": review_info,
+                     "progress": progress,
+                     # 随内存交给 app.py 存进报告上下文，供后续追问时注入模型
+                     "chat_brief": _chat_brief(ev, m)},
             "artifacts": [path_out],
         }
 
     # ---------- 回应专章 ----------
-    def _asks_html(self, asks, dialog, ev, m, plan, resources, psych_parts):
-        """「回应你的问题」：把用户检测前对话里的问题逐条对着本次数据回答。
+    def _asks_html(self, asks, dialog, ev, m, plan, resources, psych_parts, progress=None):
+        """「回应你的问题」：按问题意图从本次真实证据里取数作答。
 
-        数据从三处来，全部是本次分析的真实产物：
-        ev 证据层（标题/作者/时段的原始事实）、m 五维指标、plan+resources 破壁方案。
-        AI 检测前的回复（dialog 里 role=assistant）优先拿来当答案素材——
-        那是产品当时对用户的承诺，报告接住它，关联感才立得住。
-        返回 (html, 使用的诉求列表)；asks 为空时返回 ("", [])，整节不出现。
+        旧版只有几条写死的关键词（时间/换/为什么…），用户问「我几点最容易刷进去」
+        因为没有「时间」二字就落空，「换都换不掉」的「换」又被误判成要换资源。
+        现在按「时段 / 作者 / 连刷 / 内容重复 / 时长 / 指标算法 / 资源 / 对比 / 导出」
+        九类意图取数，每条问题可命中多类，最多给三段具体事实。
         """
         asks = [str(a).strip() for a in (asks or []) if str(a).strip()]
         if not asks:
             return "", []
         ev = ev or {}
         total = ev.get("total") or m.get("total") or 0
+
+        def pct(x):
+            try:
+                return f"{float(x) * 100:.0f}%"
+            except Exception:
+                return "—"
+
         clusters = [c for c in (ev.get("topic_clusters") or []) if (c.get("share") or 0) >= 0.05]
-        rep = ev.get("repeat_ratio")
         distinct = ev.get("distinct_titles") or 0
         slots = ev.get("hour_slots") or []
         night = sum(s.get("n", 0) for s in slots if s.get("h", 12) >= 23 or s.get("h", 12) < 5)
@@ -379,40 +408,116 @@ class MakeReport(Tool):
             str(d.get("content"))[:120] for d in (dialog or [])
             if isinstance(d, dict) and d.get("role") == "assistant"
         )[:400]
+        top_authors = [a for a in (ev.get("top_authors") or []) if a and a[0]][:3]
+        streak_author = ev.get("streak_author") or ""
+        streak_n = int(ev.get("streak_count") or 0)
+        short_r = ev.get("short_video_ratio")
+        long_r = ev.get("long_form_ratio")
+        p50 = int(ev.get("watched_p50_sec") or 0)
+        wd = ev.get("weekday_dist") or {}
+        cat_streak = ev.get("cat_streak_name") or ""
+        cat_n = int(ev.get("cat_streak_count") or 0)
+
+        def facts(q):
+            """按意图从证据层取真实事实；一个问题可命中多类，最多三段。"""
+            out = []
+            # ① 时段：几点 / 深夜 / 睡前 / 周末 / 时间花哪 / 刷进去
+            if any(k in q for k in ("几点", "时段", "深夜", "睡前", "晚上", "时间花",
+                                    "哪段时间", "周末", "工作日", "刷进去", "一天里")):
+                if slots:
+                    big = max(slots, key=lambda s: s.get("n", 0))
+                    out.append(
+                        f"你刷得最狠的是{big.get('slot', '')}（{big.get('n', 0)} 条，"
+                        f"当时主要在看「{_esc(str(big.get('cat', '')))}」）；"
+                        f"23 点以后占 {night_pct:.0f}%。")
+                if wd and any(k in q for k in ("周末", "工作日")):
+                    out.append("按星期看：" + "、".join(
+                        f"{k} {v} 条" for k, v in list(wd.items())[:7]) + "。")
+            # ② 作者：博主 / 同一个人 / 几个人 / 关注的人
+            if any(k in q for k in ("博主", "作者", "同一个人", "几个人", "关注的人",
+                                    "同一个号", "老在看", "熟脸", "供血", "账号")):
+                if top_authors:
+                    out.append("看得多的是" + "、".join(
+                        _esc(str(a[0])) for a in top_authors)
+                        + f"；前三位合计占 {pct(ev.get('top3_author_ratio'))}。")
+                if streak_author and streak_n:
+                    out.append(f"其中「{_esc(streak_author)}」最多连着刷了 {streak_n} 条。")
+            # ③ 连刷 / 控制不住 / 少刷 / 戒掉
+            if any(k in q for k in ("连着刷", "连刷", "控制不住", "少刷", "停不下", "戒掉")):
+                if streak_author and streak_n:
+                    out.append(f"最长一次是连着看「{_esc(streak_author)}」{streak_n} 条"
+                               "——这就是「连刷克制」扣分的地方，方案第 1 条针对它。")
+                elif worst_dim and "连刷" in worst_dim:
+                    out.append(f"「连刷克制」是本次最短板（{round(worst_val * 100)}%），方案里先改它。")
+            # ④ 内容重复 / 圈子窄 / 一类内容 / 话题
+            if any(k in q for k in ("重复", "话题", "同类", "一类", "圈子", "一直",
+                                    "内容盘", "标签")):
+                if clusters and total:
+                    top = clusters[0]
+                    names = [x for x in (top.get("authors") or []) if x][:2]
+                    who = f"（主要是{'、'.join(_esc(str(x)) for x in names)}）" if names else ""
+                    out.append(f"{total} 条里「{_esc(str(top.get('name', '')))}」占 "
+                               f"{pct(top.get('share'))}（{top.get('n', 0)} 条）{who}；"
+                               f"去重后只有 {distinct} 个不同标题。")
+                if cat_streak and cat_n:
+                    out.append(f"还有一段连着 {cat_n} 条都是「{_esc(cat_streak)}」。")
+            # ⑤ 时长：太短 / 长片 / 长视频 / 深度
+            if any(k in q for k in ("太短", "长的", "长片", "长视频", "深度", "时长",
+                                    "划走", "点开又")):
+                if short_r is not None or long_r is not None:
+                    out.append(f"短内容占 {pct(short_r)}，长片只占 {pct(long_r)}；"
+                               f"单条观看中位数 {p50} 秒。")
+            # ⑥ 指标 / 分数 / 怎么算 / 短板 / 茧房
+            if any(k in q for k in ("怎么算", "分数", "五维", "短板", "健康", "严重",
+                                    "程度", "茧房", "困住", "算法")):
+                if worst_dim:
+                    out.append(f"五维里最低的是「{_esc(worst_dim)}」"
+                               f"（{round(worst_val * 100)}%），是最该先补的一项。")
+                if "连刷" in q or "怎么算" in q:
+                    out.append("「连刷克制」按最长连续看同一个人的条数算，连到 8 条即 0 分；"
+                               f"你这次是 {streak_n} 条。")
+            # ⑦ 资源 / 推荐 / 新方向 / 破茧路线 / 具体做什么
+            # 「换都换不掉」是在抱怨作者集中，不是要换资源，必须排除。
+            if any(k in q for k in ("推荐", "给我推", "找点", "想看", "想换", "换换口味",
+                                    "新领域", "新入口", "破茧路线", "从明天", "三件事",
+                                    "跳出来", "没看过", "用上", "有用", "消磨", "视野",
+                                    "从哪开始", "怎么刷", "浪费")) and "换不掉" not in q:
+                out.append("具体看什么直接翻下面的资源池：先看「先走这三步」，"
+                           "那三条都落在你这次记录里没出现过的方向；每栏也标了离你的茧有多远。")
+                if plan:
+                    out.append("方案第 1 条：" + _esc(str(plan[0])[:90]) + "。")
+            # ⑧ 前后对比
+            if any(k in q for k in ("进步", "上次", "这次比", "对比", "变化")):
+                st = (progress or {}).get("state") or ""
+                if st == "compare":
+                    out.append("报告顶部的「破茧前后对照」卡就是这次和上次的对比，"
+                               "新入口看卡片里的类目。")
+                elif st == "baseline":
+                    out.append("这是第一次检测，还没有可比的上一份；下次检测后会出现对照卡。")
+                elif st == "mismatch":
+                    out.append("两次检测间隔太短，对照卡会提示只做粗看。")
+            # ⑨ 导出 / 存档
+            if any(k in q for k in ("导出", "Word", "存档", "下载")):
+                out.append("用报告上方的「下载 Word 版」按钮即可导出存档。")
+            # 说不清的困惑：接住检测前 AI 说过的承诺
+            if not out and any(k in q for k in ("没意思", "不对", "困住", "逃出来",
+                                                "一片空白", "白")):
+                if ai_said:
+                    out.append(f"结合本次数据：{ai_said[:140]}")
+                elif clusters and total:
+                    out.append(f"这次 {total} 条记录里「{_esc(str(clusters[0].get('name', '')))}」"
+                               f"占了 {pct(clusters[0].get('share'))}，"
+                               "是不是这一块看腻了，往下看看破壁方案里换换口味的几条。")
+            return out[:3]
 
         items = []
         for i, q in enumerate(asks[:6]):
-            a_bits = []
-            # ① 用真实数据回答「为什么/怎么回事」类问题
-            low = q.lower()
-            if clusters and total and any(k in q for k in ("为什么", "怎么", "总", "一直", "重复", "同类")):
-                top = clusters[0]
-                names = [x for x in (top.get("authors") or []) if x][:2]
-                who = f"（主要来自{'、'.join(names)}）" if names else ""
-                a_bits.append(
-                    f"数据支持这个感觉：{total} 条记录里「{_esc(top.get('name', ''))}」类占 "
-                    f"{(top.get('share') or 0) * 100:.0f}%（{top.get('n', 0)} 条）{who}，"
-                    f"去重后只有 {distinct} 个不同标题。")
-            if ("时间" in q or "少刷" in q or "控制" in q) and slots:
-                big = max(slots, key=lambda s: s.get("n", 0))
-                a_bits.append(
-                    f"你刷得最狠的时段是{big.get('slot', '')}（{big.get('n', 0)} 条，"
-                    f"当时多在看「{big.get('cat', '')}」），深夜 23 点后占 {night_pct:.0f}%——"
-                    f"方案第 1 条就是从这时段下手的。")
-            if ("推荐" in q or "想看" in q or "想学" in q or "换" in q or "推荐" in low) and resources:
-                a_bits.append("具体看什么，直接翻下面的资源池：先看「先走这三步」，"
-                              "那三条都落在你这次记录里没出现过的方向；一栏一个关键词，"
-                              "栏里的视频标题都真的出现这个词，每栏也标了它离你的茧有多远。")
-            # ② 用短板指标回答「健康/严重吗」类问题
-            if worst_dim and any(k in q for k in ("严重", "健康", "问题", "茧", "程度")):
-                a_bits.append(f"五维里最短板是「{worst_dim}」({round(worst_val * 100)}%)"
-                              + ("，属于本次检测最该先补的一项。" if worst_val < 0.35 else "。"))
-            # ③ 兜底：接住 AI 当时的回复 + 指向方案
+            a_bits = facts(q)
             if not a_bits:
                 if ai_said:
-                    a_bits.append(f"结合本次检测的数据与下方方案：{ai_said[:140]}")
+                    a_bits = [f"结合本次检测的数据与下方方案：{ai_said[:140]}"]
                 else:
-                    a_bits.append("答案已并入「破壁方案」与「茧型诊断」两节，往下看对应条目。")
+                    a_bits = ["答案已并入「破壁方案」与「茧型诊断」两节，往下看对应条目。"]
             lead = f"（来源：你检测前的原话）" if i == 0 else ""
             items.append(
                 f'<div class="qa"><div class="qa-n">{i + 1}</div><div class="qa-body">'
@@ -1067,7 +1172,8 @@ class MakeReport(Tool):
     # 第五节破壁方案仍用同一批真抓数据排动作，数据链路不变。
 
     def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None,
-                    pool=None, hot=None, fresh=None, rid="", asks=None, dialog=None):
+                    pool=None, hot=None, fresh=None, rid="", asks=None, dialog=None,
+                    progress=None):
         ev = ev or {}
         pool = pool or []
         hot = hot or []
@@ -1173,7 +1279,8 @@ class MakeReport(Tool):
         )
         # 【回应专章】用户检测前在对话里提的问题/要求，逐条基于本次真实数据回答。
         # 有对话才出这一节；asks 为空时整块消失，不留空壳。先算出来再决定后续小节编号。
-        asks_block, asks_used = self._asks_html(asks, dialog, ev, m, plan, resources, psych_parts)
+        asks_block, asks_used = self._asks_html(asks, dialog, ev, m, plan, resources,
+                                                psych_parts, progress)
 
         # 小节编号：证据段（ev_html）有时出现，回应专章按需出现，后面几节动态顺延，
         # 避免出现「回应你的问题」时后面编号还停在原处、对不上的问题。
@@ -1828,10 +1935,10 @@ def _dim_talk(i, v):
         return ("基本不在深夜刷" if v >= 0.7 else
                 "深夜刷得有点多" if v >= 0.4 else
                 "大半夜刷得停不下来")
-    # 收藏克制
-    return ("收藏基本不落灰" if v >= 0.7 else
-            "收藏了一些没再看" if v >= 0.4 else
-            "收藏一大堆却从没再看")
+    # 连刷克制：分数越低 = 连着刷同一个人越久 = 被钩得越深
+    return ("很少连着刷同一个人" if v >= 0.7 else
+            "有时连着刷一个人刷很久" if v >= 0.4 else
+            "一口气能连刷同一个人七八条")
 
 
 def _esc(s):
@@ -1851,6 +1958,42 @@ def _span_minutes(a, b):
         return int((t2 - t1).total_seconds() // 60)
     except Exception:
         return 0
+
+
+def _chat_brief(ev, m=None):
+    """给「报告追问」用的证据摘要。
+
+    _slim_evidence 是给 Word 版排版的，故意不带作者/时段/时长明细；
+    但用户在对话里问「我几点刷得最多」「是不是老看同一个人」时，
+    模型必须看得到这些数字才答得出来。这份摘要只随内存上下文走，不落盘。
+    """
+    if not ev:
+        return {}
+    slots = sorted(ev.get("hour_slots") or [],
+                   key=lambda s: -(s.get("n") or 0))[:4]
+    clusters = []
+    for c in (ev.get("topic_clusters") or [])[:4]:
+        clusters.append({"name": c.get("name"), "share": c.get("share"),
+                         "n": c.get("n"), "authors": (c.get("authors") or [])[:2]})
+    return {
+        "total": ev.get("total") or 0,
+        "top_categories": (ev.get("top_categories") or [])[:4],
+        "top_authors": (ev.get("top_authors") or [])[:3],
+        "top3_author_ratio": ev.get("top3_author_ratio"),
+        "streak_author": ev.get("streak_author") or "",
+        "streak_count": ev.get("streak_count") or 0,
+        "hour_slots": slots,
+        "busiest_window": ev.get("busiest_window") or {},
+        "weekday_dist": ev.get("weekday_dist") or {},
+        "topic_clusters": clusters,
+        "repeat_ratio": ev.get("repeat_ratio"),
+        "distinct_titles": ev.get("distinct_titles"),
+        "short_video_ratio": ev.get("short_video_ratio"),
+        "long_form_ratio": ev.get("long_form_ratio"),
+        "watched_p50_sec": ev.get("watched_p50_sec"),
+        "cat_streak_name": ev.get("cat_streak_name") or "",
+        "cat_streak_count": ev.get("cat_streak_count") or 0,
+    }
 
 
 def _slim_evidence(ev):

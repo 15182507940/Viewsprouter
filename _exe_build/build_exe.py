@@ -213,7 +213,8 @@ def main():
     print("[1/5] 工具模块清单：%d 个 → tools_modules.json" % len(names))
 
     hidden = (["runtime_paths", "app", "sandbox", "session_store",
-               "agent.loop", "agent.reviewer", "tools.base", "tools.registry"]
+               "agent.loop", "agent.reviewer", "tools.base", "tools.registry",
+               "tools.cocoon_progress"]
               + ["tools." + n for n in names])
     excludes = ["tkinter", "matplotlib", "numpy", "PIL", "pytest", "IPython",
                 "jupyter", "scipy", "pandas", "PyQt5", "PySide2", "wx"]
@@ -262,6 +263,18 @@ def main():
             print("        ", p)
         return 3
     print("      安全校验通过：无 .env / key.env / .devmode / 个人缓存 / 备份目录")
+
+    # 打包成功后立刻同步到副本根目录并校验，确保用户双击的位置就是最新版。
+    # 同步失败会让整个打包以非零码退出，不会被当成成功。
+    try:
+        import sync_root
+        rc = sync_root.sync_all(verbose=True)
+        if rc:
+            print("      ⚠️ 同步到根目录失败（见上），本次产物仅在 out 里，用户点到的仍是旧版！")
+            return rc
+    except Exception as e:
+        print("      ⚠️ 同步模块调用失败：", e)
+        return 4
     return 0
 
 

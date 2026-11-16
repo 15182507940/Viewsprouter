@@ -836,7 +836,7 @@ def _extract_asks(dialog):
 
 
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
-              session_id="default"):
+              session_id="default", report_id=""):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
@@ -903,7 +903,18 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         ask_lines = "\n".join(f"  {i+1}. {a}" for i, a in enumerate(asks))
         dialog_block = (f"检测前用户在对话里明确提出的问题/要求（报告必须逐条回应）：\n{ask_lines}")
         base_task = f"{base_task}\n{dialog_block}"
-    if LAST_RUN["summary"]:
+    # 【报告追问判定】用户已有报告、且这一句不是在要求重新分析时，按「追问」处理：
+    # 把那份报告的真实内容注入主循环，让模型基于它回答，而不是重跑流水线出第二份报告。
+    new_analysis_marks = ("重新检测", "重新分析", "再检测", "再分析", "再出一份", "再生成一份",
+                          "重新生成", "换一批", "换一组", "重做", "从头", "重新来")
+    wants_new = any(k in user_part for k in new_analysis_marks)
+    report_ctx = chat_contexts.get(report_id) if report_id else None
+    followup = bool(report_ctx) and not wants_new
+    if followup:
+        # 追问不需要「数据文件已就绪」那套检测开场，直接把用户原话作为任务
+        task_text = f"用户追问（关于刚才那份检测报告）：{user_part}"
+        q.put(("agent", {"message": "我来看一下那份报告里的数据，再回答你。"}))
+    elif LAST_RUN["summary"]:
         task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
                      f"本轮用户任务：{base_task}")
     else:
@@ -939,6 +950,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         nonlocal report_id
         if result.get("ok"):
             d = result.get("data", {})
+            # 追问场景：answer_user 的答案就是给用户的回复，直接推成对话气泡。
+            # 普通检测里这一步不会发生（检测走的是 make_report → 产物卡）。
+            if followup and tool_name == "answer_user":
+                answer = str(result.get("summary") or d.get("answer") or "")
+                q.put(("agent", {"message": answer}))
             if tool_name == "compute_metrics":
                 ctx["metrics"] = d
             elif tool_name == "profile_psych":
@@ -950,6 +966,9 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                 ctx["method"] = d.get("method", [])
             elif tool_name == "make_report":
                 rid = d.get("report_id", "")
+                # 追问时模型要能引用时段/作者/内容明细，光有五维分数答不具体
+                if d.get("chat_brief"):
+                    ctx["evidence"] = d["chat_brief"]
                 if rid:
                     report_id = rid
                     # 【对话模式】报告不是「右栏自动出现的一块 DOM」，而是
@@ -969,6 +988,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                             "subtitle": f"{time.strftime('%H:%M')} 生成 · 7 节 · 点击预览",
                             "url": f"/api/artifact/{rid}.html",
                             "word_url": f"/api/report/{rid}.docx",
+                            # 破茧进度：前端在产物卡下面补一句话，不额外推一条消息
+                            "progress": d.get("progress") or {},
                         }))
                     except Exception as e:
                         print(f"[会话] 产物卡登记失败（不影响报告本身）：{e}")
@@ -989,6 +1010,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
             chat_contexts[report_id] = dict(ctx)
             q.put(("done", {"summary": summary, "steps": steps,
                             "report_id": report_id, "artifacts": arts}))
+        elif followup:
+            # 报告追问：答案已由 on_step 推成对话气泡；done 只做收尾，
+            # 别让前端把文字塞进报告区、也别再弹一条「检测完成」。
+            q.put(("done", {"summary": summary, "steps": steps,
+                            "chat_answer": True, "artifacts": arts}))
         else:
             # 对话类任务（answer_user）没有报告，也正常完成：前端只展示文字结果
             q.put(("done", {"summary": summary, "steps": steps, "artifacts": arts}))
@@ -997,10 +1023,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         session_store.save(chat_contexts, LAST_RUN)
 
     try:
-        result = loop_run(
+        result =         loop_run(
             task=task_text, identity=identity_full,
             llm=llm, executor=exe, on_step=on_step, on_done=on_done,
             dialog=dialog, asks=asks, history=session_history,
+            report_ctx=report_ctx, followup=followup,
             on_confirm=lambda msg: _ask_confirm(
                 msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
             ),
@@ -1132,13 +1159,16 @@ def create_task():
     except (TypeError, ValueError):
         days = 0
     sid = str(data.get("session_id") or "default")
+    # 【报告追问】前端带上当前报告的 rid：后端据此取出那份报告的真实内容注入主循环，
+    # 让用户「问我这份报告」能被答上来，而不是被当成新检测重跑一遍。
+    report_id = str(data.get("report_id") or "")
     try:
         session_store.append_agent_message("user", task or "分析我的观看记录", session_id=sid)
     except Exception:
         pass
     threading.Thread(target=run_agent,
                      args=(task_id, task, identity, sample, q, days,
-                           data.get("dialog") or [], sid), daemon=True).start()
+                           data.get("dialog") or [], sid, report_id), daemon=True).start()
     return jsonify({"task_id": task_id})
 
 
@@ -1369,6 +1399,26 @@ def _make_report_docx(meta, rid):
                  + '<w:insideH w:val="single" w:sz="4" w:color="E5E7EB"/>'
                  + '<w:insideV w:val="single" w:sz="4" w:color="E5E7EB"/>'
                  + '</w:tblBorders></w:tblPr>' + tbl_rows + '</w:tbl>')
+
+    # 破茧进度：和上一份报告对照。和网页版读同一个 meta.progress，
+    # 保证 Word 打印稿和屏幕上的数字一致。
+    _prog = meta.get("progress") or {}
+    if _prog.get("state"):
+        parts.append(_dx_p([_dx_run("破茧进度 · 和上次对照", bold=True, size=24,
+                                    color="0F6E56")], before=200, after=60))
+        if _prog.get("state") == "baseline":
+            parts.append(_dx_bullet("这是第一份基线，下次检测后就能看到前后对照。", size=19))
+        else:
+            n = int(_prog.get("new_count") or 0)
+            parts.append(_dx_bullet(f"多看见了 {n} 个原来没有的入口。", size=19))
+            if _prog.get("new_words"):
+                parts.append(_dx_bullet("新入口：" + "、".join(str(w) for w in _prog["new_words"]),
+                                        size=18, color="374151"))
+            if _prog.get("state") == "mismatch":
+                parts.append(_dx_bullet(
+                    f"上次采 {(_prog.get('prev') or {}).get('days', 0)} 天、"
+                    f"这次 {_prog.get('cur_days', 0)} 天，范围差得多，数字只能粗看。",
+                    size=17, color="D97706"))
 
     parts.append(_dx_p([_dx_run("一、数据画像", bold=True, size=28)], before=240, after=80))
     parts.append(_dx_p([_dx_run(f"品类分布：{meta.get('dist_str','')}", size=20)], after=40))
@@ -1768,10 +1818,16 @@ def _parse_import(text):
         title = _clean_text(r.get("title"))
         if not title:
             continue
+        # 导入的 CSV 常有 category 空列。旧版一律记「其他」，于是再多样的数据
+        # 在报告里也顶着一堆「其他」。标题里带着可识别的实词，先用六类词表认一遍，
+        # 认不出才落「其他」——比无条件记「其他」更接近真实兴趣分布。
+        cat = _clean_text(r.get("category"))
+        if not cat:
+            cat = douyin_import.classify([], title) or "其他"
         rows.append({
             "title": title,
             "platform": _clean_text(r.get("platform")) or "导入",
-            "category": _clean_text(r.get("category")) or "其他",
+            "category": cat,
             "duration_sec": int(_num(r.get("duration_sec"))),
             "watched_sec": int(_num(r.get("watched_sec"))),
             "watched_at": _norm_dt(r.get("watched_at")),

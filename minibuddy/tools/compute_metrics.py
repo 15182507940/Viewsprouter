@@ -12,7 +12,7 @@ class ComputeMetrics(Tool):
     name = "compute_metrics"
     display_name = "计算五维指标"
     category = "分析"
-    description = "调用 C++ 引擎批量计算信息营养五维指标（信息熵/多样性/重复率/深夜占比/收藏率）"
+    description = "调用 C++ 引擎计算信息指标（信息熵/多样性/重复率/深夜占比/收藏率），并补算连刷深度"
     parameters = {
         "path": {"type": "string", "description": "CSV 文件路径，传给引擎 stdin"},
     }
@@ -154,18 +154,35 @@ class ComputeMetrics(Tool):
                              "first": ds[0] if ds else "", "last": ds[-1] if ds else "",
                              "days": 0})
             metrics["source_stats"] = comp
+
+            # 连刷深度：记录顺序上连续同一作者的最长一段（只算观看，排除收藏/点赞）。
+            # 只依赖 author + 顺序，B站/抖音都有，用来替代读不到的「收藏克制」维度。
+            watch_rows = [r for r in rows
+                          if (r.get("source") or "").strip() not in ("fav", "favorite", "like")]
+            best = cur = 0
+            prev = None
+            for r in watch_rows:
+                a = (r.get("author") or "").strip()
+                if a and a == prev:
+                    cur += 1
+                else:
+                    cur, prev = 1, a
+                if a and cur > best:
+                    best = cur
+            metrics["streak_best"] = best
         except Exception:
             metrics["platforms"] = metrics.get("platforms") or []
             metrics["source_stats"] = []
+            metrics.setdefault("streak_best", 0)
 
         # 五项指标只依赖 分类/作者/观看时间/是否收藏，这几个字段各平台都能稳定拿到；
         # 完播率因依赖不可靠的观看进度已被移除，不再告警。
         total = metrics.get("total", 0)
         return {
             "ok": True,
-            "summary": (f"五维指标计算完成（熵{metrics.get('entropy',0):.2f} "
+            "summary": (f"指标计算完成（熵{metrics.get('entropy',0):.2f} "
                         f"多样{metrics.get('diversity',0):.2f} "
-                        f"收藏率{metrics.get('save_rate',0):.2f}，共 {total} 条）"),
+                        f"连刷{metrics.get('streak_best',0)}条，共 {total} 条）"),
             "data": metrics,
             "artifacts": [],
         }
