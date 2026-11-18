@@ -44,6 +44,89 @@ def _key_file():
 KEY_FILE = _key_file()
 PLACEHOLDER = ("sk-在此", "在此填入", "your-key", "yourkey", "***")
 
+# ---------------------------------------------------------------------------
+# 多服务商：底层本来就是 OpenAI 兼容 SDK，不必只认 DeepSeek。
+# key 仍存 DEEPSEEK_API_KEY（旧钥匙文件不用改），另存 provider/base/model。
+# 学校网关这类只需加一个预设；自定义填地址+模型名即可，不用动代码。
+# ---------------------------------------------------------------------------
+LLM_PROVIDERS = {
+    "deepseek": {
+        "label": "DeepSeek 官方",
+        "base": "https://api.deepseek.com",
+        # 2026-11-18 实测：这把官方 key 的 /models 返回 deepseek-flash 与
+        # deepseek-v4-pro 两个新 ID（都带 reasoning_content，content 正常可用）；
+        # 老的 deepseek-chat / deepseek-reasoner 也仍可调用。四个 ID 全部实测 200。
+        # 顺序有含义：角色分工时主循环用 chat（非推理、快），
+        # 侦察员用 flash、评审员用 v4-pro（详见 build_role_llm）。
+        "models": ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"],
+        "model_labels": {
+            "deepseek-chat": "DeepSeek Chat（快·主循环）",
+            "deepseek-flash": "DeepSeek Flash（侦察员）",
+            "deepseek-v4-pro": "DeepSeek V4 Pro（评审员）",
+            "deepseek-reasoner": "DeepSeek Reasoner（推理）",
+        },
+        "default_model": "deepseek-chat",
+        "apply_url": "https://platform.deepseek.com",
+    },
+    "bupt": {
+        "label": "北邮 AI 网关（校内）",
+        "base": "https://myai.bupt.edu.cn/llm-gw/v1",
+        # ⚠️ 必须是 /chat/completions 认的「模型 ID」，不是 /models 展示名。
+        # 网关按 ID 做权限校验：传 "DeepSeek V4 Flash" 会 403
+        #   key not allowed to access model ... Tried to access DeepSeek V4 Flash
+        # 实测 GET /models 里唯一 mode=chat 且当前 key 有权访问的是 deepseek-v4-flash。
+        # bge-*/jina-* 是嵌入重排模型，不能对话，故不列。
+        # 模型 ID → 界面友好名（下拉显示友好名，提交/存盘用 ID）。
+        "models": ["deepseek-v4-flash"],
+        "model_labels": {"deepseek-v4-flash": "DeepSeek V4 Flash（推荐）"},
+        "default_model": "deepseek-v4-flash",
+        "apply_url": "",
+    },
+}
+
+
+def llm_provider():
+    p = (os.getenv("LLM_PROVIDER") or "deepseek").strip().lower()
+    return p if p in LLM_PROVIDERS or p == "custom" else "deepseek"
+
+
+def llm_base_url():
+    p = llm_provider()
+    custom = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/")
+    if custom:
+        return custom
+    if p == "deepseek":
+        legacy = (os.getenv("DEEPSEEK_BASE_URL") or "").strip().rstrip("/")
+        if legacy:
+            return legacy
+    return LLM_PROVIDERS.get(p, LLM_PROVIDERS["deepseek"])["base"] if p != "custom" else ""
+
+
+# 旧钥匙文件里存过 /models 的展示名（如 "DeepSeek V4 Flash"），网关按 ID 鉴权会 403。
+# 这里把已知展示名归一化成真实 ID，用户不必重新激活即可用旧钥匙文件跑通。
+_MODEL_ALIAS = {
+    "DeepSeek V4 Flash": "deepseek-v4-flash",
+    "deepseek v4 flash": "deepseek-v4-flash",
+    "Qwen3.8 27B": "qwen3.8-27b",
+}
+
+
+def _normalize_model(m, provider=None):
+    m = (m or "").strip()
+    return _MODEL_ALIAS.get(m, m)
+
+
+def llm_model():
+    m = _normalize_model(os.getenv("LLM_MODEL"), llm_provider())
+    if m:
+        return m
+    p = llm_provider()
+    if p == "deepseek":
+        legacy = _normalize_model(os.getenv("DEEPSEEK_MODEL"), p)
+        if legacy:
+            return legacy
+    return LLM_PROVIDERS.get(p, LLM_PROVIDERS["deepseek"])["default_model"] if p != "custom" else ""
+
 
 def _load_key_file():
     """显式加载单一路径；不再用无参 load_dotenv()（那会从运行目录向上翻 .env）。"""
@@ -204,11 +287,15 @@ def _filter_csv_by_days(src, days):
 _ACTIVITY = {"seq": 0, "source": "", "count": 0, "ts": 0.0}
 _ACTIVITY_LOCK = threading.Lock()
 
-# 「关闭浏览器 → 后端退出」机制：
-#   页面 pagehide 时用 sendBeacon 打 /api/shutdown，设一个 3 秒后的退出时刻；
-#   若是刷新，新页面加载会立刻打 /api/alive 取消。看门狗到点就结束进程，
-#   避免静默后台启动的后端在浏览器关掉后一直残留、锁住项目目录删不掉。
-_EXIT_DEADLINE = {"t": 0.0}
+# 「关闭浏览器 → 后端退出」机制（2026-11-17 重做，治「刷新就断连」）：
+#   老做法：pagehide→shutdown 设 3 秒定时炸弹，刷新靠新页面 alive 取消。
+#   但 sendBeacon 是异步的，刷新时旧 shutdown 常晚于新 alive 到达 → 把取消覆盖 →
+#   3 秒后服务真的退出 → 用户看到「刷新就连不上」。这是竞态，不是偶发。
+#   新做法：alive 心跳（前端每 4 秒）持续续命，且每次请求带客户端时间戳 ts；
+#   后端只接受「更新的 ts」，迟到的旧 shutdown（ts 更小）一律忽略。
+#   另加心跳超时兜底（90 秒保护期后 30 秒无心跳才退出），防 sendBeacon 丢失。
+_EXIT_STATE = {"deadline": 0.0, "last_ts": 0.0,
+               "last_alive": time.time(), "started": time.time()}
 _EXIT_LOCK = threading.Lock()
 
 
@@ -391,7 +478,7 @@ app = Flask(__name__, static_folder=P.FRONTEND, static_url_path="")
 # ---------------------------------------------------------------------------
 _GATE_ALLOW = {
     "/api/ai-status", "/api/alive", "/api/activate-key", "/api/open-key-folder",
-    "/api/reload-key", "/api/key-info", "/api/clear-key",
+    "/api/reload-key", "/api/key-info", "/api/clear-key", "/api/llm-providers",
 }
 
 
@@ -428,13 +515,26 @@ def api_ai_status():
 #   3. 任何响应（成功/失败）都绝不回显 key 本体，只回报结论
 #   4. 锁死态下本接口也在 _GATE_ALLOW 白名单里，否则弹窗根本调不到它
 # ---------------------------------------------------------------------------
-_KEY_RE = re.compile(r"^sk-[A-Za-z0-9]{20,}$")
+# 放宽：DeepSeek 官方 key 是 sk- + 32 位十六进制；学校/自定义网关的 token
+# 可能更短或含 - _，只要 sk- 开头、后续 6 位以上就算形状合法，真伪交给远端验证。
+_KEY_RE = re.compile(r"^sk-[A-Za-z0-9_-]{6,}$")
 
 
-def _verify_key_remote(key, timeout=12):
-    """拿 key 真实调一次 DeepSeek，返回 (ok, 用户可读的失败原因)。
-    成功与否都不打印、不记录 key 本体。"""
-    base = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
+def _verify_key_remote(key, base=None, label=None, timeout=12, model=None):
+    """拿 key 真实调一次服务商，返回 (ok, 用户可读的失败原因)。
+    成功与否都不打印、不记录 key 本体。默认走当前配置的地址，也可显式传 base。
+    label 由激活接口传入新选的服务商名（此时环境变量还没写入，不能用 llm_provider()）。
+
+    两步验证：
+      1) GET /models —— key 本身是否有效（所有服务商通用，便宜）；
+      2) 若传了 model，再 POST /chat/completions 发一个 max_tokens=1 的极简对话 ——
+         确认「这个模型真能对话」。学校网关这类按模型 ID 鉴权的服务商，
+         key 有效但模型名写错/无权限时第 1 步会过、检测时才 403，
+         加这一步把问题挡在激活阶段（几乎不耗 token）。"""
+    base = (base or llm_base_url() or "https://api.deepseek.com").rstrip("/")
+    if not base:
+        return False, "需要先填写 API 地址（自定义服务商）"
+    label = label or LLM_PROVIDERS.get(llm_provider(), {}).get("label", "服务商")
     try:
         resp = requests.get(
             base + "/models",
@@ -442,17 +542,43 @@ def _verify_key_remote(key, timeout=12):
             timeout=timeout,
         )
     except requests.exceptions.Timeout:
-        return False, "验证超时：连不上 DeepSeek（检查网络后重试）"
-    except requests.exceptions.RequestException:
-        return False, "网络错误：无法连接 DeepSeek 验证服务，请检查本机网络"
+        return False, "验证超时：连不上服务商（检查网络或地址后重试）"
+    except requests.exceptions.RequestException as e:
+        return False, "网络错误：无法连接验证服务（%s），请检查地址与本机网络" % (
+            getattr(e, "__class__", type(e)).__name__)
 
-    if resp.status_code == 200:
-        return True, ""
-    if resp.status_code == 401:
-        return False, "key 无效：DeepSeek 拒绝了这把钥匙（401），请检查是否复制完整"
+    if resp.status_code in (401, 403):
+        return False, f"key 无效：{label} 拒绝了这把钥匙（HTTP {resp.status_code}），请检查是否复制完整"
     if resp.status_code == 402:
-        return False, "账户余额不足（402）：DeepSeek 要求先充值才能调用"
-    return False, f"验证失败：DeepSeek 返回 HTTP {resp.status_code}"
+        return False, f"账户额度不足（402）：{label} 要求先充值或有可用额度"
+    if resp.status_code != 200:
+        return False, f"验证失败：{label} 返回 HTTP {resp.status_code}"
+
+    # 第 2 步：模型级验证。network/格式问题都算「验证未通过」，但给出可操作提示。
+    if model:
+        try:
+            chat = requests.post(
+                base + "/chat/completions",
+                headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}],
+                      "max_tokens": 1, "temperature": 0},
+                timeout=timeout,
+            )
+        except requests.exceptions.RequestException:
+            return False, "key 有效，但模型探测请求失败，请稍后重试或换一个模型"
+        if chat.status_code in (400, 403, 404):
+            try:
+                emsg = (chat.json().get("error") or {}).get("message", "")
+            except Exception:
+                emsg = ""
+            hint = ("：模型名不对或这把 key 无权访问该模型，请在「模型」下拉里换一个"
+                    if chat.status_code == 403 else "：请检查模型名是否正确")
+            return False, f"模型验证失败（HTTP {chat.status_code}）{hint}" + (f"｜{emsg[:120]}" if emsg else "")
+        if chat.status_code == 402:
+            return False, "账户额度不足（402）：请在服务商后台确认有可用额度"
+        if chat.status_code not in (200, 201):
+            return False, f"模型验证失败：{label} 返回 HTTP {chat.status_code}"
+    return True, ""
 
 
 @app.route("/api/activate-key", methods=["POST"])
@@ -465,26 +591,58 @@ def api_activate_key():
 
     data = request.get_json(silent=True) or {}
     key = (data.get("key") or "").strip().strip('"\'')
+    provider = (data.get("provider") or "deepseek").strip().lower()
+    base_in = (data.get("base_url") or "").strip().rstrip("/")
+    model_in = (data.get("model") or "").strip()
+
+    # 服务商白名单：预设或 custom（自定义必须自带地址和模型名）
+    if provider not in LLM_PROVIDERS and provider != "custom":
+        return jsonify({"ok": False, "verified": False,
+                        "message": "未知的服务商，请重新选择"}), 400
+    if provider == "custom":
+        if not base_in.startswith(("http://", "https://")):
+            return jsonify({"ok": False, "verified": False,
+                            "message": "自定义服务商请填写完整 API 地址（以 http:// 或 https:// 开头）"}), 400
+        if not model_in:
+            return jsonify({"ok": False, "verified": False,
+                            "message": "自定义服务商请填写模型名"}), 400
+        base_final, model_final = base_in, model_in
+    else:
+        preset = LLM_PROVIDERS[provider]
+        base_final = base_in or preset["base"]
+        model_final = model_in or preset["default_model"]
+        if not base_final.startswith(("http://", "https://")):
+            return jsonify({"ok": False, "verified": False,
+                            "message": "API 地址格式不对，请重新选择服务商"}), 400
 
     # 1) 格式预检：占位符 / 空值 / 形状不对的直接拒，不打扰远端
     if not key or any(p in key for p in PLACEHOLDER):
         return jsonify({"ok": False, "verified": False,
-                        "message": "请先粘贴你的 DeepSeek API key（以 sk- 开头）"}), 400
+                        "message": "请先粘贴你的 API key（以 sk- 开头）"}), 400
     if not _KEY_RE.match(key):
         return jsonify({"ok": False, "verified": False,
-                        "message": "格式不对：key 应为 sk- 开头、20 位以上字母数字，请检查是否复制完整"}), 400
+                        "message": "格式不对：key 应为 sk- 开头、后面至少 6 位字母数字（- _ 也可），请检查是否复制完整"}), 400
 
-    # 2) 真实验证：拿去 DeepSeek 试一次，失败不落盘
-    ok, why = _verify_key_remote(key)
+    # 2) 真实验证：验 key + 验所选模型真能对话，失败不落盘
+    #    model_final 归一化后再探，兼容用户从旧展示名下拉里选中的值。
+    vlabel = (preset["label"] if provider in LLM_PROVIDERS else "自定义服务商")
+    probe_model = _normalize_model(model_final, provider)
+    ok, why = _verify_key_remote(key, base=base_final, label=vlabel, model=probe_model)
     if not ok:
         return jsonify({"ok": False, "verified": False, "message": why}), 400
+    # 存盘/注入用归一化后的真实 ID，避免旧展示名再次写回钥匙文件
+    model_final = probe_model
 
     # 3) 验证通过才写入钥匙文件（固定单一位置，与启动加载逻辑一致）
+    #    key 仍存 DEEPSEEK_API_KEY，旧版钥匙文件不用改也能读。
     key_path = KEY_FILE
     try:
         os.makedirs(os.path.dirname(key_path), exist_ok=True)
         with open(key_path, "w", encoding="utf-8") as f:
             f.write('DEEPSEEK_API_KEY="%s"\n' % key)
+            f.write('LLM_PROVIDER="%s"\n' % provider)
+            f.write('LLM_BASE_URL="%s"\n' % base_final)
+            f.write('LLM_MODEL="%s"\n' % model_final)
     except OSError as e:
         return jsonify({"ok": False, "verified": True,
                         "message": "key 验证通过，但本机写入钥匙文件失败（%s），请手动写入 %s"
@@ -492,6 +650,9 @@ def api_activate_key():
 
     # 4) 当场生效：直接注入本进程环境变量，立刻解锁（不用重启软件）
     os.environ["DEEPSEEK_API_KEY"] = key
+    os.environ["LLM_PROVIDER"] = provider
+    os.environ["LLM_BASE_URL"] = base_final
+    os.environ["LLM_MODEL"] = model_final
     ready = ai_ready()
     return jsonify({"ok": True, "verified": True, "ai_ready": ready,
                     "message": "验证通过，已解锁" if ready else "验证通过但解锁失败，请重启软件"})
@@ -527,7 +688,8 @@ def api_reload_key():
     # 注意不能清用户在系统级设的 DEEPSEEK_API_KEY（那种本来就该优先）——
     # 但进程内无法区分来源，折衷：只在「文件存在」时清，环境变量优先场景不走文件。
     if os.path.isfile(KEY_FILE):
-        os.environ.pop("DEEPSEEK_API_KEY", None)
+        for var in ("DEEPSEEK_API_KEY", "LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL"):
+            os.environ.pop(var, None)
     _load_key_file()
     ready = ai_ready() or MOCK_MODE
     if ready:
@@ -539,6 +701,22 @@ def api_reload_key():
         msg = ("没检测到 key.env：请确认文件名是 key.env——"
                "注意别被记事本存成了 key.env.txt（在资源管理器打开「文件扩展名」显示检查）")
     return jsonify({"ok": True, "ai_ready": ready, "message": msg})
+
+
+@app.route("/api/llm-providers")
+def api_llm_providers():
+    """给激活表单用：可选服务商 + 各自地址/模型/申请链接。锁死态可读。"""
+    return jsonify({
+        "ok": True,
+        "providers": [
+            {"id": pid, "label": p["label"], "base": p["base"],
+             "models": p["models"], "default_model": p["default_model"],
+             "model_labels": p.get("model_labels", {}),
+             "apply_url": p.get("apply_url", "")}
+            for pid, p in LLM_PROVIDERS.items()
+        ],
+        "custom_label": "自定义（OpenAI 兼容）",
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +769,11 @@ def api_key_info():
         "file_exists": file_exists,
         "ai_ready": bool(ai_ready() or MOCK_MODE),
         "mock": bool(MOCK_MODE),
+        "provider": llm_provider(),
+        "provider_label": (LLM_PROVIDERS.get(llm_provider(), {}).get("label")
+                           or ("自定义服务商" if llm_provider() == "custom" else "未知")),
+        "base_url": llm_base_url(),
+        "model": llm_model(),
     })
 
 
@@ -605,7 +788,8 @@ def api_clear_key():
     except OSError as e:
         return jsonify({"ok": False, "message": "删除失败（%s），可手动删除：%s"
                         % (e.strerror or e, KEY_FILE)}), 500
-    os.environ.pop("DEEPSEEK_API_KEY", None)
+    for var in ("DEEPSEEK_API_KEY", "LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL"):
+        os.environ.pop(var, None)
     return jsonify({
         "ok": True, "removed": removed,
         "ai_ready": bool(ai_ready() or MOCK_MODE),
@@ -744,9 +928,12 @@ PRIVACY_TEXT = (
 )
 
 
-def build_llm():
-    # 只有本地开发测试（.devmode + MOCK_MODE=true）才允许 mock。
-    # 产品运行时没有钥匙就绝不能返回 mock —— 否则「没 AI 干不了活」形同虚设。
+def build_llm(model=None):
+    """造一个 LLM 实例。model 覆盖时用于「同一把 key、不同角色用不同模型」。
+
+    只有本地开发测试（.devmode + MOCK_MODE=true）才允许 mock。
+    产品运行时没有钥匙就绝不能返回 mock —— 否则「没 AI 干不了活」形同虚设。
+    """
     if MOCK_MODE:
         return LLM(mock=True)
     key = api_key()
@@ -755,9 +942,193 @@ def build_llm():
     return LLM(
         mock=False,
         api_key=key,
-        base_url=os.getenv("DEEPSEEK_BASE_URL"),
-        model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        base_url=llm_base_url() or None,
+        model=model or llm_model() or "deepseek-chat",
     )
+
+
+# ---------------------------------------------------------------------------
+# 多模型协作：一把 key，三个角色各用各的模型。
+# 实测（2026-11-18）DeepSeek 官方 key 可用 ID：
+#   deepseek-chat（非推理，快） / deepseek-flash / deepseek-v4-pro / deepseek-reasoner
+# 分工理由：
+#   主循环 = 用户选的模型（默认 chat）—— 最多 10 步，推理模型会又慢又贵；
+#   侦察员 = flash —— 只调一次，需要判断方向，推理模型正好；
+#   评审员 = v4-pro —— 只调一次，用更强的模型交叉检查，避免「自己查自己」。
+# 环境变量 ROLE_SCOUT_MODEL / ROLE_REVIEWER_MODEL 可改；设成空则退回主模型。
+# 任一角色模型建不出来（比如老 key 没权限）就 fallback 主模型，绝不拖挂检测。
+# ---------------------------------------------------------------------------
+ROLE_SCOUT_MODEL = (os.getenv("ROLE_SCOUT_MODEL") or "deepseek-flash").strip()
+ROLE_REVIEWER_MODEL = (os.getenv("ROLE_REVIEWER_MODEL") or "deepseek-v4-pro").strip()
+
+
+def build_role_llm(role_model, fallback):
+    if not role_model or role_model == (fallback.model if fallback else None):
+        return fallback
+    try:
+        return build_llm(model=role_model)
+    except Exception as e:
+        print(f"[多模型] {role_model} 初始化失败，角色退回主模型：{type(e).__name__}: {e}")
+        return fallback
+
+
+# ---------------------------------------------------------------------------
+# Skill 插件库：开关状态 + 清单 + 核心技能锁定
+# ---------------------------------------------------------------------------
+# 核心链路工具锁死不允许关——关掉一个，整条检测流水线就断在半路，用户只会看到
+# 「检测失败」却想不起来是自己刚关掉的。可选能力（导出 / 雷达图 / 每日一破等）随便切。
+CORE_SKILLS = {
+    "read_records", "compute_metrics", "profile_psych",
+    "search_resources", "make_report",
+}
+
+# 开关状态写用户目录，不随包外发（和 key / 打卡记录同一原则）。
+def _skill_state_path():
+    d = getattr(P, "USER_DIR", "") or WORKSPACE
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(d, "skills_state.json")
+
+
+def _skill_state():
+    try:
+        with open(_skill_state_path(), encoding="utf-8") as f:
+            d = json.load(f) or {}
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_skill_state(d):
+    try:
+        with open(_skill_state_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        print(f"[技能] 状态写入失败：{type(e).__name__}: {e}")
+        return False
+
+
+def _skills_catalog():
+    """Skill 面板清单：一次自动发现，附上核心/开关/来源标记。
+
+    直接读 Tool 子类属性，不实例化——实例化要建 LLM 客户端，有副作用且慢。
+    冻结态的外部插件（用户插件目录里的 .py）同样会被 discover() 扫到，
+    所以现场新丢一个插件、点「重新扫描」，这里立刻能列出它。
+    """
+    from tools.registry import discover, plugin_dirs
+    pairs = discover()
+    disabled = set(str(x) for x in (_skill_state().get("disabled") or []) if str(x))
+    items = []
+    for cls, module in pairs:
+        name = getattr(cls, "name", "") or ""
+        if not name:
+            continue
+        params = getattr(cls, "parameters", {}) or {}
+        items.append({
+            "name": name,
+            "display_name": getattr(cls, "display_name", "") or name,
+            "category": getattr(cls, "category", "") or "其他",
+            "description": getattr(cls, "description", "") or "",
+            "parameters": sorted(params.keys()) if isinstance(params, dict) else [],
+            "core": name in CORE_SKILLS,
+            "enabled": name not in disabled or name in CORE_SKILLS,
+            "external": "@" in str(module),
+            "source": str(module),
+        })
+    # 分类顺序固定，方便前端分组；同名只留第一个（registry 已保证，这里再兜底）
+    items.sort(key=lambda x: (("数据", "分析", "生成", "交互", "其他").index(x["category"])
+                              if x["category"] in ("数据", "分析", "生成", "交互", "其他") else 9,
+                              x["name"]))
+    dirs = [d for d in plugin_dirs() if d]
+    primary = next((d for d in dirs if os.path.isdir(d)), (dirs[0] if dirs else ""))
+    return items, primary
+
+
+@app.route("/api/skills")
+def api_skills():
+    """Skill 插件库面板的数据源：清单 + 插件目录 + 核心名单。锁死态也可看。"""
+    try:
+        items, plugin_dir = _skills_catalog()
+        return jsonify({"ok": True, "items": items, "count": len(items),
+                        "plugin_dir": plugin_dir, "core": sorted(CORE_SKILLS)})
+    except Exception as e:
+        print(f"[技能] 清单读取失败：{type(e).__name__}: {e}")
+        return jsonify({"ok": False, "items": [], "count": 0, "plugin_dir": "",
+                        "error": str(e)[:160]})
+
+
+@app.route("/api/skills/toggle", methods=["POST"])
+def api_skill_toggle():
+    """开/关一个技能。核心技能拒绝关闭——否则检测流水线会半路断掉。"""
+    data = request.get_json(force=True) or {}
+    name = str(data.get("name") or "").strip()
+    enable = bool(data.get("enabled"))
+    if not name:
+        return jsonify({"ok": False, "error": "缺少技能名"}), 400
+    st = _skill_state()
+    disabled = [str(x) for x in (st.get("disabled") or []) if str(x)]
+    if name in CORE_SKILLS and not enable:
+        return jsonify({"ok": False, "error": "这是核心技能，不能关闭（否则检测流程会中断）"})
+    if enable:
+        disabled = [x for x in disabled if x != name]
+    elif name not in disabled:
+        disabled.append(name)
+    st["disabled"] = disabled
+    if not _save_skill_state(st):
+        return jsonify({"ok": False, "error": "开关状态写入失败"})
+    return jsonify({"ok": True, "name": name, "enabled": enable,
+                    "note": "下次对话生效"})
+
+
+@app.route("/api/skills/rescan", methods=["POST"])
+def api_skill_rescan():
+    """重新扫描插件目录：现场新丢进去的 .py 立刻出现在面板里。"""
+    items, plugin_dir = _skills_catalog()
+    print(f"[技能] 重新扫描：{len(items)} 个，插件目录 {plugin_dir}")
+    return jsonify({"ok": True, "items": items, "count": len(items),
+                    "plugin_dir": plugin_dir, "core": sorted(CORE_SKILLS)})
+
+
+@app.route("/api/skills/try", methods=["POST"])
+def api_skill_try():
+    """试一下：单独跑一次某个技能，不进主对话流水线。
+
+    只装配被点名的那一个工具（用真实依赖），返回它的 summary/data。
+    核心工具里 make_report 需要一堆上游参数，单独试没有意义——拦掉并说清楚。
+    """
+    data = request.get_json(force=True) or {}
+    name = str(data.get("name") or "").strip()
+    args = data.get("args") or {}
+    if not isinstance(args, dict):
+        return jsonify({"ok": False, "error": "参数格式不对"}), 400
+    if not name:
+        return jsonify({"ok": False, "error": "缺少技能名"}), 400
+    if name in ("make_report",):
+        return jsonify({"ok": False,
+                        "summary": "检测报告需要整条流水线的数据，请在对话里说「出一份报告」来试。"})
+    items, _ = _skills_catalog()
+    if not any(x["name"] == name for x in items):
+        return jsonify({"ok": False, "summary": f"找不到技能 {name}"})
+    try:
+        from tools.registry import discover
+        from tools.base import Tool
+        cls = next((c for c, _ in discover()
+                    if getattr(c, "name", "") == name), None)
+        if cls is None:
+            return jsonify({"ok": False, "summary": "技能加载失败"})
+        deps = {"llm": build_llm(), "workspace": WORKSPACE, "default_path": None}
+        need = tuple(getattr(cls, "needs", ()) or ())
+        inst = cls(**{k: deps[k] for k in need if k in deps})
+        result = inst.run(**args)
+        if not isinstance(result, dict):
+            result = {"ok": True, "summary": str(result), "data": {}}
+        return jsonify(result)
+    except Exception as e:
+        print(f"[技能] 试跑 {name} 失败：{type(e).__name__}: {e}")
+        return jsonify({"ok": False, "summary": f"试跑失败：{type(e).__name__}: {e}"})
 
 
 def build_tools(llm, default_path=None):
@@ -766,6 +1137,9 @@ def build_tools(llm, default_path=None):
     以前是一张硬编码 dict，加一个工具要同时改 import 和这张表（漏一处就不生效）。
     现在只要往 tools/ 丢一个继承 Tool 的文件，启动就自动出现——这是「技能插件化」的实现，
     答辩时可以现场加一个文件验证，不用改主程序。
+
+    Skill 开关在这里生效：被用户关掉的可选技能不进装配表，模型 function calling
+    列表里看不到它，自然就不会再调用。核心技能即使状态文件被改坏也强制保留。
     """
     from tools.registry import build as _discover
     tools, _meta = _discover({
@@ -773,6 +1147,12 @@ def build_tools(llm, default_path=None):
         "workspace": WORKSPACE,
         "default_path": default_path,   # 模型瞎猜路径时用它兜底
     })
+    state = _skill_state().get("disabled") or []
+    disabled = set(str(x) for x in state if str(x)) - CORE_SKILLS
+    if disabled:
+        for name in list(disabled):
+            tools.pop(name, None)
+        print(f"[技能] 已按开关停用 {len(disabled)} 个：{'、'.join(sorted(disabled))}")
     print(f"[工具] 自动发现 {len(tools)} 个：{'、'.join(tools)}")
     return tools
 
@@ -1036,6 +1416,12 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                 "message": msg, "attempt": attempt, "phase": phase,
             })),
             on_review=lambda verdict: q.put(("review", verdict)),
+            on_role=lambda role, phase, payload: q.put(("role", {
+                "role": role, "phase": phase, **payload,
+            })),
+            # 多模型协作：一把 key、三个模型。造不出来会自动退回主 llm（见 build_role_llm）。
+            scout_llm=build_role_llm(ROLE_SCOUT_MODEL, llm),
+            reviewer_llm=build_role_llm(ROLE_REVIEWER_MODEL, llm),
         )
         # 致命错误（数据不可用/步数用尽）→ 当作失败；对话类任务正常结束
         if result.get("fatal"):
@@ -1060,9 +1446,9 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         low = msg.lower()
         # 把常见的配置类错误翻译成人能看懂的话
         if "401" in msg or "authentication" in low or "invalid" in low and "key" in low:
-            msg = "DeepSeek API key 无效或已过期，请检查 minibuddy/.env 里的 DEEPSEEK_API_KEY 后重启 run.bat"
+            msg = "API key 无效或已过期，请点左栏底部「API 钥匙」换成有效的 key 后重试"
         elif "insufficient" in low or "quota" in low or "balance" in low:
-            msg = "DeepSeek 账户余额不足，请充值后重试"
+            msg = "账户额度不足，请充值（或确认学校网关额度）后重试"
         elif "timeout" in low or "timed out" in low or "connection" in low:
             msg = "连接大模型失败（网络超时），请检查网络或代理后重试"
         print(f"[Agent] 任务失败: {msg}")
@@ -2054,30 +2440,58 @@ def activity():
         return jsonify(dict(_ACTIVITY))
 
 
+def _client_ts():
+    """从请求里取客户端时间戳（毫秒）。前端 alive/shutdown 都带 ts，用于丢弃迟到消息。"""
+    try:
+        raw = request.values.get("ts") or (request.get_json(silent=True) or {}).get("ts")
+        return float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 @app.route("/api/alive", methods=["POST"])
 def alive():
-    """页面（重新）加载时的报到：取消「即将退出」。刷新场景靠它保住后端。"""
+    """心跳：页面加载 + 每 4 秒一次。取消即将退出，并记录最新的客户端时间戳。"""
+    ts = _client_ts()
+    now = time.time()
     with _EXIT_LOCK:
-        _EXIT_DEADLINE["t"] = 0.0
+        if ts >= _EXIT_STATE["last_ts"]:   # 迟到的旧心跳不覆盖新状态
+            _EXIT_STATE["last_ts"] = ts
+            _EXIT_STATE["deadline"] = 0.0
+        _EXIT_STATE["last_alive"] = now
     return jsonify({"ok": True})
 
 
 @app.route("/api/shutdown", methods=["POST"])
 def shutdown():
-    """浏览器关闭时由 pagehide + sendBeacon 触发：延迟 3 秒退出，给刷新留取消窗口。"""
+    """浏览器关闭时 pagehide+sendBeacon 触发。只有比心跳更新的 ts 才安排退出。"""
+    ts = _client_ts()
+    now = time.time()
     with _EXIT_LOCK:
-        _EXIT_DEADLINE["t"] = time.time() + 3.0
+        # 关键：刷新时旧页面的 shutdown 会晚于新页面 alive 到达，
+        # 它的 ts 更小，这里直接忽略，避免误设退出定时。
+        if ts > _EXIT_STATE["last_ts"]:
+            _EXIT_STATE["last_ts"] = ts
+            _EXIT_STATE["deadline"] = now + 12.0   # 放宽到 12 秒，给慢机器/后台标签页留余量
     return jsonify({"ok": True})
 
 
 def _exit_watchdog():
-    """后台线程：浏览器关闭后 3 秒内没有新的 alive 报到，就结束进程。"""
+    """后台线程：shutdown 定时到点，或心跳超时（防 sendBeacon 丢失），才结束进程。"""
     while True:
         time.sleep(0.5)
+        now = time.time()
         with _EXIT_LOCK:
-            d = _EXIT_DEADLINE["t"]
-        if d and time.time() >= d:
+            d = _EXIT_STATE["deadline"]
+            last = _EXIT_STATE["last_alive"]
+            started = _EXIT_STATE["started"]
+        # 正常关闭：收到 shutdown 且无人再心跳
+        if d and now >= d:
             print("[自动退出] 浏览器已关闭，后端进程退出")
+            os._exit(0)
+        # 兜底：sendBeacon 没送到时，运行满 90 秒后连续 30 秒无心跳也退出
+        if now - started > 90 and now - last > 30:
+            print("[自动退出] 心跳超时，后端进程退出")
             os._exit(0)
 
 
@@ -2385,7 +2799,7 @@ def _startup_tool_check():
 # 设计取舍：不做「启动时弹系统对话框问要不要建」。
 #   · 弹窗会和「零窗口静默启动 + 自动开浏览器」抢焦点，用户点一下先被问一句，体验是倒退的；
 #   · 拒绝标记要写进程序目录，解压到 Program Files 下写不进去，就会每次开机都问一遍。
-# 改成页面右上角一个按钮：想建就点，不想建就永远不打扰。代价是用户得自己看到它。
+# 改成页面里一个按钮：想建就点，不想建就永远不打扰。代价是用户得自己看到它。
 _SHORTCUT_NAME = "View sprouter.lnk"   # 故意留一个空格：Windows 只在空格处换行，不加就是单行截断成 "Viewsprouter…"
 
 

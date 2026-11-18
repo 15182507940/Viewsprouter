@@ -10,6 +10,88 @@
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  /* ================= 多服务商选择 =================
+     底层是 OpenAI 兼容协议，DeepSeek / 北邮校内网关 / 任意自定义地址都能接。
+     预设与后端 app.py 的 LLM_PROVIDERS 一致；启动后异步拉 /api/llm-providers
+     覆盖，避免以后加服务商要改两处。 */
+  const PROVIDER_PRESETS = {
+    // models 里必须是 /chat/completions 认的模型 ID（网关按 ID 鉴权）。
+    // 北邮网关键的是 deepseek-v4-flash，界面显示友好名、提交仍用 ID。
+    deepseek: { label: "DeepSeek 官方", models: ["deepseek-chat", "deepseek-reasoner"], model_labels: {} },
+    bupt: { label: "北邮 AI 网关（校内）", models: ["deepseek-v4-flash"],
+            model_labels: { "deepseek-v4-flash": "DeepSeek V4 Flash（推荐）" } },
+    custom: { label: "自定义（OpenAI 兼容）", models: [], model_labels: {} },
+  };
+  let providerPresets = PROVIDER_PRESETS;
+  fetch(API + "/api/llm-providers", { cache: "no-store" })
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d || !d.ok || !Array.isArray(d.providers)) return;
+      const map = {};
+      d.providers.forEach((p) => {
+        map[p.id] = { label: p.label, models: p.models || [], base: p.base,
+                      model_labels: p.model_labels || {} };
+      });
+      if (d.custom_label) map.custom = { label: d.custom_label, models: [], model_labels: {} };
+      providerPresets = map;
+      document.querySelectorAll(".provider-select").forEach((sel) => paintModels(sel));
+    })
+    .catch(() => {});
+
+  function paintModels(selectEl) {
+    if (!selectEl) return;
+    const pid = selectEl.value;
+    const box = selectEl.closest(".provider-box") || selectEl.parentElement;
+    const modelSel = box && box.querySelector(".model-select");
+    const customWrap = box && box.querySelector(".custom-fields");
+    if (customWrap) customWrap.hidden = pid !== "custom";
+    if (!modelSel) return;
+    const preset = providerPresets[pid] || {};
+    const list = preset.models || [];
+    const labels = preset.model_labels || {};
+    modelSel.innerHTML = "";
+    if (list.length) {
+      list.forEach((m) => {
+        const o = document.createElement("option");
+        o.value = m; o.textContent = labels[m] || m;  // 显示友好名，提交用真实 ID
+        modelSel.appendChild(o);
+      });
+      modelSel.hidden = false;
+      if (customWrap) {
+        const mi = customWrap.querySelector(".custom-model");
+        if (mi) mi.hidden = true;
+      }
+    } else {
+      modelSel.hidden = true;
+      if (customWrap) {
+        const mi = customWrap.querySelector(".custom-model");
+        if (mi) mi.hidden = false;
+      }
+    }
+  }
+
+  function collectProvider(prefix) {
+    const psel = $(prefix + "ProviderSelect");
+    const pid = psel ? psel.value : "deepseek";
+    const box = psel ? (psel.closest(".provider-box") || psel.parentElement) : null;
+    const modelSel = box && box.querySelector(".model-select");
+    const customWrap = box && box.querySelector(".custom-fields");
+    let model = modelSel && !modelSel.hidden ? modelSel.value : "";
+    let base = "";
+    if (pid === "custom" && customWrap) {
+      const bu = customWrap.querySelector(".custom-base");
+      const cm = customWrap.querySelector(".custom-model");
+      base = bu ? bu.value.trim() : "";
+      model = cm ? cm.value.trim() : "";
+    }
+    return { provider: pid, base_url: base, model: model };
+  }
+
+  document.querySelectorAll(".provider-select").forEach((sel) => {
+    sel.addEventListener("change", () => paintModels(sel));
+    paintModels(sel);
+  });
+
   /* 「📂 钥匙」可见反馈。
      os.startfile 打开的 Explorer 常被浏览器盖住（后台 pythonw 不抢焦点），
      而原实现成功时零提示、失败只写 btn.title（要悬停才看得见），
@@ -71,7 +153,7 @@
   }
 
   /* ================= 钥匙管理面板 =================
-     点「🔑 钥匙」打开软件内的页面：看当前钥匙（脱敏）、换钥匙、重新检测。
+     点左栏「API 钥匙」打开软件内的页面：看当前钥匙（脱敏）、换钥匙、重新检测。
      不再把用户丢进资源管理器；那个降级成面板里的一个次要按钮。
      后端 /api/key-info 只回脱敏串与路径，页面永远拿不到完整 key。 */
   const keyPanel = (function () {
@@ -81,6 +163,7 @@
 
     const state = $("keyState"), stateTitle = $("keyStateTitle"), stateSub = $("keyStateSub");
     const masked = $("keyMasked"), source = $("keySource"), pathEl = $("keyPath");
+    const providerEl = $("keyProvider"), modelEl = $("keyModel");
     const input = $("keyNewInput"), saveBtn = $("keySaveBtn"), saveMsg = $("keySaveMsg");
     const toggleBtn = $("keyToggleShow");
     let currentPath = "";
@@ -99,13 +182,24 @@
         masked.textContent = d.masked || "未配置";
         source.textContent = d.source || "—";
         pathEl.textContent = currentPath || "—";
+        if (providerEl) providerEl.textContent = d.provider_label || "—";
+        if (modelEl) modelEl.textContent = d.model || "—";
+        // 让下拉反映当前生效的服务商/模型（只显示，不覆盖用户正在输入的新 key）
+        const curSel = $("keyProviderSelect");
+        if (curSel && d.provider) {
+          curSel.value = d.provider;
+          paintModels(curSel);
+          const cbox = curSel.closest(".provider-box") || curSel.parentElement;
+          const ms = cbox && cbox.querySelector(".model-select");
+          if (ms && d.model && [...ms.options].some((o) => o.value === d.model)) ms.value = d.model;
+        }
         const ready = !!d.ai_ready;
         state.classList.toggle("is-off", !ready);
         stateTitle.textContent = d.mock ? "本地演示模式（无需钥匙）"
           : (ready ? "已接入，功能可用" : "还没有钥匙，功能已锁定");
         stateSub.textContent = ready
           ? "钥匙只保存在这台电脑，页面上不会显示完整内容"
-          : "在下面粘贴 DeepSeek key 即可激活";
+          : "在下面选服务商、粘贴 API key 即可激活";
       } catch (e) {
         // 后端还是旧进程时没有 /api/key-info：退到老接口 /api/ai-status，
         // 至少把「有没有钥匙」显示出来，并提示重启一次才能看脱敏信息。
@@ -159,11 +253,11 @@
       const key = input.value.trim();
       if (!key) { setMsg("请先粘贴新的 API key"); input.focus(); return; }
       saveBtn.disabled = true;
-      setMsg("正在向 DeepSeek 验证…（几秒钟）");
+      setMsg("正在向所选服务商验证…（几秒钟）");
       try {
         const r = await fetch(API + "/api/activate-key", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key }),
+          body: JSON.stringify(Object.assign({ key }, collectProvider("key"))),
         });
         const d = await r.json().catch(() => null);
         if (r.ok && d && d.ok && d.ai_ready) {
@@ -239,6 +333,332 @@
     return { open: open, close: close, refresh: refresh };
   })();
 
+  /* ================= Skill 插件库面板 =================
+     左栏「能力 → Skill 插件库」进入。清单来自 /api/skills：
+     分类筛选 / 搜索 / 开关 / 重新扫描 / 试一下 / 插件目录。
+     开关写用户目录状态文件，下次对话生效——面板上明确说明，不骗用户「立即」。 */
+  const skillPanel = (function () {
+    const panel = $("skillPanel");
+    const noop = { open: function () {}, close: function () {}, isOpen: function () { return false; } };
+    if (!panel) return noop;
+
+    const grid = $("skGrid"), empty = $("skEmpty"), countEl = $("skCount");
+    const search = $("skSearch"), dirEl = $("skPluginDir");
+    let items = [], cat = "全部", kw = "";
+
+    const CAT_ICON = { "数据": "数", "分析": "析", "生成": "成", "交互": "互", "其他": "技" };
+    const CAT_COLOR = {
+      "数据": ["#e6f1fb", "#185fa5"], "分析": ["#eeedfe", "#534ab7"],
+      "生成": ["#e1f5ee", "#0f6e56"], "交互": ["#faeeda", "#854f0b"],
+      "其他": ["#f1efE8", "#5f5e5a"],
+    };
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function render() {
+      if (!grid) return;
+      const q = kw.trim().toLowerCase();
+      const show = items.filter((x) => {
+        if (cat !== "全部" && x.category !== cat) return false;
+        if (!q) return true;
+        return ((x.display_name || "") + " " + (x.name || "") + " " + (x.description || ""))
+          .toLowerCase().indexOf(q) >= 0;
+      });
+      if (empty) empty.hidden = show.length > 0;
+      grid.innerHTML = show.map((x) => {
+        const col = CAT_COLOR[x.category] || CAT_COLOR["其他"];
+        const tags = [
+          '<span class="sk-chip">' + esc(x.category) + "</span>",
+          x.core ? '<span class="sk-chip core">核心 · 锁定</span>' : "",
+          x.external ? '<span class="sk-chip ext">外部插件</span>' : "",
+          x.enabled ? "" : '<span class="sk-chip off">已关闭</span>',
+        ].filter(Boolean).join("");
+        const canTry = x.name !== "make_report";
+        return '<div class="sk-card-item' + (x.enabled ? "" : " is-off") + '">' +
+          '<div class="sk-ci-top">' +
+            '<span class="sk-ci-icon" style="background:' + col[0] + ';color:' + col[1] + '">' +
+              esc(CAT_ICON[x.category] || "技") + "</span>" +
+            '<span class="sk-ci-name" title="' + esc(x.name) + '">' + esc(x.display_name) + "</span>" +
+            '<button type="button" class="sk-switch' + (x.enabled ? " on" : "") + '"' +
+              (x.core ? " disabled" : "") + ' data-sk-name="' + esc(x.name) + '"' +
+              ' data-sk-en="' + (x.enabled ? "1" : "0") + '"' +
+              ' title="' + (x.core ? "核心技能不可关闭" : (x.enabled ? "点击关闭" : "点击启用")) + '">' +
+              "<i></i></button>" +
+          "</div>" +
+          '<p class="sk-ci-desc">' + esc(x.description) + "</p>" +
+          '<div class="sk-ci-tags">' + tags +
+            (canTry ? '<button type="button" class="sk-ci-try" data-sk-try="' + esc(x.name) +
+              '">试一下</button>' : "") +
+          "</div>" +
+        "</div>";
+      }).join("");
+      if (countEl) {
+        const on = items.filter((x) => x.enabled).length;
+        countEl.textContent = "共 " + items.length + " 个技能 · 已启用 " + on + " 个";
+      }
+    }
+
+    async function load(url) {
+      try {
+        const r = await fetch(url, { cache: "no-store" });
+        const d = await r.json();
+        if (!d || !d.ok) throw new Error("bad response");
+        items = d.items || [];
+        if (dirEl) dirEl.textContent = d.plugin_dir || "—";
+        render();
+      } catch (e) {
+        if (countEl) countEl.textContent = "读不到技能清单，请重启软件后重试";
+      }
+    }
+    function refresh() { load(API + "/api/skills"); }
+
+    function open() {
+      panel.hidden = false;
+      if (window.__vwPush && !window.__vwPopNav) window.__vwPush("skill");
+      refresh();
+    }
+    function close() {
+      panel.hidden = true;
+      // 点 × / 遮罩关闭时，如果 history 还停在 skill，退一步回到下面的视图，
+      // 否则下次按浏览器返回会莫名其妙把面板又弹出来。
+      try {
+        if (window.history && history.state && history.state.vw === "skill") history.back();
+      } catch (e) { /* 忽略 */ }
+    }
+    function isOpen() { return !panel.hidden; }
+
+    panel.addEventListener("click", async (e) => {
+      const t = e.target;
+      if (!t) return;
+      if (t.hasAttribute && t.hasAttribute("data-sk-close")) { close(); return; }
+
+      // 分类 tab
+      if (t.classList && t.classList.contains("sk-tab")) {
+        cat = t.getAttribute("data-cat") || "全部";
+        Array.prototype.forEach.call(panel.querySelectorAll(".sk-tab"), (b) =>
+          b.classList.toggle("on", b === t));
+        render();
+        return;
+      }
+      // 开关
+      const sw = t.closest ? t.closest(".sk-switch") : null;
+      if (sw && !sw.disabled) {
+        sw.disabled = true;
+        const name = sw.getAttribute("data-sk-name");
+        const enable = sw.getAttribute("data-sk-en") !== "1";
+        try {
+          const r = await fetch(API + "/api/skills/toggle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name, enabled: enable }),
+          });
+          const d = await r.json();
+          if (!d.ok) throw new Error(d.error || "操作失败");
+          const hit = items.filter((x) => x.name === name)[0];
+          if (hit) hit.enabled = enable;
+          render();
+        } catch (err) {
+          sw.disabled = false;
+          if (countEl) countEl.textContent = "开关失败：" + (err.message || "请重试");
+        }
+        return;
+      }
+      // 重新扫描
+      if (t.closest && t.closest("#skRescan")) {
+        const btn = t.closest("#skRescan");
+        btn.disabled = true; btn.textContent = "扫描中…";
+        await load(API + "/api/skills/rescan");
+        btn.disabled = false; btn.textContent = "↻ 重新扫描";
+        return;
+      }
+      // 试一下
+      const tryBtn = t.closest ? t.closest("[data-sk-try]") : null;
+      if (tryBtn) {
+        const name = tryBtn.getAttribute("data-sk-try");
+        const hit = items.filter((x) => x.name === name)[0] || {};
+        const args = {};
+        (hit.parameters || []).forEach((p) => {
+          // 只给「今日一破」这类零/少参数技能自动填值；其余留空由工具兜底
+          if (p === "mode") args[p] = "today";
+        });
+        tryBtn.disabled = true;
+        try {
+          const r = await fetch(API + "/api/skills/try", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name, args: args }),
+          });
+          const d = await r.json();
+          if (typeof pushMsg === "function") {
+            pushMsg("agent", (d.ok ? "🧩 " : "⚠️ ") + (d.summary || d.error || "试跑结束"));
+          }
+        } catch (err) {
+          if (typeof pushMsg === "function") pushMsg("agent", "⚠️ 试跑失败：" + (err.message || ""));
+        }
+        tryBtn.disabled = false;
+        return;
+      }
+    });
+
+    if (search) search.addEventListener("input", () => { kw = search.value || ""; render(); });
+    const howBtn = $("skHow"), howBox = $("skHowBox");
+    if (howBtn && howBox) howBtn.addEventListener("click", () => {
+      howBox.open = !howBox.open;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (isOpen() && e.key === "Escape") { e.preventDefault(); close(); }
+    });
+
+    return { open: open, close: close, isOpen: isOpen, refresh: refresh };
+  })();
+  window.__vwSkillOpen = function () { skillPanel.open(); };
+  window.__vwSkillClose = function () { skillPanel.close(); };
+  window.__vwSkillIsOpen = function () { return skillPanel.isOpen(); };
+
+  /* ================= 多智能体协作面板 =================
+     左栏「能力 → 多智能体协作」进入。四个角色（拆解/侦察/执行/评审）接力，
+     SSE 的 role 事件驱动状态卡（待命→进行中→已完成）与交接卡列表。
+     数据只存在本页内存：刷新即清空，这是过程展示，不是历史库。 */
+  const agentPanel = (function () {
+    const panel = $("agentsPanel");
+    const noop = { open: function () {}, close: function () {}, isOpen: function () { return false; },
+                   onEvent: function () {}, reset: function () {} };
+    if (!panel) return noop;
+
+    const detail = $("agDetail"), countEl = $("agCount");
+    const ROLES = {
+      planner: { label: "拆解员", desc: "把一句话拆成可执行的步骤" },
+      scout:   { label: "侦察员", desc: "看真实指标，决定该往哪几个方向破茧" },
+      executor:{ label: "执行员", desc: "逐步调用工具，把真实结果回灌上下文" },
+      reviewer:{ label: "评审员", desc: "报告出来后按三条判据自审一次" },
+    };
+    let selected = "planner";
+    let states = { planner: "idle", scout: "idle", executor: "idle", reviewer: "idle" };
+    let handoffs = [];
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function paintStates() {
+      Object.keys(ROLES).forEach((r) => {
+        const node = panel.querySelector('[data-ag-state="' + r + '"]');
+        if (!node) return;
+        const st = states[r];
+        node.textContent = st === "running" ? "进行中" : st === "done" ? "已完成" : "待命";
+        node.className = "ag-state" + (st === "idle" ? "" : " " + st);
+      });
+      Array.prototype.forEach.call(panel.querySelectorAll(".ag-role"), (b) =>
+        b.classList.toggle("on", b.getAttribute("data-ag-role") === selected));
+    }
+
+    function paintDetail() {
+      if (!detail) return;
+      const mine = handoffs.filter((h) => h.role === selected);
+      if (!mine.length) {
+        detail.innerHTML = '<div class="ag-empty">' + esc(ROLES[selected].desc)
+          + '<br><span style="font-size:11px;color:#cbd5e1">这一轮还没有它的交接记录</span></div>';
+        return;
+      }
+      detail.innerHTML = mine.map((h) => {
+        const tag = h.ok === true ? '<span class="ag-tag ok">通过</span>'
+          : h.ok === false ? '<span class="ag-tag no">未通过</span>' : "";
+        const lines = (h.lines || []).map((x) => "<li>" + esc(x) + "</li>").join("");
+        return '<div class="ag-handoff ' + esc(h.role) + '">' +
+          '<div class="ag-hd-top"><span class="ag-hd-role">' + esc(ROLES[h.role].label) + ' 交接</span>' +
+          (h.model ? '<span class="ag-hd-model">' + esc(h.model) + '</span>' : "") +
+          (h.ms ? '<span class="ag-hd-time">' + h.ms + 'ms</span>' : "") + tag
+          + '<span class="ag-hd-time">' + esc(h.time || "") + "</span></div>" +
+          (h.note ? '<p class="ag-hd-note">' + esc(h.note) + "</p>" : "") +
+          (lines ? '<ul class="ag-hd-list">' + lines + "</ul>" : "") +
+          "</div>";
+      }).join("");
+      detail.scrollTop = detail.scrollHeight;
+    }
+
+    function paint() { paintStates(); paintDetail(); }
+
+    function markRunning(role) {
+      if (!(role in states)) return;
+      states[role] = "running";
+      // 执行员是最长的一段：侦察一开始就点亮执行员，串起连续视觉链
+      if (role === "scout" && states.executor === "idle") states.executor = "running";
+      if (role === "executor" && states.planner === "idle") states.planner = "done";
+      paint();
+    }
+
+    function addHandoff(role, payload) {
+      if (!(role in states)) return;
+      states[role] = "done";
+      handoffs.push({
+        role: role,
+        note: payload.note || payload.why || "",
+        lines: payload.directions || payload.issues || [],
+        ok: typeof payload.ok === "boolean" ? payload.ok
+          : (typeof payload.pass === "boolean" ? payload.pass : null),
+        ms: payload.elapsed_ms || 0,
+        model: payload.model || "",
+        time: new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
+      });
+      if (countEl) {
+        const models = [];
+        handoffs.forEach((h) => { if (h.model && models.indexOf(h.model) < 0) models.push(h.model); });
+        countEl.textContent = "已记录 " + handoffs.length + " 次交接 · 一把 key "
+          + (models.length ? "· " + models.length + " 个模型（" + models.join(" / ") + "）" : "· 顺序协作")
+          + " · 评审失败自动放行";
+      }
+      selected = role;   // 谁刚交接完，详情就切到谁——跟着流水线走
+      paint();
+    }
+
+    function onEvent(d) {
+      if (!d || !d.role) return;
+      if (d.phase === "start") markRunning(d.role);
+      else if (d.phase === "done") addHandoff(d.role, d);
+    }
+
+    function reset() {
+      states = { planner: "idle", scout: "idle", executor: "idle", reviewer: "idle" };
+      handoffs = [];
+      selected = "planner";
+      if (countEl) countEl.textContent = "共用一把 key · 顺序协作 · 评审失败自动放行";
+      paint();
+    }
+
+    function open() {
+      panel.hidden = false;
+      if (window.__vwPush && !window.__vwPopNav) window.__vwPush("agents");
+      paint();
+    }
+    function close() {
+      panel.hidden = true;
+      try {
+        if (window.history && history.state && history.state.vw === "agents") history.back();
+      } catch (e) {}
+    }
+    function isOpen() { return !panel.hidden; }
+
+    panel.addEventListener("click", (e) => {
+      const t = e.target;
+      if (!t) return;
+      if (t.closest("[data-ag-close]")) { close(); return; }
+      const rb = t.closest ? t.closest(".ag-role") : null;
+      if (rb) { selected = rb.getAttribute("data-ag-role") || "planner"; paint(); return; }
+      if (t.closest && t.closest("#agReset")) { reset(); return; }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (isOpen() && e.key === "Escape") { e.preventDefault(); close(); }
+    });
+
+    return { open: open, close: close, isOpen: isOpen, onEvent: onEvent, reset: reset };
+  })();
+  window.__vwAgentsOpen = function () { agentPanel.open(); };
+  window.__vwAgentsClose = function () { agentPanel.close(); };
+  window.__vwAgentsIsOpen = function () { agentPanel.isOpen(); };
+  window.__vwAgentEvent = function (d) { agentPanel.onEvent(d); };
+
   const el = {
     chatLog: $("chatLog"), identityInput: $("identityInput"), startBtn: $("startBtn"),
     timeline: $("timeline"), timelineEmpty: $("timelineEmpty"), stepCount: $("stepCount"),
@@ -265,11 +685,16 @@
   if (ONLINE) {
     el.modeBadge.textContent = "已连接";
     fetch(API + "/api/task", { method: "OPTIONS" }).catch(() => {});
-    // 关闭浏览器 → 后端退出：加载时报到（取消待退出），卸载时通知后端（延迟 3 秒退出）。
-    // 刷新时先触发 pagehide 再触发本段 alive，后到的 alive 会取消退出，所以刷新不会误退。
-    fetch(API + "/api/alive", { method: "POST", keepalive: true }).catch(() => {});
+    // 关闭浏览器 → 后端退出（2026-11-17 重做，治「刷新就断连」）：
+    // 加载即报到 + 每 4 秒心跳（都带 ts）；卸载时 sendBeacon 报 shutdown。
+    // 后端只认「更新的 ts」，所以刷新时旧页面迟到的 shutdown 会被忽略 → 不再误杀服务。
+    const _alivePing = () => {
+      fetch(API + "/api/alive?ts=" + Date.now(), { method: "POST", keepalive: true }).catch(() => {});
+    };
+    _alivePing();
+    setInterval(_alivePing, 4000);
     window.addEventListener("pagehide", () => {
-      navigator.sendBeacon(API + "/api/shutdown");
+      navigator.sendBeacon(API + "/api/shutdown?ts=" + Date.now());
     });
     initDeskBtn();
   } else {
@@ -378,12 +803,12 @@
         if (!key) { setMsg("请先粘贴你的 API key"); keyInput.focus(); return; }
         keyBtn.disabled = true;
         keyInput.disabled = true;
-        setMsg("正在向 DeepSeek 验证…（几秒钟）");
+        setMsg("正在向所选服务商验证…（几秒钟）");
         try {
           const r = await fetch(API + "/api/activate-key", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ key }),
+            body: JSON.stringify(Object.assign({ key }, collectProvider("ai"))),
           });
           const d = await r.json().catch(() => null);
           if (r.ok && d && d.ok && d.ai_ready) {
@@ -417,16 +842,16 @@
       .catch(() => {});                // 后端没连上：同样保持锁死
   })();
 
-  /* ================= 主界面「🔑 钥匙」按钮 =================
-     打开软件内的钥匙管理面板：看当前钥匙、换 key、重新检测。
-     不再只是开一个常被浏览器盖住的资源管理器窗口。 */
+  /* ================= 钥匙管理入口 =================
+     左栏底部「API 钥匙」点击时，会触发隐藏的 #keyFolderBtn 打开软件内面板：
+     看当前钥匙、换 key、重新检测。不再只开一个常被浏览器盖住的资源管理器窗口。 */
   if (el.keyFolderBtn) {
     el.keyFolderBtn.addEventListener("click", () => keyPanel.open());
   }
 
   /* ================= 桌面快捷方式 =================
      不放在启动时弹窗问（会跟自动打开的浏览器抢焦点，也打断静默启动），
-     而是顶栏一个按钮：需要才点。
+     而是界面上一个按钮：需要才点。
      状态有三种：没建 → “桌面图标”；建过但文件夹被改名/移动了 → “修复桌面图标”；
      指向当前这份 → 直接隐藏，不占地方。 */
   function initDeskBtn() {
@@ -509,7 +934,7 @@
   /* ================= 对话模式：一条会话 + 可收放报告抽屉 =================
      不重写三栏，只加一层壳：data-agent="on" 时左栏与执行过程栏收起、对话占满；
      报告栏由 data-drawer 控制，只有点对话里的产物卡才放出，可随时收起。
-     ?mode=classic 或右上角按钮可退回旧三栏，出问题随时能演示原路径。 */
+     ?mode=classic 或左栏底部「手动模式」可退回旧三栏，出问题随时能演示原路径。 */
   const _modeQ = new URLSearchParams(location.search).get("mode");
   let agentMode = _modeQ === "classic" ? false
     : _modeQ === "agent" ? true
@@ -597,8 +1022,12 @@
   function openDrawer(rid) {
     if (rid) showReport(rid);
     if (agentMode) setDrawer(true, rid);
+    if (rid && window.__vwPush && !window.__vwPopNav) window.__vwPush("report", rid);
   }
-  function closeDrawer() { if (agentMode) setDrawer(false); }
+  function closeDrawer() {
+    if (agentMode) setDrawer(false);
+    if (window.__vwPush && !window.__vwPopNav) window.__vwPush("work");
+  }
 
   function applyMode() {
     if (!appEl) return;
@@ -1192,6 +1621,24 @@
     clearTimeout(rangeSettleT);
     rangeSettleT = setTimeout(syncWheel, 140);
   }, { passive: true });
+
+  // 鼠标滚轮：一次只走一档 + 节流，避免原生惯性一次滚过两三格（用户反馈"太灵敏"）。
+  // 阻止默认滚动，按 deltaY 方向取当前项的相邻行，直接 click（click 里已处理数据 + 居中）。
+  let wheelLockT = 0;
+  biliRangeGrid.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    const rows = rangeRows();
+    if (!rows.length) return;
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const now = Date.now();
+    if (now < wheelLockT) return;                 // 节流窗口内的连续滚动丢弃
+    let i = rows.findIndex(function (r) { return r.classList.contains("active"); });
+    if (i < 0) i = 0;
+    const next = Math.min(rows.length - 1, Math.max(0, i + dir));
+    if (next === i) return;                        // 到顶/到底不动
+    wheelLockT = now + 260;
+    rows[next].click();
+  }, { passive: false });
 
   biliRangeGrid.addEventListener("click", (e) => {
     const row = e.target.closest(".range-row");
@@ -2257,6 +2704,23 @@
       }
     });
 
+    // 多智能体协作：统一角色交接事件（侦察员/评审员的 start/done 两帧）
+    // 送进协作面板驱动状态卡；同时在时间线留一条简短的角色痕迹。
+    es.addEventListener("role", (ev) => {
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (e) { return; }
+      if (typeof window.__vwAgentEvent === "function") window.__vwAgentEvent(d);
+      if (d.phase !== "done" || !d.role) return;
+      const LABEL = { scout: "侦察员", reviewer: "评审员" };
+      const brief = d.why || d.note || (d.directions || []).join("、") || "";
+      const line = document.createElement("div");
+      line.className = "role-note " + d.role;
+      line.textContent = "◇ " + (LABEL[d.role] || d.role) + "已交接"
+        + (brief ? " · " + String(brief).slice(0, 70) : "");
+      stepHost().appendChild(line);
+      stepHost().scrollTop = stepHost().scrollHeight;
+    });
+
     // 危险操作：Agent 停下来等用户点同意/取消
     es.addEventListener("confirm", (ev) => {
       let d = {};
@@ -2417,7 +2881,7 @@
   }
 
   /* 历史报告：workspace 里的报告都还在，只是以前界面上没有稳定入口。
-     顶栏「▤ 历史记录」和右栏下拉共用这一份列表；打开面板 / 启动时都会刷新。 */
+     左栏历史会话列表和右栏下拉共用这一份列表；打开面板 / 启动时都会刷新。 */
   let historyItems = [];
 
   function renderHistoryList(items, currentRid) {
@@ -2454,12 +2918,73 @@
     if (el.historyCount) el.historyCount.textContent = "共 " + historyItems.length + " 份";
   }
 
+  // 左栏历史会话列表：把 /api/reports 的条目按今天/昨天/近7天/更早分组渲染。
+  // 标题优先用 src（数据源描述），没有则用短 rid；label 作时间，grade 作徽章。
+  function _railDayGroup(mtimeSec) {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+    if (mtimeSec >= start) return "今天";
+    if (mtimeSec >= start - 86400) return "昨天";
+    if (mtimeSec >= start - 7 * 86400) return "近 7 天";
+    return "更早";
+  }
+  function renderRailSessions(items, currentRid) {
+    const box = $("railSessions");
+    if (!box) return;
+    box.innerHTML = "";
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="rail-sessions-empty">还没有历史对话，跑一次检测就会出现在这里</div>';
+      return;
+    }
+    const groups = [["今天", []], ["昨天", []], ["近 7 天", []], ["更早", []]];
+    list.forEach((it) => {
+      const g = _railDayGroup(Number(it.mtime) || 0);
+      const bucket = groups.find((x) => x[0] === g) || groups[3];
+      bucket[1].push(it);
+    });
+    groups.forEach(([name, arr]) => {
+      if (!arr.length) return;
+      const wrap = document.createElement("div");
+      wrap.className = "rail-group";
+      const lab = document.createElement("div");
+      lab.className = "rail-group-label";
+      lab.textContent = name;
+      wrap.appendChild(lab);
+      arr.forEach((it) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "rail-conv" + (it.rid === currentRid ? " on" : "");
+        b.dataset.rid = it.rid || "";
+        const title = document.createElement("span");
+        title.className = "rail-conv-title";
+        const src = String(it.src || "").trim();
+        title.textContent = src ? (src.length > 26 ? src.slice(0, 26) + "…" : src)
+                                : ("信息茧检测 · " + String(it.rid || "").slice(-6));
+        b.appendChild(title);
+        if (it.grade) {
+          const gr = document.createElement("em");
+          gr.className = "rail-conv-grade";
+          gr.textContent = String(it.grade);
+          b.appendChild(gr);
+        }
+        const tm = document.createElement("span");
+        tm.className = "rail-conv-time";
+        tm.textContent = String(it.label || "");
+        b.appendChild(tm);
+        wrap.appendChild(b);
+      });
+      box.appendChild(wrap);
+    });
+  }
+
   async function loadReportHistory(currentRid) {
     if (!ONLINE) return;
     try {
       const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
       const items = d.items || [];
       renderHistoryList(items, currentRid);
+      renderRailSessions(items, currentRid);
       if (!el.reportPick) return;
       el.reportPick.innerHTML = "";
       if (items.length <= 1) { el.reportPick.hidden = true; return; }
@@ -3278,6 +3803,237 @@
       });
   }
 
+  /* ================= 欢迎首页（Agent 形态）=================
+     一打开是干净首页：产品图标出场 → 一句话输入框 → 功能入口依次淡入。
+     点入口 / 发一句话后淡出，露出后面的工作台。所有动作都复用已有能力，
+     不重写流程：一句话走 agentSend，历史走历史菜单，采集走 B站/抖音入口。 */
+  (function initHome() {
+    const home = $("home");
+    if (!home) return;
+    let closed = false;
+
+    // 调试 / 直达参数下不挡首页（?phase= / ?guide= 要直接看到对应界面）
+    const q0 = new URLSearchParams(location.search);
+    if (q0.get("phase") || q0.get("guide") || q0.get("mode") === "classic") {
+      home.hidden = true; closed = true;
+    }
+
+    function markRail(name) {
+      Array.prototype.forEach.call(document.querySelectorAll(".rail-item"), (b) => {
+        b.classList.toggle("on", b.getAttribute("data-rail") === name);
+      });
+    }
+
+    function closeHome() {
+      if (closed) return;
+      closed = true;
+      if (window.__vwPush) window.__vwPush("work");   // 进入工作台 → 记一条历史（供返回箭头回首页）
+      home.classList.add("is-leaving");
+      setTimeout(() => { home.hidden = true; }, 300);
+      // 关掉后把焦点交回工作台输入框
+      setTimeout(() => { if (el.identityInput) el.identityInput.focus(); }, 320);
+    }
+    function replaySprout() {
+      // 重播绿芽破土：容器上浮淡入 + 茎顶出 + 两叶依次舒展
+      // 关键：动画挂在内层 .sp-stem/.sp-leaf-l/.sp-leaf-r 上（带 both 会停在终态），
+      // 必须一并重置，否则点「功能首页」回来只会看到长好的绿芽，不会重新出土。
+      const logo = $("homeLogo");
+      if (!logo) return;
+      const nodes = [logo].concat(
+        Array.prototype.slice.call(logo.querySelectorAll(".sp-stem, .sp-leaf-l, .sp-leaf-r"))
+      );
+      nodes.forEach((n) => { n.style.animation = "none"; });
+      void logo.offsetWidth;                 // 强制重排：让 none 生效到整棵子树
+      nodes.forEach((n) => { n.style.animation = ""; });  // 恢复 → CSS 动画从头播
+    }
+    function openHome() {
+      // 回到简洁首页：清掉淡出态并重新触发出场动画
+      home.hidden = false;
+      home.classList.remove("is-leaving");
+      closed = false;
+      replaySprout();
+      markRail("home");
+      if (window.__vwPush && !window.__vwPopNav) window.__vwPush("home");  // 主动回首页记历史；popstate 恢复不重复记
+      setTimeout(() => { const hi = $("homeInput"); if (hi) hi.focus(); }, 60);
+    }
+    window.__vwCloseHome = closeHome;   // 供工作台内部在需要时主动收起首页
+    window.__vwOpenHome = openHome;     // 供左栏 / 品牌入口回首页
+
+    function runTask(text) {
+      const t = String(text || "").trim();
+      if (!t) return;
+      closeHome();
+      // 略等淡出，再送进 Agent 主循环（用户看到的是"首页淡出 → 对话里出现这句"）
+      setTimeout(() => {
+        if (agentMode) agentSend(t);
+        else {
+          if (el.identityInput) el.identityInput.value = t;
+          sendFree();
+        }
+      }, 240);
+    }
+
+    const hInput = $("homeInput");
+    const hSend = $("homeSendBtn");
+    if (hSend) hSend.addEventListener("click", () => runTask(hInput && hInput.value));
+    if (hInput) hInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runTask(hInput.value); }
+    });
+    if ($("homeUploadBtn")) $("homeUploadBtn").addEventListener("click", () => {
+      closeHome();
+      setTimeout(() => { if (el.fileInput) el.fileInput.click(); }, 300);
+    });
+    if ($("homeSkip")) $("homeSkip").addEventListener("click", closeHome);
+
+    const ENTRY_TASKS = {
+      detect: "帮我看看最近是不是一直在刷同一类内容，我想知道自己的信息茧长什么样",
+      route:  "给我一份能真正换换口味的破茧路线，最好是具体能看到的内容",
+    };
+    Array.prototype.forEach.call(document.querySelectorAll(".home-entry"), (card) => {
+      card.addEventListener("click", () => {
+        const go = card.getAttribute("data-go");
+        if (go === "detect" || go === "route") { markRail(go); runTask(ENTRY_TASKS[go]); return; }
+        if (go === "history") {
+          closeHome(); markRail("history");
+          setTimeout(() => { if (el.historyBtn) el.historyBtn.click(); }, 300);
+          return;
+        }
+        if (go === "upload") {
+          closeHome(); markRail("upload");
+          setTimeout(() => {
+            // 手动模式左栏有 B站/抖音；对话模式也应能采集：提示一句并打开文件选择
+            pushMsg("agent", "想从本机文件导入观看记录，直接把 CSV 拖进来或点下面的 📎；要连 B站/抖音采集，切到「手动模式」后在左栏选数据源。");
+            if (el.fileInput) el.fileInput.click();
+          }, 300);
+          return;
+        }
+      });
+    });
+
+    if ($("homeKeyBtn")) $("homeKeyBtn").addEventListener("click", () => {
+      if (el.keyFolderBtn) el.keyFolderBtn.click();
+    });
+    if ($("homeGuideBtn")) $("homeGuideBtn").addEventListener("click", () => {
+      const g = $("guideOpen"); if (g) g.click();
+    });
+
+    /* ---- 常驻左栏（对话产品形态）---- */
+    if ($("railBrand")) $("railBrand").addEventListener("click", openHome);
+    if ($("railNew")) $("railNew").addEventListener("click", () => {
+      closeHome();
+      setTimeout(() => { const ns = $("newSessionBtn"); if (ns) ns.click(); }, 300);
+      markRail("home");
+    });
+
+    // 点历史会话 → 关首页、打开对应报告、高亮当前项
+    const sessionsBox = $("railSessions");
+    if (sessionsBox) {
+      sessionsBox.addEventListener("click", (e) => {
+        const conv = e.target.closest(".rail-conv");
+        if (!conv) return;
+        const rid = conv.getAttribute("data-rid");
+        if (!rid) return;
+        closeHome();
+        Array.prototype.forEach.call(sessionsBox.querySelectorAll(".rail-conv"), (c) => c.classList.remove("on"));
+        conv.classList.add("on");
+        setTimeout(() => { if (typeof openDrawer === "function") openDrawer(rid); }, 260);
+      });
+    }
+    // 搜索历史对话：按标题/时间过滤已渲染的会话项
+    const railSearch = $("railSearch");
+    if (railSearch) railSearch.addEventListener("input", () => {
+      const kw = String(railSearch.value || "").trim().toLowerCase();
+      Array.prototype.forEach.call(document.querySelectorAll(".rail-conv"), (c) => {
+        const hit = !kw || (c.textContent || "").toLowerCase().indexOf(kw) >= 0;
+        c.style.display = hit ? "" : "none";
+      });
+      Array.prototype.forEach.call(document.querySelectorAll(".rail-group"), (g) => {
+        const any = Array.prototype.some.call(g.querySelectorAll(".rail-conv"), (c) => c.style.display !== "none");
+        g.style.display = any ? "" : "none";
+      });
+    });
+
+    Array.prototype.forEach.call(document.querySelectorAll(".rail-item"), (b) => {
+      b.addEventListener("click", () => {
+        const go = b.getAttribute("data-rail");
+        if (go === "home") { openHome(); return; }
+        if (go === "key") { if (el.keyFolderBtn) el.keyFolderBtn.click(); return; }
+        if (go === "guide") { const g = $("guideOpen"); if (g) g.click(); return; }
+        if (go === "layout") { const l = $("layoutBtn"); if (l) l.click(); return; }
+        if (go === "mode") { const m = $("modeToggleBtn"); if (m) m.click(); return; }
+        if (go === "skill") { skillPanel.open(); return; }
+        if (go === "agents") { closeHome(); agentPanel.open(); return; }
+      });
+    });
+  })();
+
+  /* ================= 视图历史路由（返回/前进箭头，2026-11-17）=================
+     问题：以前首页→工作台→报告都用 CSS 显隐，不改 URL，浏览器 history 只有一条，
+     点「返回」直接退出整个页面。这里用 history.state 记录三个视图：
+       home  = 欢迎首页   work = 对话工作台   report = 报告抽屉(+rid)
+     主动导航调 __vwPush 压栈；浏览器返回/前进触发 popstate 恢复视图（用 __vwPopNav 抑制重复压栈）。
+     用 history.state 而非 hash 字符串，避免和已有的 #key 钥匙直达逻辑冲突。 */
+  (function initViewRouter() {
+    if (!window.history || !window.history.pushState) return;  // 老浏览器降级：无路由，功能照常
+
+    const home = $("home");
+    // 初始视图：agent 模式下首页可见就是 home，否则 work
+    const initial = (home && !home.hidden) ? "home" : "work";
+    try {
+      history.replaceState({ vw: initial, rid: "" }, "", location.href);
+    } catch (e) { /* file:// 等场景忽略 */ }
+
+    window.__vwPopNav = false;
+    window.__vwPush = function (view, rid) {
+      if (window.__vwPopNav) return;                 // popstate 恢复时不再压栈
+      try {
+        const st = { vw: view, rid: rid || "" };
+        const cur = history.state;
+        if (cur && cur.vw === view && cur.rid === st.rid) return;  // 同一视图不重复压
+        history.pushState(st, "", location.href);
+      } catch (e) { /* 忽略 */ }
+    };
+
+    function restore(st) {
+      const v = st && st.vw;
+      // 报告抽屉 / Skill 面板 / 协作面板都是叠在视图上的浮层：返回时先收浮层，
+      // 不再让浏览器后退一步就退出整个页面。
+      if (v !== "skill" && typeof window.__vwSkillIsOpen === "function"
+          && window.__vwSkillIsOpen() && typeof window.__vwSkillClose === "function") {
+        window.__vwSkillClose();
+      }
+      if (v !== "agents" && typeof window.__vwAgentsIsOpen === "function"
+          && window.__vwAgentsIsOpen() && typeof window.__vwAgentsClose === "function") {
+        window.__vwAgentsClose();
+      }
+      window.__vwPopNav = true;
+      try {
+        if (v === "skill") {
+          // 浏览器「前进」回到面板：重新打开（open 内部因 __vwPopNav 抑制不会重复压栈）
+          if (typeof window.__vwSkillOpen === "function") window.__vwSkillOpen();
+        } else if (v === "agents") {
+          if (typeof window.__vwAgentsOpen === "function") window.__vwAgentsOpen();
+        } else if (v === "home") {
+          if (typeof closeDrawer === "function") closeDrawer();   // 从报告直接回首页也收起抽屉
+          if (typeof window.__vwOpenHome === "function") window.__vwOpenHome();
+        } else if (v === "report") {
+          if (typeof window.__vwCloseHome === "function") window.__vwCloseHome();
+          if (st.rid && typeof openDrawer === "function") openDrawer(st.rid);
+        } else {  // work
+          if (typeof window.__vwCloseHome === "function") window.__vwCloseHome();
+          if (typeof closeDrawer === "function") closeDrawer();
+        }
+      } finally {
+        // 让本轮的 setTimeout（如 closeHome 的 300ms 淡出）跑完前保持抑制，下一帧再放开
+        setTimeout(() => { window.__vwPopNav = false; }, 60);
+      }
+    }
+
+    window.addEventListener("popstate", function (e) {
+      restore(e.state || { vw: "work" });
+    });
+  })();
+
   /* ================= 启动 ================= */
   const _q = new URLSearchParams(location.search);
   // 调试用：?phase=running / ?phase=done 可直接预览对应布局
@@ -3286,7 +4042,7 @@
   applyMode();
   updateStartState();
 
-  /* 不再在对话里推送往期报告卡：历史报告统一从顶栏「▤ 历史记录」进入，
+  /* 不再在对话里推送往期报告卡：历史报告统一从左栏的历史会话列表进入，
      刷新后对话首屏保持干净，只有本轮真正新生成的报告才会推产物卡。 */
   // 刻意不在启动时读 /api/data-status，也不自动导入本机残留文件：
   // 上一版这么做过，结果后端留着上次采集的 1785 条旧记录，
@@ -3296,7 +4052,12 @@
   // 对话模式首屏就是「一句话」入口；手动模式保留原来的「先聊现状，再聊目标」
   pushMsg("agent", agentMode ? AGENT_TALK.greeting : INTAKE.greeting);
   renderQuick();
-  el.identityInput.focus();
+  // 首页盖着时不抢焦点，否则光标落在被遮住的工作台输入框里
+  if (!document.getElementById("home") || document.getElementById("home").hidden) {
+    el.identityInput.focus();
+  } else if (document.getElementById("homeInput")) {
+    document.getElementById("homeInput").focus();
+  }
 
   /* 历史记录入口：启动就拉一次，不必等跑完检测才出现 */
   if (ONLINE) loadReportHistory(lastReportId || "");
@@ -3304,7 +4065,7 @@
   /* ================= 新手引导（使用说明） =================
      默认对话模式：讲清「说一句话 → 计划卡 → 步骤行 → 文件卡 → 右栏收放 → 追问改稿」，
      不再提「选数据源 / 点开始检测 / 看右栏」那套旧三栏操作。
-     手动模式仍显示原来的 4 页；关掉后不再自动弹，右上角「? 使用说明」可重开。
+     手动模式仍显示原来的 4 页；关掉后不再自动弹，左栏底部「使用说明」可重开。
      没做成"贴一屏长文"：那种没人读；也没做成悬浮气泡引导：三栏都能拖拽，
      气泡对准的元素一动就跑偏。 */
   const GUIDE_KEY = "mw_guide_seen_v2";   // 换 key：改版后的说明至少自动出现一次
@@ -3338,15 +4099,15 @@
       points: [
         "报告生成后出现在对话里，不会自动占满屏幕",
         "点「打开预览 →」右侧滑出；头部「收起 ›」收回，右边留一条细把手",
-        "卡片上可直接下载 Word；往期报告从顶栏「▤ 历史记录」随时翻回",
+        "卡片上可直接下载 Word；往期报告从左栏的历史会话列表随时翻回",
       ],
     },
     {
       icon: "📥",
       title: "数据从哪来 · 钥匙",
-      key: "首次要你自己的 <b>DeepSeek API key</b> 和一次观看记录采集。",
+      key: "首次要你自己的 <b>API key</b>（DeepSeek / 学校网关都行）和一次观看记录采集。",
       points: [
-        "没 key 会锁死：点「🔑 钥匙管理」填自己的 key，真实验证后激活",
+        "没 key 会锁死：点左栏底部「API 钥匙」填自己的 key，真实验证后激活",
         "说了第一句后，我会给一张「去采集」卡：B站 / 抖音点一下即可",
         "采集完成会自动接着刚才那句跑，不用再说一遍、也不用点按钮",
         "B站 / 抖音需浏览器已登录，并允许一次远程调试 <code>edge://inspect</code>",
@@ -3359,9 +4120,9 @@
       points: [
         "「换个角度再来一版」→ 新报告标 v2，报告下拉可切回旧版对比",
         "「多给点抖音的资源」「把第二节换个说法」都能接着说",
-        "右上角「✚ 新对话」清空会话；「▦ 手动模式」或 <code>?mode=classic</code> 切回旧三栏（那里才用「开始检测」）",
+        "左栏顶部「＋ 新对话」清空会话；左栏底部「手动模式」或 <code>?mode=classic</code> 切回旧三栏（那里才用「开始检测」）",
       ],
-      tip: "投屏演示用 <code>?guide=1~5</code> 直接翻页；右上角「? 使用说明」随时重看。",
+      tip: "投屏演示用 <code>?guide=1~5</code> 直接翻页；左栏底部「使用说明」随时重看。",
     },
   ];
   /* 手动模式（旧三栏）：保留原来的 4 页，退回旧界面时说明才不会对不上 */
@@ -3443,7 +4204,7 @@
 
   function closeGuide() {
     guideMask.hidden = true;
-    // 关过一次就不再自动弹；想再看走右上角的入口
+    // 关过一次就不再自动弹；想再看走左栏底部「使用说明」
     try { localStorage.setItem(GUIDE_KEY, "1"); } catch (e) {}
   }
 

@@ -68,6 +68,24 @@ class EchoProbe(Tool):
 '''
 
 
+def _bundled_plugin_src(name):
+    """读随包打进来的外部插件源码。
+
+    构建脚本把工程根 plugins/ 下每个 .py 复制到包内 ``_bundled_plugins/<name>``，
+    冻结态这里读出来铺到用户插件目录。这样「每日一破」在用户机器上也是外部插件，
+    现场演示时删掉插件目录里的文件，它就从 Skill 面板消失——插件化眼见为实。
+    """
+    try:
+        p = os.path.join(ROOT, "_bundled_plugins", name)
+        with io.open(p, encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return ""
+
+
+_BUNDLED_PLUGINS = ("daily_break.py",)
+
+
 class _Tee(io.TextIOBase):
     """同时写到控制台和日志文件；静默模式（stdout 为 None）只写文件。"""
 
@@ -131,6 +149,17 @@ def bootstrap():
         if not os.path.exists(demo):
             with io.open(demo, "w", encoding="utf-8") as f:
                 f.write(_DEMO_PLUGIN)
+        # 随包外部插件（如「每日一破」）：每次启动覆盖，保证升级后同步；
+        # 失败也不影响启动——最坏是面板里少一张卡。
+        for name in _BUNDLED_PLUGINS:
+            src = _bundled_plugin_src(name)
+            if not src:
+                continue
+            try:
+                with io.open(os.path.join(PLUGIN_DIR, name), "w", encoding="utf-8") as f:
+                    f.write(src)
+            except OSError:
+                pass
     except OSError:
         pass
 

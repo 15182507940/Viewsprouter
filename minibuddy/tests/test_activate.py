@@ -114,26 +114,50 @@ with mock.patch.dict(os.environ, {"DEEPSEEK_BASE_URL": "https://api.deepseek.com
         check("验证超时 → 400 且提示可读", r.status_code == 400 and "超时" in r.get_json().get("message", ""))
 
 # ---------- 3. 验证通过：写入 + 解锁 ----------
+# 增强验证现在是两步：GET /models + POST /chat/completions（验证模型真能对话），
+# 两个都要 mock，否则 POST 会拿假 key 真发外网导致误判失败。
 class _Resp200:
     status_code = 200
     def json(self): return {"data": [{"id": "deepseek-chat"}]}
 
-with mock.patch.object(A.requests, "get", return_value=_Resp200()):
+class _Chat200:
+    status_code = 200
+    def json(self): return {"choices": [{"message": {"content": "hi", "tool_calls": None}}]}
+
+with mock.patch.object(A.requests, "get", return_value=_Resp200()), \
+     mock.patch.object(A.requests, "post", return_value=_Chat200()) as mpost:
     r = c.post("/api/activate-key", json={"key": GOOD})
     d = r.get_json()
     check("有效 key → 200 ok", r.status_code == 200 and d.get("ok") and d.get("verified"))
     check("解锁成功 ai_ready=true", d.get("ai_ready") is True)
     check("成功响应不回显 key", GOOD not in json.dumps(d))
+    check("激活时确实探测了模型（POST /chat/completions）", mpost.call_count == 1)
     check("钥匙文件已写入", key_file_contains(GOOD))
     check("文件里 key 带引号包裹", 'DEEPSEEK_API_KEY="' in open(KEY_PATH, encoding="utf-8").read())
     check("进程环境已注入，当场解锁", A.ai_ready() is True)
+
+# ---------- 3b. 模型无权限（学校网关 403）→ 激活阶段就拒绝，不落盘 ----------
+class _Chat403:
+    status_code = 403
+    def json(self): return {"error": {"message": "key not allowed to access model"}}
+
+with mock.patch.object(A.requests, "get", return_value=_Resp200()), \
+     mock.patch.object(A.requests, "post", return_value=_Chat403()):
+    before = open(KEY_PATH, encoding="utf-8").read() if os.path.isfile(KEY_PATH) else None
+    r = c.post("/api/activate-key", json={"key": GOOD, "model": "DeepSeek V4 Flash"})
+    d = r.get_json()
+    check("模型无权访问 → 激活被拒 400", r.status_code == 400 and not d.get("ok"))
+    check("失败信息提示换模型", "模型" in d.get("message", "") and "403" in d.get("message", ""))
+    check("模型验证失败不改钥匙文件",
+          (open(KEY_PATH, encoding="utf-8").read() if os.path.isfile(KEY_PATH) else None) == before)
 
 # ---------- 4. 激活后锁死门全开（抽一个被锁的接口验证） ----------
 r = c.post("/api/task", json={"identity": "测试", "sample": "cocoon"})
 check("激活后 /api/task 不再 403", r.status_code != 403)
 
 # ---------- 5. 重复激活：第二把 key 覆盖第一把 ----------
-with mock.patch.object(A.requests, "get", return_value=_Resp200()):
+with mock.patch.object(A.requests, "get", return_value=_Resp200()), \
+     mock.patch.object(A.requests, "post", return_value=_Chat200()):
     r = c.post("/api/activate-key", json={"key": "sk-" + "c" * 30})
     check("重复激活覆盖旧 key", r.status_code == 200 and key_file_contains("sk-" + "c" * 30))
 

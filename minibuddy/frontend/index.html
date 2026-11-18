@@ -26,15 +26,42 @@
         本产品需要大模型 API key 才能运行。当前未检测到钥匙，<b style="color:#b45309;">所有功能已锁定</b>，
         不能采集、不能检测、不能生成报告。
       </p>
-      <!-- 填 key 激活：后端先验证（真调一次 DeepSeek），通过才写钥匙文件并解锁 -->
+      <!-- 填 key 激活：后端先真实验证（调所选服务商 /models），通过才写钥匙文件并解锁 -->
       <div style="background:#f6f8fb;border:1px solid #e5e7eb;border-left:3px solid #0f8f7e;
                   border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.7;color:#374151;">
+        <label for="aiProviderSelect" style="display:block;font-weight:600;margin-bottom:6px;">
+          选择大模型服务商
+        </label>
+        <div class="provider-box" style="margin-bottom:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <select id="aiProviderSelect" class="provider-select" style="flex:1;min-width:150px;padding:8px 10px;border:1px solid #d1d5db;
+                     border-radius:6px;font-size:13px;color:#111827;background:#fff;">
+              <option value="deepseek">DeepSeek 官方</option>
+              <option value="bupt">北邮 AI 网关（校内）</option>
+              <option value="custom">自定义（OpenAI 兼容）</option>
+            </select>
+            <select id="aiModelSelect" class="model-select" title="选择对话模型" style="flex:1;min-width:150px;padding:8px 10px;
+                     border:1px solid #d1d5db;border-radius:6px;font-size:13px;color:#111827;background:#fff;">
+              <option value="deepseek-chat">deepseek-chat</option>
+            </select>
+          </div>
+          <div id="aiCustomFields" class="custom-fields" hidden style="margin-top:6px;">
+            <input id="aiBaseUrlInput" class="custom-base" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="API 地址，如 https://xxx.edu.cn/v1"
+                   style="width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px 10px;
+                          border:1px solid #d1d5db;border-radius:6px;font-size:13px;color:#111827;background:#fff;">
+            <input id="aiCustomModelInput" class="custom-model" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="模型名（如 qwen-plus）"
+                   style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d1d5db;
+                          border-radius:6px;font-size:13px;color:#111827;background:#fff;">
+          </div>
+        </div>
         <label for="aiKeyInput" style="display:block;font-weight:600;margin-bottom:6px;">
-          粘贴你的 DeepSeek API key 激活
+          粘贴你的 API key 激活
         </label>
         <div style="display:flex;gap:8px;margin-bottom:6px;">
           <input id="aiKeyInput" type="password" autocomplete="off" spellcheck="false"
-                 placeholder="sk-…（platform.deepseek.com 申请）"
+                 placeholder="sk-…"
                  style="flex:1;min-width:0;padding:8px 10px;border:1px solid #d1d5db;border-radius:6px;
                         font-size:13px;font-family:Consolas,monospace;color:#111827;background:#fff;">
           <button type="button" id="aiKeySubmit"
@@ -43,9 +70,9 @@
         </div>
         <div id="aiKeyMsg" role="status" style="min-height:18px;font-size:12px;line-height:1.6;color:#b45309;"></div>
         <div style="font-size:12px;color:#9ca3af;line-height:1.7;">
-          key 会先经 DeepSeek 真实验证，<b>验证通过才保存</b>并解锁；失败则不会保存任何内容。
-          没有账号？到 <a href="https://platform.deepseek.com" target="_blank" rel="noopener"
-          style="color:#0f8f7e;">platform.deepseek.com</a> 免费申请。
+          key 会先经所选服务商真实验证，<b>验证通过才保存</b>并解锁；失败则不会保存任何内容。
+          选 DeepSeek 但没有账号？到 <a href="https://platform.deepseek.com" target="_blank" rel="noopener"
+          style="color:#0f8f7e;">platform.deepseek.com</a> 申请；校内用户选「北邮 AI 网关」用学校给的 key。
         </div>
       </div>
       <!-- 一键打开钥匙目录 + 重新检测：放弹窗正面（不折叠），手动放文件 / 查看钥匙都在这 -->
@@ -67,7 +94,11 @@
           <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">minibuddy\key.env.example</code>
           复制进去，改名为 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">key.env</code>，
           用记事本把 <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">DEEPSEEK_API_KEY=</code>
-          后面填成你自己的 key，保存后点「↻ 我已放好，重新检测」即可解锁（不用重启软件）。
+          后面填成你自己的 key。若用学校网关或自定义地址，再加三行：
+          <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">LLM_PROVIDER="bupt"</code>、
+          <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">LLM_BASE_URL="https://myai.bupt.edu.cn/llm-gw/v1"</code>、
+          <code style="background:#eef2f7;padding:1px 5px;border-radius:4px;">LLM_MODEL="deepseek-v4-flash"</code>（用模型 ID，不是展示名"DeepSeek V4 Flash"，否则网关会 403）。
+          保存后点「↻ 我已放好，重新检测」即可解锁（不用重启软件）。
         </div>
       </details>
       <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;line-height:1.7;">
@@ -77,17 +108,91 @@
     </div>
   </div>
   <div class="app" data-phase="intake">
+    <!-- ===== 常驻左侧栏（对话产品形态：WorkBuddy / 豆包 / DeepSeek 那种）=====
+         顶部品牌 + 新对话 + 搜索；中部是按今天/昨天/近7天分组的历史会话列表（真实数据，
+         JS 从 /api/reports 渲染）；底部设置项。首页与工作台都在，横跨全高，z-index 高于首页。 -->
+    <aside class="agent-rail" id="agentRail" aria-label="历史对话">
+      <div class="rail-top">
+        <button type="button" class="rail-brand" id="railBrand" title="回到首页">
+          <span class="rail-logo vw-logo" aria-hidden="true"><svg class="sprout-svg " viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="spbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2FB89B"/><stop offset="1" stop-color="#0E8A76"/></linearGradient><linearGradient id="splf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#EAFBF1"/><stop offset="1" stop-color="#BDEBD6"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#spbg)"/><path d="M14 47 Q32 42 50 47" stroke="#F3C34B" stroke-width="2.4" fill="none" stroke-linecap="round"/><path class="sp-stem" d="M32 47 C32 40 32 34 32 30" stroke="#EAFBF1" stroke-width="2.6" fill="none" stroke-linecap="round"/><path class="sp-leaf sp-leaf-l" d="M31.5 33 C24 33 18 29 18 22 C25 21 31 25 31.5 33 Z" fill="url(#splf)"/><path class="sp-leaf sp-leaf-r" d="M32.5 30 C40 30 46 26 46 19 C39 18 33 22 32.5 30 Z" fill="url(#splf)"/></svg></span>
+          <b>Viewsprouter</b>
+        </button>
+        <button type="button" class="rail-new" id="railNew" title="清空对话，重新开始">＋ 新对话</button>
+        <label class="rail-search" title="搜索历史对话">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input type="search" id="railSearch" placeholder="搜索历史对话" autocomplete="off" />
+        </label>
+      </div>
+
+      <div class="rail-ability">
+        <div class="rail-label">能力</div>
+        <button type="button" class="rail-item rail-ability-item" data-rail="skill" title="Skill 插件库：查看 / 开关 / 新增技能"><i>🧩</i><span>Skill 插件库</span><em class="rail-new-badge">NEW</em></button>
+        <button type="button" class="rail-item rail-ability-item" data-rail="agents" title="多智能体协作：四角色接力"><i>🕸</i><span>多智能体协作</span><em class="rail-new-badge">NEW</em></button>
+      </div>
+
+      <!-- 历史会话列表：JS 按 /api/reports 的 mtime 分组填充（今天 / 昨天 / 近7天 / 更早） -->
+      <div class="rail-sessions" id="railSessions">
+        <div class="rail-sessions-empty">还没有历史对话，跑一次检测就会出现在这里</div>
+      </div>
+
+      <div class="rail-bottom">
+        <button type="button" class="rail-item" data-rail="home"  title="功能首页（检测 / 破茧 / 导入入口）"><i>⌂</i><span>功能首页</span></button>
+        <button type="button" class="rail-item" data-rail="key"   title="查看 / 更换 API 钥匙"><i>🔑</i><span>API 钥匙</span></button>
+        <button type="button" class="rail-item" data-rail="guide" title="使用说明"><i>?</i><span>使用说明</span></button>
+        <button type="button" class="rail-item" data-rail="layout" title="自由调整各板块大小"><i>▤</i><span>布局</span></button>
+        <button type="button" class="rail-item" data-rail="mode"  title="切换手动 / 对话模式"><i>▦</i><span>手动模式</span></button>
+      </div>
+    </aside>
+
+    <!-- ===== 全屏欢迎首页（Agent 形态）=====
+         一打开就是干净首页：产品图标出场 → 一句话输入框 → 几个功能入口依次淡入。
+         点入口 / 输入一句话后淡出，露出后面的工作台。放在 .app 内部最前面，
+         未解锁 key 时会被同一层 inert + 2147483647 的启动检查遮罩一起盖住。 -->
+    <section class="home" id="home" aria-label="欢迎首页">
+      <div class="home-inner">
+        <div class="home-top">
+          <button type="button" class="home-mini" id="homeKeyBtn" title="查看 / 更换 API 钥匙">🔑 钥匙</button>
+          <button type="button" class="home-mini" id="homeGuideBtn" title="看一遍使用说明">? 使用说明</button>
+        </div>
+
+        <div class="home-hero">
+          <div class="home-logo vw-logo" id="homeLogo" aria-hidden="true"><svg class="sprout-svg home-sprout" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="spbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2FB89B"/><stop offset="1" stop-color="#0E8A76"/></linearGradient><linearGradient id="splf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#EAFBF1"/><stop offset="1" stop-color="#BDEBD6"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#spbg)"/><path d="M14 47 Q32 42 50 47" stroke="#F3C34B" stroke-width="2.4" fill="none" stroke-linecap="round"/><path class="sp-stem" d="M32 47 C32 40 32 34 32 30" stroke="#EAFBF1" stroke-width="2.6" fill="none" stroke-linecap="round"/><path class="sp-leaf sp-leaf-l" d="M31.5 33 C24 33 18 29 18 22 C25 21 31 25 31.5 33 Z" fill="url(#splf)"/><path class="sp-leaf sp-leaf-r" d="M32.5 30 C40 30 46 26 46 19 C39 18 33 22 32.5 30 Z" fill="url(#splf)"/></svg></div>
+          <h1 class="home-title">Viewsprouter</h1>
+          <p class="home-tagline">看清你每天在被什么喂 <span>·</span> 一句话，拆步骤、调工具、出成果</p>
+        </div>
+
+        <div class="home-composer" id="homeComposer">
+          <textarea id="homeInput" rows="2" spellcheck="false"
+                    placeholder="说一句话，比如：帮我看看最近是不是一直在刷美食…"></textarea>
+          <div class="home-composer-actions">
+            <button type="button" id="homeUploadBtn" class="home-icon-btn" title="上传观看记录（CSV）">📎</button>
+            <button type="button" id="homeSendBtn" class="home-send">开始 <kbd>↵</kbd></button>
+          </div>
+        </div>
+
+        <div class="home-entries" id="homeEntries">
+          <button type="button" class="home-entry" data-go="detect" style="--i:0">
+            <span class="he-ico">🔍</span><b>检测信息茧</b><em>看清你一直在刷什么</em>
+          </button>
+          <button type="button" class="home-entry" data-go="route" style="--i:1">
+            <span class="he-ico">🧭</span><b>破茧路线</b><em>一句话给出可执行建议</em>
+          </button>
+          <button type="button" class="home-entry" data-go="history" style="--i:2">
+            <span class="he-ico">▤</span><b>历史报告</b><em>打开之前生成的结果</em>
+          </button>
+          <button type="button" class="home-entry" data-go="upload" style="--i:3">
+            <span class="he-ico">📂</span><b>导入记录</b><em>从本机读取观看记录</em>
+          </button>
+        </div>
+
+        <button type="button" class="home-skip" id="homeSkip">进入工作台 ›</button>
+        <p class="home-foot">数据只在本机分析 · 报告生成后自动删除原始记录</p>
+      </div>
+    </section>
+
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" fill="none">
-            <circle cx="16" cy="16" r="13.5" stroke="currentColor" stroke-width="1.8" opacity="0.3"/>
-            <circle cx="16" cy="16" r="8.5" stroke="currentColor" stroke-width="1.8" opacity="0.6"/>
-            <circle cx="16" cy="16" r="3.6" fill="currentColor"/>
-            <line x1="16" y1="2" x2="16" y2="7" stroke="currentColor" stroke-width="1.8" opacity="0.45"/>
-            <line x1="16" y1="25" x2="16" y2="30" stroke="currentColor" stroke-width="1.8" opacity="0.45"/>
-          </svg>
-        </div>
+        <div class="brand-mark vw-logo" aria-hidden="true"><svg class="sprout-svg " viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="spbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2FB89B"/><stop offset="1" stop-color="#0E8A76"/></linearGradient><linearGradient id="splf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#EAFBF1"/><stop offset="1" stop-color="#BDEBD6"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#spbg)"/><path d="M14 47 Q32 42 50 47" stroke="#F3C34B" stroke-width="2.4" fill="none" stroke-linecap="round"/><path class="sp-stem" d="M32 47 C32 40 32 34 32 30" stroke="#EAFBF1" stroke-width="2.6" fill="none" stroke-linecap="round"/><path class="sp-leaf sp-leaf-l" d="M31.5 33 C24 33 18 29 18 22 C25 21 31 25 31.5 33 Z" fill="url(#splf)"/><path class="sp-leaf sp-leaf-r" d="M32.5 30 C40 30 46 26 46 19 C39 18 33 22 32.5 30 Z" fill="url(#splf)"/></svg></div>
         <div class="brand-text">
           <h1>Viewsprouter</h1>
           <p>看清你每天在被什么喂 · 一份可执行的信息体检报告</p>
@@ -338,7 +443,7 @@
     </div>
   </div>
 
-  <!-- 新手引导：第一次进来自动弹出；关掉后可从右上角「? 使用说明」再打开 -->
+  <!-- 新手引导：第一次进来自动弹出；关掉后从左栏底部「使用说明」再打开 -->
   <div class="modal-mask" id="guideMask" hidden>
     <div class="modal guide-modal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
       <div class="guide-top">
@@ -434,20 +539,41 @@
 
         <div class="key-grid">
           <div class="key-row"><span>当前钥匙</span><code id="keyMasked">—</code></div>
+          <div class="key-row"><span>服务商</span><b id="keyProvider">—</b></div>
+          <div class="key-row"><span>模型</span><b id="keyModel">—</b></div>
           <div class="key-row"><span>来源</span><b id="keySource">—</b></div>
           <div class="key-row"><span>存放位置</span><code id="keyPath" class="key-path">—</code></div>
         </div>
 
         <div class="key-section">
-          <label for="keyNewInput">更换钥匙</label>
+          <label for="keyProviderSelect">更换钥匙 · 第 1 步：选服务商</label>
+          <div class="provider-box">
+            <div class="key-select-row">
+              <select id="keyProviderSelect" class="provider-select">
+                <option value="deepseek">DeepSeek 官方</option>
+                <option value="bupt">北邮 AI 网关（校内）</option>
+                <option value="custom">自定义（OpenAI 兼容）</option>
+              </select>
+              <select id="keyModelSelect" class="model-select" title="选择对话模型">
+                <option value="deepseek-chat">deepseek-chat</option>
+              </select>
+            </div>
+            <div id="keyCustomFields" class="custom-fields" hidden>
+              <input id="keyBaseUrlInput" class="custom-base" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="API 地址，如 https://xxx.edu.cn/v1">
+              <input id="keyCustomModelInput" class="custom-model" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="模型名（如 qwen-plus）">
+            </div>
+          </div>
+          <label for="keyNewInput" style="margin-top:8px;">第 2 步：粘贴 API key</label>
           <div class="key-input-row">
             <input id="keyNewInput" type="password" autocomplete="off" spellcheck="false"
-                   placeholder="sk-…（platform.deepseek.com 申请）">
+                   placeholder="sk-…">
             <button type="button" id="keyToggleShow" class="key-ghost" title="显示 / 隐藏">显示</button>
             <button type="button" id="keySaveBtn" class="key-primary">验证并保存</button>
           </div>
           <div id="keySaveMsg" class="key-msg" role="status"></div>
-          <p class="key-hint">新钥匙会先经 DeepSeek 真实验证，通过才写入本机并立即生效；验证失败不会改动现有钥匙。</p>
+          <p class="key-hint">新钥匙会先经所选服务商真实验证，通过才写入本机并立即生效；验证失败不会改动现有钥匙。</p>
         </div>
 
         <div class="key-actions">
@@ -461,6 +587,104 @@
           <p>移除后软件会回到「没有接入 API」的启动检查页，需要重新填钥匙才能使用。</p>
           <button type="button" id="keyClearBtn" class="key-danger">移除本机钥匙</button>
         </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Skill 插件库：左栏「能力 → Skill 插件库」进入；清单来自 /api/skills -->
+  <div id="skillPanel" class="sk-panel" hidden>
+    <div class="sk-mask" data-sk-close></div>
+    <div class="sk-card" role="dialog" aria-modal="true" aria-labelledby="skTitle">
+      <div class="sk-head">
+        <div>
+          <div class="sk-eyebrow">VIEWSPROUTER · 能力插件</div>
+          <h2 id="skTitle">Skill 插件库</h2>
+          <p>把采集、分析、出报告这些能力做成可插拔的技能块，按需开关</p>
+        </div>
+        <button type="button" class="sk-x" data-sk-close aria-label="关闭">×</button>
+      </div>
+      <div class="sk-toolbar">
+        <input id="skSearch" class="sk-search" type="text" autocomplete="off" spellcheck="false"
+               placeholder="搜索技能名或说明…" aria-label="搜索技能">
+        <button type="button" id="skRescan" class="sk-ghost" title="重新扫描插件目录，现场加的技能立刻出现">↻ 重新扫描</button>
+      </div>
+      <div class="sk-tabs" id="skTabs">
+        <button type="button" class="sk-tab on" data-cat="全部">全部</button>
+        <button type="button" class="sk-tab" data-cat="数据">数据</button>
+        <button type="button" class="sk-tab" data-cat="分析">分析</button>
+        <button type="button" class="sk-tab" data-cat="生成">生成</button>
+        <button type="button" class="sk-tab" data-cat="交互">交互</button>
+      </div>
+      <div class="sk-body">
+        <div class="sk-grid" id="skGrid"></div>
+        <p class="sk-empty" id="skEmpty" hidden>没有匹配的技能</p>
+      </div>
+      <div class="sk-foot">
+        <span class="sk-count" id="skCount">正在读取技能清单…</span>
+        <button type="button" class="sk-how" id="skHow">+ 如何添加自己的插件</button>
+      </div>
+      <details class="sk-howbox" id="skHowBox">
+        <summary>把 .py 放进插件目录，点「重新扫描」就会出现</summary>
+        <code id="skPluginDir" class="sk-dir">—</code>
+        <pre class="sk-code">from tools.base import Tool
+
+class MySkill(Tool):
+    name = "my_skill"
+    display_name = "我的技能"
+    category = "分析"
+    description = "一句话说明它做什么"
+    parameters = {}
+    needs = ()
+
+    def run(self, **args):
+        return {"ok": True, "summary": "完成", "data": {}}</pre>
+        <p class="sk-tip">核心技能（读取记录 / 算指标 / 画像 / 破壁方案 / 出报告）锁定不可关，避免检测流程中断。开关状态存在本机，下次对话生效。</p>
+      </details>
+    </div>
+  </div>
+
+  <!-- 多智能体协作：左栏「能力 → 多智能体协作」进入；展示四个角色的实时状态与交接卡 -->
+  <div id="agentsPanel" class="ag-panel" hidden>
+    <div class="ag-mask" data-ag-close></div>
+    <div class="ag-card" role="dialog" aria-modal="true" aria-labelledby="agTitle">
+      <div class="ag-head">
+        <div>
+          <div class="ag-eyebrow">VIEWSPROUTER · 多智能体协作</div>
+          <h2 id="agTitle">四个角色，一条流水线</h2>
+          <p>一次检测里，拆解、侦察、执行、评审四个角色接力。选中角色看他这轮做了什么。</p>
+        </div>
+        <button type="button" class="ag-x" data-ag-close aria-label="关闭">×</button>
+      </div>
+      <div class="ag-roles" id="agRoles">
+        <button type="button" class="ag-role on" data-ag-role="planner">
+          <span class="ag-avatar plan">拆</span>
+          <span class="ag-role-main"><b>拆解员</b><small>定计划</small></span>
+          <span class="ag-state" data-ag-state="planner">待命</span>
+        </button>
+        <button type="button" class="ag-role" data-ag-role="scout">
+          <span class="ag-avatar scout">侦</span>
+          <span class="ag-role-main"><b>侦察员</b><small>选方向</small></span>
+          <span class="ag-state" data-ag-state="scout">待命</span>
+        </button>
+        <button type="button" class="ag-role" data-ag-role="executor">
+          <span class="ag-avatar exec">做</span>
+          <span class="ag-role-main"><b>执行员</b><small>调工具</small></span>
+          <span class="ag-state" data-ag-state="executor">待命</span>
+        </button>
+        <button type="button" class="ag-role" data-ag-role="reviewer">
+          <span class="ag-avatar review">审</span>
+          <span class="ag-role-main"><b>评审员</b><small>查报告</small></span>
+          <span class="ag-state" data-ag-state="reviewer">待命</span>
+        </button>
+      </div>
+      <div class="ag-body">
+        <div class="ag-detail" id="agDetail">
+          <div class="ag-empty" id="agEmpty">还没开始检测。跑一次检测，这里会按角色记下每一步交接。</div>
+        </div>
+      </div>
+      <div class="ag-foot">
+        <span class="ag-count" id="agCount">共用一把 key · 顺序协作 · 评审失败自动放行</span>
+        <button type="button" class="ag-reset" id="agReset">清空记录</button>
       </div>
     </div>
   </div>

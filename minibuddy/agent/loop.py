@@ -11,7 +11,7 @@
 import time
 
 # 顶层导入：PyInstaller 静态分析能稳定收进 PYZ（函数内动态 import 有漏包风险）
-from . import reviewer
+from . import reviewer, scout
 
 MAX_STEPS = 10
 MAX_RETRY = 2
@@ -158,7 +158,8 @@ def _report_brief(report_ctx):
 
 def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None,
         dialog=None, asks=None, on_retry=None, on_review=None, history=None,
-        report_ctx=None, followup=False):
+        report_ctx=None, followup=False, on_role=None,
+        scout_llm=None, reviewer_llm=None):
     """主循环。
 
     参数：
@@ -176,6 +177,10 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         history: 本条会话此前的消息 [{role, content}]，注入上下文实现真·多轮
         report_ctx: 若本轮是对已生成报告的追问，传那份报告的结构化内容（dict）
         followup: True=这是报告追问，直接基于 report_ctx 回答，不强制出报告
+        on_role(role, phase, payload): 角色交接事件（SSE 推送）；
+            phase ∈ start|done，role ∈ scout|reviewer；传 None 则不推事件
+        scout_llm / reviewer_llm: 角色专属 LLM（多模型协作）。
+            不传则复用主 llm —— 一把 key 一个模型的行为完全向后兼容。
 
     返回：{ok, summary, steps, context}
     """
@@ -222,7 +227,18 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
     report_nudges = 0
     report_done = bool(brief)                 # 追问场景：报告其实已经生成过了
     reviewed = False                          # 评审员只审一次，避免来回拉扯
+    scouted = False                           # 侦察员只侦察一次，在第一次找资源之前
     blob = f"{task or ''} {identity or ''}"
+
+    def _emit_role(role, phase, payload=None):
+        """角色交接事件推给前端（开始/完成两帧）。前端断开不该影响主流程。"""
+        if not on_role:
+            return
+        try:
+            on_role(role, phase, payload or {})
+        except Exception:
+            pass
+
     # 追问时关掉「必须出报告」：报告已存在，再出一份是答非所问。
     wants_report = (not followup) and not any(k in blob for k in REPORT_OPT_OUT)
 
@@ -306,6 +322,35 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         if on_step:
             on_step(step, tc["name"], tc["args"], result, duration_ms)
 
+        # 【多智能体·侦察员】第一次拿到真实指标后、找资源之前，切到侦察员角色
+        # 想清楚「该往哪破」。方向写进 executor 供 search_resources 自动采用，
+        # 同时回灌 Memory 让主 Agent 看得见。只在真实检测（非 mock/追问）时跑一次。
+        if (result and result.get("ok") and tc["name"] == "compute_metrics"
+                and not scouted and on_role and not getattr(llm, "mock", False)
+                and wants_report and not followup and step < MAX_STEPS - 2):
+            scouted = True
+            _sllm = scout_llm or llm
+            _emit_role("scout", "start", {"model": getattr(_sllm, "model", "")})
+            try:
+                t_s = time.time()
+                verdict = scout.scout(_sllm, identity, result.get("data") or {}, asks)
+                elapsed = int((time.time() - t_s) * 1000)
+                executor.set_scout(verdict)
+                _emit_role("scout", "done", {
+                    "directions": verdict.get("directions") or [],
+                    "why": verdict.get("why") or "",
+                    "avoid": verdict.get("avoid") or "",
+                    "ok": verdict.get("ok", False), "elapsed_ms": elapsed,
+                    "model": getattr(_sllm, "model", ""),
+                })
+                mem.add_user("[侦察员 方向建议] "
+                             + str(verdict.get("why") or "")
+                             + "；建议方向：" + "、".join(verdict.get("directions") or [])
+                             + "。调 search_resources 时优先按这些方向找。")
+            except Exception as e:
+                _emit_role("scout", "done", {"ok": False, "why": "侦察跳过", "directions": []})
+                print(f"[侦察员] 主循环调度跳过：{type(e).__name__}: {e}")
+
         # 【多智能体·评审员】报告出来后，由独立角色按三条判据自审一次。
         # 两个角色共用同一个 LLM 客户端、由本主循环决定何时切换角色与是否重做，
         # 调度逻辑全在这里自己写 —— 没有引入任何 Agent 编排框架（任务书红线）。
@@ -313,12 +358,23 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
                 and not reviewed and on_review and not getattr(llm, "mock", False)
                 and step < MAX_STEPS - 2):
             reviewed = True
+            _rllm = reviewer_llm or llm
+            _emit_role("reviewer", "start", {"model": getattr(_rllm, "model", "")})
             try:
-                verdict = reviewer.review(llm, result.get("data") or {}, asks)
+                t_r = time.time()
+                verdict = reviewer.review(_rllm, result.get("data") or {}, asks)
+                elapsed = int((time.time() - t_r) * 1000)
                 try:
                     on_review(verdict)
                 except Exception:
                     pass
+                _emit_role("reviewer", "done", {
+                    "pass": verdict.get("pass", True),
+                    "note": verdict.get("note") or "",
+                    "issues": verdict.get("issues") or [],
+                    "elapsed_ms": elapsed,
+                    "model": getattr(_rllm, "model", ""),
+                })
                 mem.add_user("[评审员 意见] " + str(verdict.get("note") or ""))
                 if not verdict.get("pass"):
                     mem.add_user(REVIEW_NUDGE)

@@ -15,11 +15,20 @@ class Executor:
         # 它几乎不会主动传 dialog/asks —— 不兜底的话「回应专章」永远空白。
         self._live_dialog = []
         self._live_asks = []
+        # 【多智能体·侦察员】本次任务里侦察员挑好的破茧方向。
+        # 侦察员在联网找资源之前跑，把方向写进这里；执行 search_resources 时
+        # 自动拼进 identity，模型不用手抄——和 dialog/asks 同一套确定性兜底。
+        self._live_scout = ""
 
     def set_live_context(self, dialog=None, asks=None):
         """主循环启动时注入本次任务的对话上下文（确定性兜底的来源）。"""
         self._live_dialog = list(dialog or [])
         self._live_asks = list(asks or [])
+
+    def set_scout(self, verdict):
+        """侦察员把方向清单交给执行器（verdict 为 scout.scout 的返回）。"""
+        dirs = list((verdict or {}).get("directions") or [])
+        self._live_scout = "；".join(str(d).strip()[:16] for d in dirs if str(d).strip())
 
     def schema(self):
         """生成 OpenAI function calling 工具描述列表。"""
@@ -38,6 +47,13 @@ class Executor:
         args = dict(args or {})
         if name == "search_resources":
             self._last_resource_data = {}
+            # 【侦察员→搜索】把侦察方向拼进 identity，模型即使没手抄也能用上。
+            # 侦察员说「该往哪破」，搜索工具照这个方向找——两个角色真正接上。
+            if self._live_scout:
+                hint = "；侦察员建议破茧方向：" + self._live_scout
+                ident = str(args.get("identity") or "")
+                if "侦察员建议" not in ident:
+                    args["identity"] = (ident + hint) if ident else hint.lstrip("；")
         if name == "make_report" and self._last_resource_data:
             for key in ("pool", "hot", "fresh"):
                 if not args.get(key) and self._last_resource_data.get(key):

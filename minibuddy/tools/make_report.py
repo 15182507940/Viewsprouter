@@ -364,7 +364,10 @@ class MakeReport(Tool):
                      "poster_path": poster_out, "review": review_info,
                      "progress": progress,
                      # 随内存交给 app.py 存进报告上下文，供后续追问时注入模型
-                     "chat_brief": _chat_brief(ev, m)},
+                     # 注意：本方法里指标变量叫 metrics，不是 m（m 是 _build_html 的参数名）。
+                     # 曾被误写成 _chat_brief(ev, m) 导致 make_report 每次抛 NameError，
+                     # 表现就是「点检测后一路重试最后失败」——这里必须用 metrics。
+                     "chat_brief": _chat_brief(ev, metrics)},
             "artifacts": [path_out],
         }
 
@@ -1724,6 +1727,47 @@ class MakeReport(Tool):
             break-inside:avoid;page-break-inside:avoid}
           tr,.fresh-li{break-inside:avoid;page-break-inside:avoid}
           .viz-grid{grid-template-columns:repeat(2,1fr)}
+        }
+        /* ===== 设计规范化精修层：七条原则（只改视觉属性，不动布局/JS 逻辑）=====
+           ①对齐换行 ②权重对比 ③主次分明 ④圆角嵌套 ⑤柔影 ⑥间距统一 ⑦突出展示 */
+        body{line-height:var(--lh-body);text-align:left;overflow-wrap:break-word}
+        h1,h2,h3,h4{line-height:var(--lh-tight);text-wrap:balance;letter-spacing:.01em;
+                     color:var(--ink);font-weight:700}
+        p,li{line-height:var(--lh-body)}
+        /* ① 标题与正文拉开权重：章节标题更大更重更深 */
+        h4{font-size:var(--fs-h2);font-weight:700;color:var(--body-strong);
+           margin:var(--sp-6) 0 var(--sp-3);border-left-width:4px;padding-left:var(--sp-3)}
+        .meta,.src,.foot,.tech-note li,.qa-from{line-height:var(--lh-body)}
+        .sheet{max-width:720px}
+        /* ② Hero 视觉升级：渐变柔影 + 大标题 + 大数字更突出 */
+        .sheet>.hero,.hero{border-radius:var(--r-xl);box-shadow:var(--shadow-3);
+                           padding:var(--sp-6) var(--sp-6)}
+        .hero-kicker{font-size:var(--fs-label);letter-spacing:1.4px;text-transform:uppercase}
+        .hero h1{font-size:var(--fs-hero);line-height:var(--lh-tight);letter-spacing:-.01em}
+        .hero-fact{font-size:var(--fs-lead)}
+        .hero-score{font-size:52px;letter-spacing:-.02em;text-shadow:0 2px 12px rgba(110,231,183,.25)}
+        /* ③ 主次分明：英雄区(核心结论)最重，"其他说明/技术注"保持克制 */
+        .tech-note,.qa-from,.foot{color:var(--faint)}
+        /* ④ 圆角嵌套：外卡片 > 内卡片 > 小标签，逐级协调 */
+        .sheet{border-radius:var(--r-xl);box-shadow:var(--shadow-3)}
+        .cl-card,.favbox,.check,.method,.insight{border-radius:var(--r-lg)}
+        .qa-a,.self-note,.tech-note{border-radius:var(--r-md)}
+        .worst,.tag,.br-tag,.src-door{border-radius:99em}
+        /* ⑤ 环境色柔影：卡片分层递进，替掉纯黑硬投影 */
+        .res-card,.cl-card,.favbox,.viz-card{box-shadow:var(--shadow-1);
+                                            border:1px solid var(--line-soft)}
+        /* ⑥ 间距统一：卡片内部节奏用统一间距阶 */
+        .cl-card,.favbox,.check,.method{padding:var(--sp-4) var(--sp-5)}
+        .qa-a{padding:var(--sp-3) var(--sp-4)}
+        /* ⑦ 突出展示：簇名/大数字/回答块更醒目，关键结论一眼可见 */
+        .cl-name{font-size:var(--fs-h2);font-weight:700;color:var(--body-strong)}
+        .cl-n,.num,.bar-cell+.num{font-variant-numeric:tabular-nums;font-weight:700}
+        .qa-a{background:#f6f8fb;border-left:3px solid var(--teal)}
+        .qa-q{font-size:var(--fs-h3);font-weight:700}
+        /* 移动端：缩小字号但保持层级对比，防止大字号撑破窄屏 */
+        @media(max-width:640px){
+          .hero h1{font-size:26px} .hero-score{font-size:38px}
+          h4{font-size:17px} .cl-name{font-size:16px}
         }
         """
 

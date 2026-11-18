@@ -23,6 +23,16 @@ TOKENS = """
   --surface-2:#fcfdfc; --fs-title:22px; --fs-h4:15px; --fs-body:14.5px;
   --fs-small:12.5px; --fs-tiny:11px; --sp:14px; --r:10px; --r-lg:12px;
   --page-pad:40px; --sheet-pad:36px 40px;
+  /* ---- 设计规范化层：字阶 / 间距 / 圆角嵌套 / 环境色柔影（长报告+海报共用）---- */
+  --fs-hero:34px; --fs-h2:19px; --fs-h3:16px;          /* 标题阶梯，拉开与正文对比 */
+  --fs-lead:15px; --fs-label:12px;                      /* 导语 / 标签 */
+  --lh-tight:1.35; --lh-body:1.72; --lh-loose:1.85;     /* 行高：标题紧、正文松 */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px;     /* 4px 基准间距阶 */
+  --sp-5:20px; --sp-6:24px; --sp-8:32px;
+  --r-sm:7px; --r-md:10px; --r-lg:14px; --r-xl:18px;    /* 内外圆角协调：外>内 */
+  --shadow-1:0 1px 2px rgba(15,23,42,.04),0 2px 6px rgba(15,23,42,.03);
+  --shadow-2:0 4px 14px rgba(15,23,42,.06);
+  --shadow-3:0 12px 32px rgba(15,23,42,.09);            /* 环境色投影，干净透气 */
 }
 """
 
