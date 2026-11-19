@@ -673,12 +673,10 @@
     cprog: $("cprog"), cprogTitle: $("cprogTitle"), cprogPct: $("cprogPct"),
     cprogFill: $("cprogFill"), cprogDetail: $("cprogDetail"),
     cprogCancelBtn: $("cprogCancelBtn"), cprogRetryBtn: $("cprogRetryBtn"),
-    deskBtn: $("deskBtn"), keyFolderBtn: $("keyFolderBtn"),
-    layoutBtn: $("layoutBtn"), layoutMenu: $("layoutMenu"),
+    keyFolderBtn: $("keyFolderBtn"),
     historyBtn: $("historyBtn"), historyMenu: $("historyMenu"),
     historyList: $("historyList"), historyCount: $("historyCount"),
     historyRefreshBtn: $("historyRefreshBtn"),
-    sideToggleBtn: $("sideToggleBtn"), layoutResetBtn: $("layoutResetBtn"),
   };
   let pendingFiles = [];
 
@@ -849,34 +847,39 @@
     el.keyFolderBtn.addEventListener("click", () => keyPanel.open());
   }
 
-  /* ================= 桌面快捷方式 =================
-     不放在启动时弹窗问（会跟自动打开的浏览器抢焦点，也打断静默启动），
-     而是界面上一个按钮：需要才点。
-     状态有三种：没建 → “桌面图标”；建过但文件夹被改名/移动了 → “修复桌面图标”；
-     指向当前这份 → 直接隐藏，不占地方。 */
+  /* ================= 桌面快捷方式（只留左栏底部一个入口）=================
+     2026-11-19：顶栏那个「桌面图标」按钮删掉了。同一件事两个入口，
+     顶栏那个还把钥匙/使用说明挤到一边；左下角 rail 已经有一个，留它。
+     不放在启动时弹窗问（会跟自动打开的浏览器抢焦点，也打断静默启动）。
+     状态三种：没建 → “添加桌面快捷方式”；文件夹被改名/移动过 → “修复…”；
+     指向当前这份 → “✓ 桌面快捷方式”（点一下可重建）。 */
   function initDeskBtn() {
-    const btn = el.deskBtn;
+    const btn = $("railDeskBtn");
     if (!btn) return;
+    const span = btn.querySelector("span");
     let mode = "missing";
 
-    /* 三种状态都常驻显示，只有接口彻底挂掉才隐藏。
-       之前「已建好就隐藏」是错的：用户会以为根本没有这个功能——
-       他找不到入口，就是被这种「悄悄消失」坑的。 */
+    /* 三种状态都常驻显示，不隐藏：悄悄消失会让用户以为根本没这个功能。 */
+    const setText = (label, title) => {
+      if (span) span.textContent = label;
+      if (title) btn.title = title;
+    };
     const paint = (state, busy) => {
-      if (busy) { btn.classList.remove("done"); btn.textContent = busy; return; }
+      if (busy) {
+        btn.disabled = true;
+        setText(busy);
+        return;
+      }
       mode = state;
-      btn.hidden = false;
       btn.disabled = false;
-      btn.classList.toggle("done", state === "ok");
       if (state === "ok") {
-        btn.textContent = "✓ 桌面图标";
-        btn.title = "桌面上已经有快捷方式了；点一下可以重建（比如文件夹又改名了）";
+        setText("✓ 桌面快捷方式",
+                "桌面上已经有快捷方式了；点一下可以重建（比如文件夹又改名了）");
       } else if (state === "stale") {
-        btn.textContent = "修复桌面图标";
-        btn.title = "文件夹位置变过了，点一下把快捷方式指到当前位置";
+        setText("修复桌面快捷方式",
+                "文件夹位置变过了，点一下把快捷方式指到当前位置");
       } else {
-        btn.textContent = "桌面图标";
-        btn.title = "在桌面创建一个打开本产品的快捷方式";
+        setText("添加桌面快捷方式", "在桌面创建一个打开本产品的快捷方式");
       }
     };
 
@@ -884,28 +887,26 @@
       fetch(API + "/api/shortcut")
         .then((r) => r.json())
         .then((d) => paint(d && d.state ? d.state : "missing"))
-        .catch(() => { btn.hidden = true; });
+        .catch(() => setText("添加桌面快捷方式",
+                             "暂时读不到快捷方式状态，点一下仍可尝试创建"));
     };
 
     btn.addEventListener("click", () => {
       if (btn.disabled) return;
-      btn.disabled = true;
       paint(mode, "创建中…");
       fetch(API + "/api/shortcut", { method: "POST" })
         .then((r) => r.json())
         .then((d) => {
           if (d && d.ok) {
-            btn.textContent = "已放到桌面 ✓";
-            btn.classList.add("done");
+            setText("已放到桌面 ✓");
             setTimeout(() => paint("ok"), 2200);
           } else {
-            paint(mode === "stale" ? "stale" : "missing", "创建失败");
-            btn.title = (d && d.error) || "创建失败，可能是权限或系统策略限制";
+            setText("创建失败", (d && d.error) || "创建失败，可能是权限或系统策略限制");
             setTimeout(() => paint(mode), 2400);
           }
         })
         .catch(() => {
-          paint("missing", "创建失败");
+          setText("创建失败");
           setTimeout(() => paint(mode), 2400);
         });
     });
@@ -942,7 +943,39 @@
         try { return localStorage.getItem("vw_agent_mode") !== "classic"; }
         catch (e) { return true; }
       })();
-  const agentSessionId = "default";
+  /* 每条对话一个 session id：采集的数据、生成的报告、聊天记录都挂在这个 id 下。
+     以前写死成 "default"，所有对话共用一份数据、一条会话记录 —— 点「新对话」
+     只是清掉了气泡，数据和报告还在原地，说一句就直接沿用，看起来像「串台」。
+     现在：
+       · 存在 localStorage，刷新页面能接回当前这条对话（数据、消息都还在）；
+       · 点「＋ 新对话」换一个新 id，新 id 没有任何数据和报告 → 必须重新采集。 */
+  const AGENT_SID_KEY = "vw_agent_sid";
+  function _newAgentSid() {
+    const d = new Date(), p = (n) => String(n).padStart(2, "0");
+    return "s" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+      + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds())
+      + "-" + Math.random().toString(36).slice(2, 6);
+  }
+  let agentSessionId = (function () {
+    let s = "";
+    try { s = localStorage.getItem(AGENT_SID_KEY) || ""; } catch (e) { }
+    // "default" 是旧版本写死的 id，不认；格式不对（被人手改过）也换新的
+    if (s === "default" || !/^[0-9A-Za-z_\-]{4,64}$/.test(s)) {
+      s = _newAgentSid();
+      try { localStorage.setItem(AGENT_SID_KEY, s); } catch (e) { }
+    }
+    return s;
+  })();
+  function _rotateAgentSid() {
+    agentSessionId = _newAgentSid();
+    try { localStorage.setItem(AGENT_SID_KEY, agentSessionId); } catch (e) { }
+    return agentSessionId;
+  }
+  /* 会话 id 拼进 URL：/api/reports 等接口靠它只返回本对话的东西 */
+  function withSid(url) {
+    const sep = url.indexOf("?") >= 0 ? "&" : "?";
+    return url + sep + "session_id=" + encodeURIComponent(agentSessionId);
+  }
   let agentHistory = [];
   let currentTaskText = "";
 
@@ -978,7 +1011,8 @@
       "想改就接着说「换个角度再来一版」「多给点抖音的资源」。",
     modeOn: "已切到对话模式：直接说一句话，我来拆步骤、调工具，把报告做成文件卡给你。",
     modeOff: "已切回手动模式：左栏选数据源、点「开始检测」，报告仍在右栏。",
-    newSession: "新对话已开始。说一句你想看什么，我来判断该调哪些工具。",
+    newSession: "新对话已开始。这条对话不沿用上一个对话采集的数据和报告——"
+      + "说一句你想看什么，我会先重新采集一次观看记录，再基于它出报告。",
     busy: "上一轮还在执行，等它跑完再发下一句。",
     busyNew: "还在执行，等这一轮跑完再开新对话。",
     hintIdle: "一句话，它自己拆步骤、调工具、出成果",
@@ -1037,6 +1071,16 @@
       b.textContent = agentMode ? "▦ 手动模式" : "◧ 对话模式";
       b.title = agentMode ? "切回旧三栏手动模式" : "切到对话模式：一句话交给 Agent";
     }
+    // 左栏底部的同名入口：按钮文字显示「点一下会切到哪个模式」，跟着状态走。
+    // 当前对话模式 → 显示「手动模式」；已切到手动模式 → 显示「对话模式」。
+    const railModeBtn = document.querySelector('[data-rail="mode"]');
+    if (railModeBtn) {
+      const icon = railModeBtn.querySelector("i");
+      const label = railModeBtn.querySelector("span");
+      if (icon) icon.textContent = agentMode ? "▦" : "◧";
+      if (label) label.textContent = agentMode ? "手动模式" : "对话模式";
+      railModeBtn.title = agentMode ? "切到旧三栏手动模式" : "切到对话模式：一句话交给 Agent";
+    }
     const ns = $("newSessionBtn");
     if (ns) ns.hidden = !agentMode;
     if (el.intakeHint) el.intakeHint.textContent = agentMode
@@ -1045,7 +1089,10 @@
       ? AGENT_TALK.placeholder
       : "说说你的情况，或者随时提问…也可以让我导出 Word / Excel";
     if (el.startHint && agentMode) el.startHint.textContent = analyzed ? AGENT_TALK.hintDone : AGENT_TALK.hintIdle;
-    if (agentMode) setDrawer(appEl.getAttribute("data-drawer") === "open", lastReportId || "");
+    // 对话模式下报告栏默认收起：不再沿用可能已被污染的旧 data-drawer 值
+    // （手动模式会写死 "open"，切回对话时若照读就会把报告栏撑开）。
+    // 需要看报告时点对话里的产物卡，由 openDrawer() 打开。
+    if (agentMode) setDrawer(false, lastReportId || "");
     else {
       appEl.setAttribute("data-drawer", "open");
       const h = $("drawerHandle"); if (h) h.hidden = true;
@@ -1154,7 +1201,15 @@
       applyMode();
       pushMsg("agent", agentMode ? AGENT_TALK.modeOn : AGENT_TALK.modeOff);
       renderQuick();
-      if (!agentMode && guideMask && !guideMask.hidden) { guideIdx = 0; guidePaint(); }
+      // 切到手动模式时，若首次访问自动弹的「使用说明」遮罩还开着，先关掉它。
+      // 之前这里是 guidePaint()（只重绘、保持遮罩打开），遮罩盖住工作台，
+      // 导致「第一次点手动模式看着没跳转、关掉引导后第二次才正常」。
+      // closeGuide() 会关遮罩并记住「已看过」，之后不再自动弹。
+      if (!agentMode && guideMask && !guideMask.hidden && typeof closeGuide === "function") closeGuide();
+      // 切到手动模式时自动离开首页遮罩、进入工作台：
+      // 否则首页盖在上面，三栏切换看不到效果（用户在首页点「手动模式」会以为没反应）。
+      // __vwCloseHome 是「进入工作台」按钮用的同一函数，含视图历史记录与焦点交回。
+      if (!agentMode && typeof window.__vwCloseHome === "function") window.__vwCloseHome();
     });
     const dc = $("drawerCloseBtn");
     if (dc) dc.addEventListener("click", closeDrawer);
@@ -1166,6 +1221,12 @@
       agentHistory = []; currentTaskText = ""; pendingAgentTask = "";
       el.chatLog.innerHTML = "";
       closeDrawer();
+      /* 【会话隔离】换一个新的 session id，再清空它自己的会话记录。
+         换 id 是关键：新 id 在服务端没有任何采集数据、没有任何报告，
+         所以这一轮必须先采集一次，不可能沿用上一个对话的东西。
+         旧会话的数据与报告留在磁盘上不动（不因为点了「新对话」就把素材删掉）。 */
+      const prevSid = agentSessionId;
+      _rotateAgentSid();
       if (ONLINE) {
         try {
           await fetch(API + "/api/agent/session", {
@@ -1174,7 +1235,26 @@
           });
         } catch (e) { /* 清会话失败不挡界面 */ }
       }
+      /* 界面上的「这一轮」状态全部归零：数据未就绪、数据源清空、报告清空。
+         少了这几行就会出现「新对话第一句直接出了份报告」——用的是上一个对话采的数据。 */
+      dataReady = false;
+      currentSample = "";
+      analyzed = false;
+      lastReportId = null;
+      try { localStorage.removeItem("mw_last_report"); } catch (e) { }
+      [el.biliBtn, el.douyinBtn].forEach(function (b) { if (b) b.classList.remove("active"); });
+      if (el.reportArea) {
+        el.reportArea.innerHTML =
+          '<div class="report-empty"><div class="empty-line"></div><p>报告生成后会显示在这里</p></div>';
+      }
+      [el.downloadBtn, el.downloadWordBtn, el.expandReportBtn, el.openReportBtn]
+        .forEach(function (b) { if (b) b.disabled = true; });
+      if (el.reportPick) { el.reportPick.innerHTML = ""; el.reportPick.hidden = true; }
+      if (el.stepCount) el.stepCount.textContent = "等待任务…";
+      if (el.cprog) el.cprog.hidden = true;
+      if (typeof updateStartState === "function") updateStartState();
       pushMsg("agent", AGENT_TALK.newSession);
+      console.log("[Viewsprouter] 新对话：" + prevSid + " → " + agentSessionId);
       if (el.intakeHint) el.intakeHint.textContent = AGENT_TALK.hintIdle;
     });
   }
@@ -1286,10 +1366,6 @@
     function applyState(s) {
       applyVars(s.vars || {});
       app.classList.toggle("side-collapsed", !!s.sideCollapsed);
-      if (el.sideToggleBtn) el.sideToggleBtn.textContent = s.sideCollapsed ? "展开左栏" : "收起左栏";
-      document.querySelectorAll(".layout-preset").forEach((b) => {
-        b.classList.toggle("active", (s.preset || "default") === b.dataset.preset);
-      });
     }
     // 启动时先把上次调好的版面恢复回来
     applyState(readSaved());
@@ -1302,7 +1378,6 @@
       s.vars[k] = v;
       s.preset = "custom";           // 手动调过就不再高亮任何预设
       save(s);
-      document.querySelectorAll(".layout-preset").forEach((b) => b.classList.remove("active"));
     }
     function resetKey(k) {
       app.style.removeProperty(k);
@@ -1310,7 +1385,6 @@
       if (s.vars) delete s.vars[k];
       s.preset = "custom";
       save(s);
-      document.querySelectorAll(".layout-preset").forEach((b) => b.classList.remove("active"));
     }
 
     /* ---- 拖动时的实时尺寸气泡 ---- */
@@ -1329,7 +1403,7 @@
     document.querySelectorAll(".gutter, .hsplit").forEach((g) => {
       const edge = g.dataset.edge;
       const key = edge === "side" ? "--side-w" : edge === "report" ? "--report-w" : "--timeline-h";
-      const isNarrow = () => colEl.clientWidth <= 820;
+      const isNarrow = () => window.innerWidth <= 820;   // 与 CSS @media 820px 对齐
       let drag = null;
 
       g.addEventListener("pointerdown", (e) => {
@@ -1412,55 +1486,64 @@
       });
     });
 
-    /* ---- 布局菜单：预设 / 收起左栏 / 恢复默认 ---- */
-    function closeMenu() {
-      if (!el.layoutMenu || !el.layoutBtn) return;
-      el.layoutMenu.hidden = true;
-      el.layoutBtn.setAttribute("aria-expanded", "false");
-    }
-    if (el.layoutBtn && el.layoutMenu) {
-      el.layoutBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const open = el.layoutMenu.hidden;
-        el.layoutMenu.hidden = !open;
-        el.layoutBtn.setAttribute("aria-expanded", String(open));
-      });
-      document.addEventListener("click", (e) => {
-        if (!el.layoutMenu.contains(e.target) && e.target !== el.layoutBtn) closeMenu();
-      });
-      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
-    }
-    document.querySelectorAll(".layout-preset").forEach((b) => {
-      b.addEventListener("click", () => {
-        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
-        const name = b.dataset.preset;
-        const vars = PRESETS[name] || {};
-        const s = readSaved();
-        s.vars = Object.assign({}, vars);
-        s.preset = name;
-        save(s);
-        applyState(s);
-        closeMenu();
-      });
+  })();
+
+  /* ---- 对话模式：左侧历史栏宽度可拖（rail 是 fixed 定位，独立于 .columns 那套）----
+     变量用 :root 的 --rail-w，同时驱动 rail 宽度与 .app 的 padding-left；
+     落定才写 localStorage，刷新后保持；双击 / Home 复位到 214px。 */
+  (function initRailResize() {
+    const g = $("railGutter");
+    if (!g || !appEl) return;
+    const KEY = "mw_rail_w";
+    const DEF = 214;
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const root = document.documentElement;
+    const apply = (w) => {
+      root.style.setProperty("--rail-w", w + "px");
+      if (g) g.style.left = w + "px";
+    };
+    try {
+      const saved = parseInt(localStorage.getItem(KEY) || "", 10);
+      if (saved >= 180 && saved <= 420) apply(saved);
+    } catch (e) {}
+    let drag = null;
+    g.addEventListener("pointerdown", (e) => {
+      if (window.innerWidth <= 900) return;   // 窄屏 rail 收成 64px 图标栏，不参与拖动
+      drag = { x: e.clientX, w: parseInt(getComputedStyle(root).getPropertyValue("--rail-w"), 10) || DEF };
+      g.classList.add("dragging");
+      document.body.classList.add("no-select");
+      try { g.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
     });
-    if (el.sideToggleBtn) {
-      el.sideToggleBtn.addEventListener("click", () => {
-        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
-        const s = readSaved();
-        s.sideCollapsed = !s.sideCollapsed;
-        save(s);
-        applyState(s);
-        closeMenu();
-      });
-    }
-    if (el.layoutResetBtn) {
-      el.layoutResetBtn.addEventListener("click", () => {
-        if (typeof exitReportFocus === "function") exitReportFocus();  // 放大模式下各栏被藏，先退出才看得见变化
-        try { localStorage.removeItem(KEY); } catch (e) {}
-        applyState({});
-        closeMenu();
-      });
-    }
+    g.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      apply(clamp(drag.w + (e.clientX - drag.x), 180, 420));
+    });
+    const end = () => {
+      if (!drag) return;
+      drag = null;
+      g.classList.remove("dragging");
+      document.body.classList.remove("no-select");
+      try { localStorage.setItem(KEY, String(parseInt(getComputedStyle(root).getPropertyValue("--rail-w"), 10) || DEF)); } catch (e) {}
+    };
+    g.addEventListener("pointerup", end);
+    g.addEventListener("pointercancel", end);
+    g.addEventListener("dblclick", () => {
+      apply(DEF);
+      try { localStorage.removeItem(KEY); } catch (e) {}
+    });
+    g.addEventListener("keydown", (e) => {
+      const cur = parseInt(getComputedStyle(root).getPropertyValue("--rail-w"), 10) || DEF;
+      if (e.key === "Home") { apply(DEF); try { localStorage.removeItem(KEY); } catch (er) {} e.preventDefault(); return; }
+      const step = e.shiftKey ? 50 : 10;
+      let next = cur;
+      if (e.key === "ArrowRight") next = cur + step;
+      else if (e.key === "ArrowLeft") next = cur - step;
+      else return;
+      apply(clamp(next, 180, 420));
+      try { localStorage.setItem(KEY, String(clamp(next, 180, 420))); } catch (er) {}
+      e.preventDefault();
+    });
   })();
 
   let currentSample = "";
@@ -1672,7 +1755,7 @@
     try {
       const r = await fetch(API + "/api/bilibili/live/collect", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ days: days }),
+        body: JSON.stringify({ days: days, session_id: agentSessionId }),
       });
       const d = await r.json();
       p.classList.remove("typing");
@@ -2364,6 +2447,7 @@
 
   const TOOL_NAMES = {
     planner: ["任务拆解", "Agent 自主规划步骤概览"],
+    collect_bilibili: ["采集B站记录", "先连上浏览器把观看记录采回来"],
     read_records: ["读取观看记录", "解析 CSV 并校验字段"],
     compute_metrics: ["计算五维指标", "调 C++ 引擎批量计算"],
     profile_psych: ["茧型诊断", "判定茧型并给出四段可核对的诊断"],
@@ -2390,7 +2474,17 @@
     currentTaskText = text;
     if (running) { pushMsg("agent", AGENT_TALK.busy); return; }
     if (!dataReady) {
-      // 记住这一句：采集一完成就自动续跑，不让用户再说一遍或找按钮
+      // 以前这里直接 return，把话说成「我先等你采一次」再挂一张按钮卡——
+      // 结果是模型压根没收到这句话，用户还得自己手点。
+      // 现在放开：允许没有数据就提交，主循环会先调 collect_bilibili 自己采。
+      // 采集失败时后端会回一条失败步骤，这里再补一张手动卡兜底（手动模式也还在）。
+      pendingAgentTask = "";
+      if (agentMode) {
+        // 兜底：万一自动采集失败，用户点下面那张手动卡采完后，还能接着这句续跑
+        queueAgentTask(text);
+        await runLive(false, true);
+        return;
+      }
       queueAgentTask(text);
       const brief = text.length > 24 ? text.slice(0, 24) + "…" : text;
       pushMsg("agent", AGENT_TALK.needData(brief));
@@ -2458,7 +2552,7 @@
       }
       if (ticks > 120) { stopReportWatch(); clearPendingTask(); return; }  // 最多守 10 分钟
       try {
-        const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+        const d = await fetch(withSid(API + "/api/reports"), { cache: "no-store" }).then((r) => r.json());
         const fresh = ((d && d.items) || []).find((x) => (x.mtime || 0) >= startedAt);
         if (!fresh || !fresh.rid) return;
         stopReportWatch();
@@ -2507,12 +2601,14 @@
 
   /* ================= LIVE 模式（SSE 接后端） ================= */
   let currentRunIsFollowup = false;
-  async function runLive(isFollowup) {
+  /* allowNoData：对话模式下本机还没观看记录也允许提交——主循环会先调
+     collect_bilibili 自己采一次。手动模式不传，仍然走「先选数据源」的老路。 */
+  async function runLive(isFollowup, allowNoData) {
     if (running) return;
     currentRunIsFollowup = !!isFollowup;
     stopReportWatch();
     clearPendingTask();          // 用户主动重开：取消上一次的「自动接回」
-    if (!dataReady) {
+    if (!dataReady && !allowNoData) {
       pushMsg("agent", agentMode ? AGENT_TALK.noData
         : "先选一个数据来源（左栏），再点「开始检测」。");
       return;
@@ -2530,13 +2626,37 @@
       [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });
     }
     el.stepCount.textContent = "0 步";
-    cprogShow("正在执行任务", "任务已提交，等第一步结果…");
+    /* 对话模式下「没数据就开跑」时，模型正在后台采集（30–90 秒）。
+       这段时间没有任何步骤事件，界面只有「运行中」——像卡住了。
+       这里把 /api/collect/progress 的真实阶段镜像到进度条上（连浏览器→确认登录→逐页拉取→入库），
+       采到数据（collect 步骤结束）就停；顺便把「取消采集」放出来，长任务得能叫停。 */
+    let mirrorTimer = null;
+    const stopMirror = () => { if (mirrorTimer) { clearInterval(mirrorTimer); mirrorTimer = null; } };
+    const willCollect = !dataReady && agentMode;
+    if (willCollect) {
+      cprogShow("正在准备采集", "正在连上你的浏览器，采一次观看记录…", { cancel: true });
+      mirrorTimer = setInterval(async () => {
+        if (dataReady) { stopMirror(); return; }
+        try {
+          const d = await fetch(API + "/api/collect/progress", { cache: "no-store" }).then((r) => r.json());
+          if (!d || !d.stage) return;
+          const pct = Math.max(0, Math.min(100, d.pct || 0));
+          const t = CP_STAGE[d.stage] || "正在采集观看记录";
+          cprogSet(pct, t + (d.detail ? " · " + d.detail : ""), "正在采集观看记录");
+        } catch (e) {}
+      }, 900);
+    } else {
+      cprogShow("正在执行任务", "任务已提交，等第一步结果…");
+    }
     const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录" };
     // 追问不再弹「开始分析/准备检测」那套话——后端会推一句「我来看一下那份报告」。
     if (!isFollowup) {
+      const srcTxt = dataReady
+        ? `数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。`
+        : "本机还没有观看记录，我先自己去采一次。";
       pushMsg("agent", agentMode
-        ? `${AGENT_TALK.running}\n数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。`
-        : `开始分析。数据源：${SRC_LABEL[currentSample] || currentSample || "未选择"}。\n执行过程会实时显示在下方。`);
+        ? `${AGENT_TALK.running}\n${srcTxt}`
+        : `开始分析。${srcTxt}\n执行过程会实时显示在下方。`);
     }
     el.startHint.textContent = isFollowup ? "正在按报告内容回答…"
       : (agentMode ? AGENT_TALK.hintRunning : "检测进行中…");
@@ -2547,6 +2667,8 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           identity, task: buildTaskText(), sample: currentSample,
+          // 没数据也允许后端跑：模型会先调 collect_bilibili 采回来
+          allow_collect: !!allowNoData || (agentMode && !dataReady),
           // 检测前对话的完整往返（含 AI 回复）：报告要逐条回应这里提出的问题和要求。
           // 以前只发 buildTaskText() 拼的最后 3 句用户原话，多轮上下文和 AI 的
           // 追问澄清全丢——这就是「报告跟我的对话基本没关联」的根因之一。
@@ -2614,6 +2736,21 @@
       const d = JSON.parse(ev.data);
       stepCount++;
       const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
+      /* 采集步骤的特殊处理：这一步成功后本机就有数据了，页面状态必须跟着变，
+         否则「开始检测」还灰着、cprog 也以为没数据；失败则挂一张手动兜底卡。 */
+      if (d.tool === "collect_bilibili") {
+        stopMirror();
+        cprogActions({});          // 采集结束，收起「取消采集」
+        if (d.ok) {
+          dataReady = true;
+          currentSample = "bilibili";
+          pendingAgentTask = "";     // 自动采集已经成功并接着跑了，别让后续手动采集再触发一遍续跑
+          updateStartState();
+        } else if (agentMode) {
+          pushCard("action", { title: "自动采集没成功，可以手动采一次",
+                               subtitle: (d.summary || "") + " 点下面的按钮采一次，采完直接说「继续」。" });
+        }
+      }
       if (agentMode) {
         // 追问不展示执行步骤卡（只有一步 answer_user，展示出来反而像又跑了一遍检测）
         if (!currentRunIsFollowup && d.tool !== "planner") {
@@ -2739,6 +2876,7 @@
     es.addEventListener("done", async (ev) => {
       stopReportWatch();
       clearPendingTask();
+      stopMirror();
       const d = JSON.parse(ev.data);
       es.close();
       const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
@@ -2804,6 +2942,7 @@
     es.addEventListener("failed", (ev) => {
       stopReportWatch();
       clearPendingTask();
+      stopMirror();
       es.close();
       let msg = "检测未完成";
       try { msg = JSON.parse(ev.data).message || msg; } catch (e) {}
@@ -2981,7 +3120,10 @@
   async function loadReportHistory(currentRid) {
     if (!ONLINE) return;
     try {
-      const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+      /* 对话模式只列这条对话自己生成的报告（会话隔离）；
+         手动模式是旧三栏工作台，保留完整历史，答辩翻旧素材不会受影响。 */
+      const url = agentMode ? withSid(API + "/api/reports") : API + "/api/reports";
+      const d = await fetch(url, { cache: "no-store" }).then((r) => r.json());
       const items = d.items || [];
       renderHistoryList(items, currentRid);
       renderRailSessions(items, currentRid);
@@ -3055,7 +3197,7 @@
     try {
       const r = await fetch(API + "/api/cleanup", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cats: ["records", "derived"] }),
+        body: JSON.stringify({ cats: ["records", "derived"], session_id: agentSessionId }),
       }).then(function (x) { return x.json(); });
       removed = (r && r.removed) || [];
     } catch (e) { /* 删不掉也要复位界面，否则下一次采集照样被卡住 */ }
@@ -3086,7 +3228,7 @@
     if (!ONLINE) return;
     let s = null;
     try {
-      s = await fetch(API + "/api/data-status", { cache: "no-store" }).then((r) => r.json());
+      s = await fetch(withSid(API + "/api/data-status"), { cache: "no-store" }).then((r) => r.json());
     } catch (e) { return; }
     if (!s || !s.has) return;
     const n = Object.values(s.rows || {}).reduce(function (a, b) { return a + (Number(b) || 0); }, 0);
@@ -3094,7 +3236,7 @@
     try {
       await fetch(API + "/api/cleanup", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cats: ["records", "derived"] }),
+        body: JSON.stringify({ cats: ["records", "derived"], session_id: agentSessionId }),
       });
     } catch (e) { return; }
     pushMsg("agent", `开始新的采集前，已自动清掉上一次留下的 ${n} 条原始记录（历史报告都还在）。`);
@@ -3172,7 +3314,7 @@
       syncClean();
       cleanMask.hidden = false;
       // 各类别到底有多少条/份，拿到了再补进汇总（拿不到就只显示类别名）
-      fetch(API + "/api/data-status", { cache: "no-store" })
+      fetch(withSid(API + "/api/data-status"), { cache: "no-store" })
         .then(function (r) { return r.json(); })
         .then(function (d) { cleanStat = d; syncClean(); })
         .catch(function () { /* 后端不可达时保持简版 */ });
@@ -3205,7 +3347,7 @@
         const r = await fetch(API + "/api/cleanup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cats: cats }),
+          body: JSON.stringify({ cats: cats, session_id: agentSessionId }),
         }).then(function (x) { return x.json(); });
         done("已删除 ✓", 700);
         setTimeout(function () { cleanMask.hidden = true; }, 480);
@@ -3480,6 +3622,7 @@
           // 这段不流式的话，他眼里的「优化」等于没发生过。
           const d = await chatStream({
             message: text, report_id: "", history: intakeHistory,
+            session_id: agentSessionId,
             page_state: { stage: "intake", step: n, sample: currentSample, analyzed: false },
           }, (t) => {
             if (p.classList.contains("typing")) {
@@ -3720,6 +3863,7 @@
     pendingFiles = []; renderFileList();
     const payload = {
       message: text, report_id: lastReportId || "", history: chatHistory,
+      session_id: agentSessionId,
       page_state: { sample: currentSample || "", analyzed: analyzed },
       attachments,
     };
@@ -3959,8 +4103,11 @@
         if (go === "home") { openHome(); return; }
         if (go === "key") { if (el.keyFolderBtn) el.keyFolderBtn.click(); return; }
         if (go === "guide") { const g = $("guideOpen"); if (g) g.click(); return; }
-        if (go === "layout") { const l = $("layoutBtn"); if (l) l.click(); return; }
         if (go === "mode") { const m = $("modeToggleBtn"); if (m) m.click(); return; }
+        // 桌面快捷方式：按钮自己的点击处理在 initDeskBtn 里，这里直接返回。
+        // 以前转发到顶栏的 #deskBtn.click()——顶栏按钮 11-19 删了，
+        // 若还转发给同一个元素会自己点自己、无限递归。
+        if (go === "desk") return;
         if (go === "skill") { skillPanel.open(); return; }
         if (go === "agents") { closeHome(); agentPanel.open(); return; }
       });
@@ -4258,7 +4405,10 @@
     try { rid = localStorage.getItem("mw_last_report"); } catch (e) { return; }
     if (!rid) return;
     try {
-      const d = await fetch(API + "/api/reports", { cache: "no-store" }).then((r) => r.json());
+      // ?last=1 是手动模式的「取回上次那份」，用全量列表；
+      // 对话模式才按会话过滤（新对话不该把别的对话的报告当自己的）。
+      const url = agentMode ? withSid(API + "/api/reports") : API + "/api/reports";
+      const d = await fetch(url, { cache: "no-store" }).then((r) => r.json());
       const alive = (d.items || []).some((it) => it.rid === rid);
       if (!alive) {                       // 文件被清掉了，别留一个永远加载不出来的 iframe
         try { localStorage.removeItem("mw_last_report"); } catch (e) {}

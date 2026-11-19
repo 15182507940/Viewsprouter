@@ -54,10 +54,16 @@ print(f"\n本次新生成报告数: {len(reports)}")
 assert len(reports) >= 2, "应已生成至少 2 份报告"
 
 for rp in reports:
+    # 海报是一页摘要（信息营养体检），版式和主报告不同，别拿主报告的文案校验它
+    if rp.endswith("-poster.html"):
+        continue
     with open(rp, encoding="utf-8") as f:
         html = f.read()
     assert "信息茧房检测报告" in html
-    assert "雷达图" in html
-    print(f"  报告 {os.path.basename(rp)}: {len(html)} bytes, 含雷达图+心理画像 ✓")
+    # 2026-11-19：报告改版，原来的单张「雷达图」换成了四张各管一件事的图
+    # （24 小时热力条 / 品类占比环形图 / 收藏兑现漏斗 / 作者集中度）。
+    # 这里断言的是「结构化图形确实渲染出来了」，跟着现状写，别写成死文案。
+    assert "品类占比环形图" in html and "aria-label=" in html
+    print(f"  报告 {os.path.basename(rp)}: {len(html)} bytes, 含图表+心理画像 ✓")
 
 print("\n=== 后端路由 + SSE 双样例验证通过 ===")

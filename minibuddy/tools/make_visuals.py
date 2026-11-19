@@ -81,6 +81,64 @@ def _num(x, default=0):
         return default
 
 
+# ---------------------------------------------------------------- 模型给的清单
+# 模型对「动作清单」有两种给法：字符串数组，或 [{"action": …, "why": …}]。
+# 中文字段名也见过。两种都得认，否则渲染层会把字典原样打出来。
+_ACT_KEYS = ("action", "do", "todo", "task", "title", "text", "step",
+             "动作", "做什么", "内容", "标题")
+_WHY_KEYS = ("why", "reason", "because", "detail", "note",
+             "原因", "为什么", "依据", "理由")
+
+
+def _pick(d, keys):
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def norm_plan(plan):
+    """把「破壁方案」统一成 [{"action": 做什么, "why": 为什么}]。
+
+    11-19 用户实拍反馈：报告第六节整段显示成 `{'action': '…', 'why': '…'}`。
+    原因是模型这次按「动作 + 为什么」的结构给，而渲染层只按字符串处理。
+    统一在这里收口，长报告 / 海报 / Word 导出都吃同一份结构，不会再各修一遍。
+    """
+    out = []
+    for it in (plan or []):
+        if isinstance(it, dict):
+            act = _pick(it, _ACT_KEYS)
+            why = _pick(it, _WHY_KEYS)
+            if not act:
+                # 字段名完全不认识时，按顺序取值兜底，别让条目凭空消失
+                vals = [str(v).strip() for v in it.values() if str(v).strip()]
+                act = vals[0] if vals else ""
+                why = why or (vals[1] if len(vals) > 1 else "")
+        else:
+            act, why = str(it or "").strip(), ""
+        act = re.sub(r"\s+", " ", act).strip()
+        why = re.sub(r"\s+", " ", why).strip()
+        if act:
+            out.append({"action": act, "why": why})
+    return out
+
+
+def norm_lines(items):
+    """字符串清单（判据 / 说明）统一成字符串数组，容忍模型给成对象。"""
+    out = []
+    for it in (items or []):
+        if isinstance(it, dict):
+            s = _pick(it, _ACT_KEYS) or "；".join(
+                str(v).strip() for v in it.values() if str(v).strip())
+        else:
+            s = str(it or "")
+        s = re.sub(r"\s+", " ", s).strip()
+        if s:
+            out.append(s)
+    return out
+
+
 # ---------------------------------------------------------------- 图 1：24 小时热力条
 def hour_heat(ev):
     """一天里你在什么时候刷。数据来源：每条记录的 watched_at 小时字段。
@@ -356,7 +414,8 @@ def poster_html(grade="", score=0, vals=None, worst_i=0, worst_talk="",
     ev = ev or {}
     psych_parts = psych_parts or {}
     vals = vals or [0] * len(DIMS)
-    plan = [str(x).strip() for x in (plan or []) if str(x).strip()][:3]
+    # 海报只留「做什么」：一页纸放不下「为什么」，那条留给长报告第六节。
+    plan = [p["action"] for p in norm_plan(plan)][:3]
     ctype = _e(psych_parts.get("TYPE") or grade or "信息体检")
     fact_show = _e(fact or psych_parts.get("FINDING") or "")
     window = _e(window)

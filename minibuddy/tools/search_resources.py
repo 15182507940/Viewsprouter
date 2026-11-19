@@ -20,6 +20,7 @@ import re
 import time
 
 from .base import Tool
+from .make_visuals import norm_plan
 from . import evidence as ev_mod
 from . import creator_hunt as hunt_mod
 
@@ -748,7 +749,11 @@ class SearchResources(Tool):
             data = self._parse_json(resp.get("content") or "")
             if not data:
                 return None
-            plan = [p.strip() for p in (data.get("plan") or []) if isinstance(p, str) and len(p.strip()) >= 12][:4]
+            # 模型有时把四条动作写成 {"action":…, "why":…}（还带数字）。
+            # 以前这里只收字符串，dict 会被整条丢掉，四条变零条 → 退回规则版方案，
+            # 用户看到的「破壁方案」质量会莫名掉一档。这里取 action 继续走后面的校验。
+            plan = [p["action"] for p in norm_plan(data.get("plan") or [])]
+            plan = [p for p in plan if len(p) >= 12][:4]
             method = [x.strip() for x in (data.get("method") or []) if isinstance(x, str) and 5 <= len(x.strip()) <= 40][:3]
             check = str(data.get("check") or "").strip()
             if len(plan) < 3:

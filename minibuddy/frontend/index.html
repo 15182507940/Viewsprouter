@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Viewsprouter · 信息茧房检测</title>
-  <link rel="stylesheet" href="style.css?v=202611081300">
+  <link rel="stylesheet" href="style.css?v=202611191900">
 </head>
 <body>
   <!-- 无钥匙全锁死：默认可见、纯 HTML + 内联样式，不依赖 JS 加载。
@@ -139,10 +139,13 @@
         <button type="button" class="rail-item" data-rail="home"  title="功能首页（检测 / 破茧 / 导入入口）"><i>⌂</i><span>功能首页</span></button>
         <button type="button" class="rail-item" data-rail="key"   title="查看 / 更换 API 钥匙"><i>🔑</i><span>API 钥匙</span></button>
         <button type="button" class="rail-item" data-rail="guide" title="使用说明"><i>?</i><span>使用说明</span></button>
-        <button type="button" class="rail-item" data-rail="layout" title="自由调整各板块大小"><i>▤</i><span>布局</span></button>
         <button type="button" class="rail-item" data-rail="mode"  title="切换手动 / 对话模式"><i>▦</i><span>手动模式</span></button>
+        <button type="button" class="rail-item" id="railDeskBtn" data-rail="desk" title="在桌面创建一个打开本产品的快捷方式"><i>🖥</i><span>添加桌面快捷方式</span></button>
       </div>
     </aside>
+    <button type="button" class="rail-gutter" id="railGutter" data-edge="rail"
+            title="拖动调整左侧历史栏宽度 · 双击复位 · 方向键微调"
+            aria-label="调整左侧栏宽度：左右方向键微调，Home 键复位"></button>
 
     <!-- ===== 全屏欢迎首页（Agent 形态）=====
          一打开就是干净首页：产品图标出场 → 一句话输入框 → 几个功能入口依次淡入。
@@ -199,8 +202,6 @@
         </div>
       </div>
       <div class="topbar-right">
-        <button type="button" class="guide-open desk-btn" id="deskBtn" hidden
-                title="在桌面创建一个打开本产品的快捷方式">桌面图标</button>
         <button type="button" class="guide-open" id="keyFolderBtn"
                 title="查看 / 更换 API 钥匙">🔑 钥匙</button>
         <button type="button" class="guide-open" id="guideOpen" title="看一遍使用说明">? 使用说明</button>
@@ -217,25 +218,6 @@
             <div class="history-foot">
               <span id="historyCount"></span>
               <button type="button" class="history-refresh" id="historyRefreshBtn">刷新</button>
-            </div>
-          </div>
-        </div>
-        <div class="layout-wrap">
-          <button type="button" class="guide-open" id="layoutBtn" title="自由调整各个板块的大小"
-                  aria-expanded="false" aria-controls="layoutMenu">▦ 布局</button>
-          <div class="layout-menu" id="layoutMenu" hidden>
-            <h3>自由调整版面</h3>
-            <p class="layout-tip">拖动栏间细线可任意调整宽度，双击复位；聚焦细线后也能用方向键微调（Shift 加速）。</p>
-            <div class="layout-group-label">一键预设</div>
-            <div class="layout-presets">
-              <button type="button" class="layout-preset" data-preset="default">默认</button>
-              <button type="button" class="layout-preset" data-preset="chat">对话优先</button>
-              <button type="button" class="layout-preset" data-preset="report">报告优先</button>
-              <button type="button" class="layout-preset" data-preset="equal">均分</button>
-            </div>
-            <div class="layout-actions">
-              <button type="button" class="layout-action" id="sideToggleBtn">收起左栏</button>
-              <button type="button" class="layout-action" id="layoutResetBtn">恢复默认</button>
             </div>
           </div>
         </div>
@@ -690,6 +672,6 @@ class MySkill(Tool):
   </div>
 
   <script src="motion.js?v=202611092057"></script>
-  <script src="app.js?v=202611092057"></script>
+  <script src="app.js?v=202611191916"></script>
 </body>
 </html>

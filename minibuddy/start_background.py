@@ -1,5 +1,11 @@
 """在后台启动 app.py：没有控制台窗口，日志写 backend.log。
 
+【已被 boot.py 取代 · 2026-11-19】
+本文件与 wait_port.py 的功能已合并进 boot.py：一次解释器启动就能完成
+「判活 → 起进程 → 等端口 → 开浏览器」，不必为了 Popen 一句再起一个 Python。
+run.bat 不再调用这里。保留它只是因为「起后台进程」这段带注释的实现值得当参考，
+真要用请改用 boot.py。
+
 为什么不用 `start /b python app.py` 或 PowerShell 的 -WindowStyle Hidden：
   · `start /b` 仍然占着当前控制台，run.bat 一关窗口，子进程跟着被结束；
   · -WindowStyle Hidden 只是把窗口藏起来，进程仍属于原来的控制台会话。

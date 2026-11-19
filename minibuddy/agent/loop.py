@@ -12,6 +12,10 @@ import time
 
 # 顶层导入：PyInstaller 静态分析能稳定收进 PYZ（函数内动态 import 有漏包风险）
 from . import reviewer, scout
+try:                                   # 正常入口：minibuddy/ 在 sys.path 上
+    from tools.make_visuals import norm_plan
+except ImportError:                    # 以 minibuddy.agent 包形式导入时
+    from ..tools.make_visuals import norm_plan
 
 MAX_STEPS = 10
 MAX_RETRY = 2
@@ -31,8 +35,8 @@ REVIEW_NUDGE = (
 
 REPORT_NUDGE = (
     "这一轮用户要的是一份检测报告，报告还没生成。请继续调用下一个工具，"
-    "按「读记录 → 算指标 → 心理画像 → 联网找破壁资源 → 雷达图 → make_report」把流水线走完，"
-    "最后用 finish 收尾。只有数据真的不可用（读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
+    "按「（没有数据先 collect_bilibili → ）读记录 → 算指标 → 心理画像 → 联网找破壁资源 → 雷达图 → make_report」把流水线走完，"
+    "最后用 finish 收尾。只有数据真的不可用（采集失败/读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
     "注意：报告里必须有「回应你的问题」内容——调 make_report 时把任务文本里"
     "「用户在会话里明确提出的问题/要求」原样作为 asks 参数传入（列表），别丢。"
     "例外：如果用户这一句只是打招呼、问概念、或追问上一份报告里的某个结论，"
@@ -44,6 +48,8 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 你的职责：理解用户的真实意图，自主拆解步骤、按需调用工具、交付结果。决策权在你手里。
 
 可用工具（以 function calling 列表为准）：
+- collect_bilibili：本机还没有观看记录时，自己去用户已登录的浏览器采一次 B站记录，
+  返回 CSV 路径与条数（约 30–90 秒，会打开一个 B站 标签页）
 - read_records / compute_metrics / profile_psych / search_resources / make_chart / make_report：
   一套完整的信息摄入"体检"流水线——读 CSV → 算指标 → 心理画像 → 破壁方案 → 雷达图 → HTML 报告
 - write_document / create_summary：生成文档类成品
@@ -76,8 +82,11 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
    也没有左栏可让用户选数据源，报告会由界面自动做成一张文件卡。
    绝对不要让用户「点开始检测」「去左栏选数据源」「点按钮出报告」「请点击继续」，
    也不要提「右栏会自动弹出报告」——产物由界面以文件卡呈现。
-   数据还没就绪时只说一句「需要先采集一次观看记录」，其余交给工具；
-   数据就绪就直接把活干完，不要让用户替你调度流程。
+   数据还没就绪时**直接调用 collect_bilibili（days=0）自己采**，不要只说一句
+   「需要先采集一次观看记录」把活推回给用户；采到的 path 拿去调 read_records。
+   只有采集真的失败（缺远程调试授权 / 未登录 B站 / 范围内没记录）时，才停下来，
+   把「用户需要做的那一件事」说清楚（勾一次允许远程调试、或在那个标签页登录），
+   并且不要反复重试同一个过错。数据就绪就直接把活干完，不要让用户替你调度流程。
 
 报告追问（★ 对话模式的关键能力）：
 用户拿到报告后会在对话里继续问「我的茧型是什么意思」「这几条资源为什么推荐」。
@@ -115,7 +124,10 @@ def _report_brief(report_ctx):
         lines.append("茧型诊断：" + str(psych)[:1200])
     plan = report_ctx.get("plan") or []
     if plan:
-        lines.append("破壁方案：" + "; ".join(str(p)[:120] for p in plan[:8]))
+        # 动作可能是字符串，也可能是 {"action":…, "why":…}：先归一，别把字典打进提示词
+        _acts = [p["action"] for p in norm_plan(plan)][:8]
+        if _acts:
+            lines.append("破壁方案：" + "; ".join(x[:120] for x in _acts))
     res = report_ctx.get("resources") or []
     if res:
         picked = []

@@ -1977,25 +1977,6 @@ ul.plan li:has(.step) { padding-left: 22px; }
   }
 }
 
-/* ===== 桌面图标按钮（D盘发布版样式）===== */
-/* 桌面快捷方式按钮：平时不出现，只有「没建」或「建过但失效」时才显示。
-   用虚线边框表达「这一步还没做完」，跟「? 使用说明」区分开。 */
-.desk-btn {
-  border-style: dashed;
-  color: var(--accent);
-  background: #fff;
-}
-.desk-btn:hover { border-style: solid; }
-.desk-btn[disabled] { cursor: default; opacity: 0.75; }
-/* 已经建好：变灰但仍留在原位——悄悄消失会让用户以为没这个功能 */
-.desk-btn.done {
-  border-style: solid;
-  color: var(--muted);
-  background: #f7faf9;
-  border-color: var(--line);
-}
-.desk-btn.done:hover { color: var(--accent); border-color: var(--accent); background: #fff; }
-
 /* ============================================================
    手感层（motion.js 配套）：只做「按下去有回执」这一件事。
    - 按下：缩到 0.955 并出涟漪，抬起走带回弹的曲线 → 手感是「弹」不是「切」
@@ -2403,30 +2384,7 @@ ul.plan li:has(.step) { padding-left: 22px; }
 .history-refresh:hover { border-color: var(--accent); color: var(--accent); }
 
 /* 顶栏「布局」浮层 */
-.layout-wrap { position: relative; }
-.layout-menu {
-  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60;
-  width: 236px; padding: 11px;
-  background: var(--card); border: 1px solid var(--line-strong);
-  border-radius: 12px; box-shadow: var(--shadow);
-}
-.layout-menu[hidden] { display: none; }
-.layout-menu h3 { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--text); }
-.layout-tip { margin: 0 0 9px; font-size: 11px; line-height: 1.55; color: var(--faint); }
 .layout-group-label { font-size: 11px; color: var(--faint); margin: 8px 0 5px; }
-.layout-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.layout-preset, .layout-action {
-  font: inherit; font-size: 11.5px; color: var(--text-2);
-  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--bg-2); cursor: pointer; text-align: center;
-}
-.layout-preset:hover, .layout-action:hover { border-color: var(--accent); color: var(--accent); }
-.layout-preset.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.layout-preset:focus-visible, .layout-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.layout-actions {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-  margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line);
-}
 
 /* 拖动时的实时尺寸气泡 */
 .split-tip {
@@ -2553,8 +2511,10 @@ ul.plan li:has(.step) { padding-left: 22px; }
    ============================================================ */
 .app[data-agent="on"] .side-col,
 .app[data-agent="on"] .gutter[data-edge="side"],
-.app[data-agent="on"] .hsplit,
-.app[data-agent="on"] .gutter[data-edge="report"] { display:none !important; }
+.app[data-agent="on"] .hsplit { display:none !important; }
+/* 报告抽屉打开时，右缘细线恢复可拖（否则对话模式下报告宽度固定死） */
+.app[data-agent="on"] .gutter[data-edge="report"] { display:none; }
+.app[data-agent="on"][data-drawer="open"] .gutter[data-edge="report"] { display:block; }
 /* 执行过程栏不整体删：保留进度条（抓资源的 1–2 分钟里它最要紧），
    但把栏头与步骤列表藏掉，整栏压成「只有进度条时才有高度」的一条。 */
 .app[data-agent="on"] .timeline-pane{
@@ -2565,7 +2525,10 @@ ul.plan li:has(.step) { padding-left: 22px; }
 .app[data-agent="on"] .timeline-pane .col-head,
 .app[data-agent="on"] .timeline-pane .timeline{display:none !important}
 .app[data-agent="on"] .cprog{margin:0 0 10px}
-.app[data-agent="on"] .center-col { flex:1 1 auto; }
+/* 中栏的 12px gap 是给「执行过程 / 拖拽条 / 对话」三块留缝的；
+   对话模式里执行过程栏被压成 0 高（只剩进度条时才有高度），这条缝却还在，
+   结果对话栏上沿比右侧报告栏低 12px。这里把缝归零，间距交给 cprog 自己的下边距。 */
+.app[data-agent="on"] .center-col { flex:1 1 auto; gap:0; }
 .app[data-agent="on"] .chat-pane { flex:1 1 auto; }
 .app[data-agent="on"] .report-col { display:none; }
 .app[data-agent="on"][data-drawer="open"] .report-col {
@@ -3205,6 +3168,19 @@ body { text-rendering: optimizeLegibility; }
 
 /* 工作台整体右移，给左栏让位 */
 .app { padding-left: calc(var(--rail-w) + 18px) !important; }
+/* 对话模式左侧历史栏的可拖边界：贴在 rail 右缘，整条垂直区域都能拖 */
+.rail-gutter {
+  position: fixed; left: var(--rail-w); top: 0; bottom: 0; z-index: 211;
+  width: 10px; margin-left: -5px; padding: 0; border: 0;
+  background: transparent; cursor: col-resize; touch-action: none;
+}
+.rail-gutter::after {
+  content: ""; position: absolute; left: 4px; top: 18%; bottom: 18%;
+  width: 2px; border-radius: 99em; background: var(--line-strong);
+  transition: background .15s;
+}
+.rail-gutter:hover::after, .rail-gutter.dragging::after { background: var(--accent); }
+.app[data-agent="off"] .rail-gutter { display: none; }
 /* 首页不再单独 left 让位：.app 的 padding-left 已让出左栏，home 在 .app 内自然右移 */
 .key-panel, .modal-mask { /* 弹窗保持全屏覆盖，不受让位影响 */ }
 
@@ -3363,10 +3339,11 @@ body { text-rendering: optimizeLegibility; }
 }
 
 
-/* ===== 顶栏重复按键收敛（2026-11-17）=====
-   钥匙 / 使用说明 / 手动模式 / 布局 / 历史记录 已全部收进左侧栏，
-   顶栏只留状态提示与桌面图标。DOM 保留，左栏点击仍走各自的 .click()。 */
-#keyFolderBtn, #guideOpen, #modeToggleBtn, #layoutBtn, #historyBtn,
+/* ===== 顶栏重复按键收敛（2026-11-17 / 11-19）=====
+   钥匙 / 使用说明 / 手动模式 / 历史记录 已全部收进左侧栏；
+   桌面图标按钮（2026-11-19）也删了，同一功能只留左栏底部「🖥 添加桌面快捷方式」。
+   顶栏因此不再有可见按钮，DOM 保留，左栏点击仍走各自的 .click()。 */
+#keyFolderBtn, #guideOpen, #modeToggleBtn, #historyBtn,
 .home-top {  /* 首页顶部钥匙/说明已收进左栏，整行留白 */
   display: none !important;
 }

@@ -27,6 +27,8 @@ import queue
 import uuid
 import threading
 
+from tools.make_visuals import norm_plan
+
 CHAT_MAX_STEPS = 6            # 一轮对话里最多连续调几次工具，够用就停
 CHAT_TEMPERATURE = 0.7
 ATTACH_INLINE = 2000          # 附件短于这个字数，整段贴进上下文
@@ -34,7 +36,10 @@ ATTACH_PREVIEW = 1500         # 长附件只贴预览，全文让模型用 read_
 HISTORY_TURNS = 10
 
 # 对话里不挂的工具：聊天本身就是问答，ask_user 的「弹窗确认」在这里反而打断人。
-_SKIP_TOOLS = {"ask_user"}
+_SKIP_TOOLS = {"ask_user",
+               # 采集会打开用户的浏览器、跑 1 分钟左右：只在「对话模式」的主循环里由模型自主调，
+               # 检测后的闲聊式对话不碰它（真要采集，界面上有按钮，用户自己点更可控）。
+               "collect_bilibili"}
 
 _SAMPLE_NAMES = {"cocoon": "茧房型样例（娱乐集中）", "balanced": "均衡型样例（六品类均衡）",
                  "bilibili": "B站采集的观看记录", "imported": "用户导入的观看记录"}
@@ -126,12 +131,15 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
             mb = _metrics_block(m)
         except (TypeError, ValueError):
             mb = str(m)
+        # plan 可能是 ["…"] 也可能是 [{"action":…, "why":…}]：
+        # 直接 join 会对 dict 抛 TypeError，把整段对话上下文搞挂。
+        _plan_txt = "；".join(p["action"] for p in norm_plan(ctx.get("plan") or []))
         parts.append(
             "以下是这次检测留存的资料（仅作背景，不要主动挂在嘴边）：\n"
             f"用户身份：{ctx.get('identity', '')}\n"
             f"五维指标：{mb}\n"
             f"心理画像：{ctx.get('psych', '')}\n"
-            f"破壁方案：{'; '.join(ctx.get('plan') or [])}\n"
+            f"破壁方案：{_plan_txt}\n"
             f"推荐资源：{'; '.join((r.get('who', '') + r.get('what', '')) for r in (ctx.get('resources') or []))}"
         )
 
@@ -164,7 +172,9 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
         parts.append("用户问起自己的观看数据时，可以调用工具算出真实结果再回答，不要凭印象编。")
     else:
         parts.append("用户还没做过检测、也没有数据。正常聊天即可；只有他主动问起刷视频习惯时，"
-                     "才顺口提一句「直接说一句想看什么，我来采集并分析」，不要让他去找按钮。")
+                     "才顺口提一句「把观看记录采一次我就能分析」——"
+                     "对话模式下他直接说一句就行（主循环会自己采），手动模式下左栏有采集按钮，"
+                     "别自己在这里承诺「我来采」（这条聊天通道不负责采集）。")
 
     if analyzed and not ctx:
         parts.append("注意：页面上显示已完成检测，但本次对话没拿到指标数据；回答具体数字前先用工具算一次。")

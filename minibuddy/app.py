@@ -29,6 +29,10 @@ import runtime_paths as P      # 源码树 / exe 冻结包 双兼容的路径垫
 
 HERE = P.HERE
 
+# 本进程起来的时间（epoch 秒）。/api/ping 会报出去：启动器据此判断
+# 「已经在跑的这份是不是我刚刚起的」，以及要不要因为「改了代码」重启。
+_BOOT_TS = time.time()
+
 
 # ---------------------------------------------------------------------------
 # 钥匙：只从「工程目录之外」的用户目录读取，绝不在工程里找 .env。
@@ -176,6 +180,54 @@ SAMPLES = {}
 WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
 os.makedirs(WORKSPACE, exist_ok=True)
 
+
+# ---------------------------------------------------------------------------
+# 会话隔离（2026-11-19）
+#
+# 为什么要这一层：以前采集只落一个固定文件 bilibili_records.csv，SAMPLES 也是
+# 全局 dict。于是「新对话」只是清掉聊天气泡，数据和报告还挂在那里——用户在新对
+# 话里说一句，模型直接拿上一个对话采的数据出报告，看起来像「串台」。
+#
+# 现在：每条会话一个目录 workspace/sessions/<sid>/，采集与导入都写进自己的目录，
+# 数据源表按 sid 分开。新对话 = 新 sid = 目录里没有 CSV = 必须重新采集。
+#
+# 兼容：sid 为 "default"（老接口、测试脚本、命令行直调）时仍走全局 SAMPLES 与
+# WORKSPACE 根目录，行为与改造前完全一致，不会把既有测试和零星调用打坏。
+# ---------------------------------------------------------------------------
+_SID_STRIP = re.compile(r"[^0-9A-Za-z_\-]")
+SAMPLE_BY_SID = {}          # session_id -> {key: path}；"default" 直接用上面的 SAMPLES
+SESSION_DIRNAME = "sessions"
+
+
+def _sid(session_id=None):
+    """把前端传来的会话 id 收敛成能安全当目录名的形式。
+
+    只留字母数字下划线连字符，既防路径穿越（../），也避免中文/空格在
+    Windows 上引出的编码问题。空值一律回落到 "default"。
+    """
+    s = _SID_STRIP.sub("", str(session_id or ""))[:64]
+    return s or "default"
+
+
+def samples_for(session_id=None):
+    """取某条会话的数据源表。"""
+    sid = _sid(session_id)
+    if sid == "default":
+        return SAMPLES
+    return SAMPLE_BY_SID.setdefault(sid, {})
+
+
+def session_dir(session_id=None):
+    """某条会话的私有目录（存放它的采集/导入 CSV）。"""
+    d = os.path.join(WORKSPACE, SESSION_DIRNAME, _sid(session_id))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def data_dir_for(session_id=None):
+    """会话私有目录；default 会话落到 WORKSPACE 根，保持历史行为不变。"""
+    return WORKSPACE if _sid(session_id) == "default" else session_dir(session_id)
+
 # MOCK 只给本地 tests/ 与 self_check.py 用：必须同时满足
 #   ① 源码树里有 .devmode 标记（该文件不进 git、不进发布包）
 #   ② 显式设了 MOCK_MODE=true
@@ -189,24 +241,28 @@ MOCK_MODE = (os.path.isfile(DEV_MARK)
 _LASTD_RE = re.compile(r"^(?P<base>.+)_last\d+d\.csv$")
 
 
-def _purge_derived(base, keep=None):
+def _purge_derived(base, keep=None, folder=None):
     """删掉同一数据源下其它时间范围的裁剪副本。
 
     每换一个范围就多落一份 *_last{N}d.csv，内容几乎一样、而且同样是真实观看记录。
     不清理会越堆越多（7 天 / 30 天 / 90 天各一份），隐私上也说不清「到底删干净没有」。
     保留 keep（本次要用的那份），其余删掉。
+
+    folder 指定在哪个目录里找：会话隔离后每个对话的 CSV 在自己的 sessions/<sid>/ 里，
+    不传则仍按老的 WORKSPACE 根目录处理。
     """
+    folder = folder or WORKSPACE
     removed = []
     keep_abs = os.path.abspath(keep) if keep else None
     try:
-        names = os.listdir(WORKSPACE)
+        names = os.listdir(folder)
     except OSError:
         return removed
     for fn in names:
         m = _LASTD_RE.match(fn)
         if not m or m.group("base") != base:
             continue
-        p = os.path.join(WORKSPACE, fn)
+        p = os.path.join(folder, fn)
         if keep_abs and os.path.abspath(p) == keep_abs:
             continue
         try:
@@ -259,15 +315,18 @@ def _filter_csv_by_days(src, days):
     if no_time == len(rows):
         return src, None, len(rows), False, "该数据源不提供观看时间，无法按时间范围裁剪，已按全部记录分析"
     base = os.path.splitext(os.path.basename(src))[0]
+    # 裁剪副本跟着源文件走：会话隔离后源在 sessions/<sid>/ 里，
+    # 副本落到根目录会让「这条会话的数据」散在两处，清理也清不干净。
+    src_dir = os.path.dirname(os.path.abspath(src)) or WORKSPACE
     # 一条都没被排除 → 这次筛选等于没做：不落副本、不打扰用户，只留一行日志。
     # （否则界面上会出现「已按最近 7 天裁剪：1794 条 → 1794 条」这种自相矛盾的一句，
     #   用户只能理解为「程序在念废话」。）
     if len(kept) == len(rows):
-        _purge_derived(base)            # 顺手清掉以前范围留下的副本
+        _purge_derived(base, folder=src_dir)   # 顺手清掉以前范围留下的副本
         print(f"[范围] 最近 {days} 天覆盖了全部 {len(rows)} 条，无需裁剪")
         return src, len(rows), len(rows), True, ""
-    out = os.path.join(WORKSPACE, f"{base}_last{days}d.csv")
-    _purge_derived(base, keep=out)      # 只留这一次要用的那份
+    out = os.path.join(src_dir, f"{base}_last{days}d.csv")
+    _purge_derived(base, keep=out, folder=src_dir)   # 只留这一次要用的那份
     try:
         fields = list(rows[0].keys())
         with open(out, "w", encoding="utf-8-sig", newline="") as f:
@@ -428,16 +487,20 @@ def _bili_rows(history, favorites):
     return rows
 
 
-def _write_bili_csv(rows):
+def _write_bili_csv(rows, session_id=None):
     """写 B站记录 CSV 并注册为可用的数据源；空数据返回 None（不写空文件）。
 
     覆盖前先留一份 .bak：这个文件是「采一次覆盖一次」的，
     万一新采回来的数据不完整（风控只给了几条），旧数据不至于一次全丢。
+
+    session_id：写到这条会话自己的目录里。同一台机器上不同对话各采各的，
+    互不覆盖——这是「新对话必须重新采集」的落点。
     """
     import csv
     if not rows:
         return None
-    path = os.path.join(WORKSPACE, "bilibili_records.csv")
+    folder = data_dir_for(session_id)
+    path = os.path.join(folder, "bilibili_records.csv")
     if os.path.exists(path) and os.path.getsize(path) > 0:
         try:
             prev = sum(1 for _ in open(path, encoding="utf-8-sig", errors="ignore")) - 1
@@ -452,8 +515,8 @@ def _write_bili_csv(rows):
         w = csv.DictWriter(fh, fieldnames=BILI_CSV_COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    SAMPLES["bilibili"] = path
-    _purge_derived("bilibili_records")   # 旧范围裁出来的副本对新数据没意义，删掉
+    samples_for(session_id)["bilibili"] = path
+    _purge_derived("bilibili_records", folder=folder)   # 旧范围裁出来的副本对新数据没意义，删掉
     sav = sum(1 for r in rows if r.get("saved") == 1)
     cats = len({r.get("category") for r in rows})
     auth = len({r.get("author") for r in rows})
@@ -801,6 +864,21 @@ def api_clear_key():
 tasks = {}  # task_id -> queue.Queue
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 LAST_RUN = {"task": "", "summary": ""}  # 跨轮记忆：上一轮任务与结果摘要（多轮上下文）
+# 会话隔离：上一轮摘要也得分开放。以前只有一份全局的，新对话第一句就把上一条
+# 对话的「上一轮任务…」塞进提示词，模型据此接着聊 —— 这是"串台"的另一半来源。
+LAST_RUN_BY_SID = {}     # session_id -> {"task": ..., "summary": ...}
+
+
+def last_run_for(session_id=None):
+    """取某条会话的「上一轮」摘要。
+
+    default 会话继续用全局 LAST_RUN：老接口、测试脚本、命令行直调行为不变，
+    也能接上 session.json 里恢复的那条记忆。
+    """
+    sid = _sid(session_id)
+    if sid == "default":
+        return LAST_RUN
+    return LAST_RUN_BY_SID.setdefault(sid, {"task": "", "summary": ""})
 # 跨会话记忆：启动时把上次落盘的报告上下文 / 上一轮任务摘要恢复回来，
 # 进程重启后用户还能接着问「上次那份报告」。文件损坏时 load() 自己回退成空记忆。
 _SESSION_BOOT = session_store.load()
@@ -887,13 +965,27 @@ def _restore_last_samples():
 
     不恢复的后果很具体：前端还记着「导入的数据」，点检测时后端报「未知数据源」，
     用户看到的就是「点了没反应 / 报告出不来」。
+
+    会话隔离后要按会话恢复：根目录那份属于 default，sessions/<sid>/ 里各归各的。
+    前端 localStorage 里记着当前 sid，刷新后接回的是同一条对话的数据；
+    换了对话（新 sid）就找不到文件，正好逼出一次重新采集。
     """
-    for key, fname, label in (("imported", "imported_records.csv", "导入/采集"),
-                              ("bilibili", "bilibili_records.csv", "B站采集")):
-        p = os.path.join(WORKSPACE, fname)
-        if os.path.exists(p) and os.path.getsize(p) > 0:
-            SAMPLES[key] = p
-            print(f"[数据源] 已恢复{label}：{p}")
+    def _take(folder, table, label):
+        for key, fname in (("imported", "imported_records.csv"),
+                           ("bilibili", "bilibili_records.csv")):
+            p = os.path.join(folder, fname)
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                table[key] = p
+                print(f"[数据源] 已恢复{label}{key}：{p}")
+
+    _take(WORKSPACE, SAMPLES, "")
+    root = os.path.join(WORKSPACE, SESSION_DIRNAME)
+    try:
+        sids = [d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))]
+    except OSError:
+        sids = []
+    for sid in sids:
+        _take(os.path.join(root, sid), SAMPLE_BY_SID.setdefault(_sid(sid), {}), f"会话 {sid} 的")
 
 
 _restore_last_samples()
@@ -1131,7 +1223,82 @@ def api_skill_try():
         return jsonify({"ok": False, "summary": f"试跑失败：{type(e).__name__}: {e}"})
 
 
-def build_tools(llm, default_path=None):
+def _rebind_data_path(tools, path):
+    """采集成功后，把所有「读数据」工具的 default_path 换成新文件。
+
+    没有这一步会出现这种怪事：模型先调 collect_bilibili 采到 600 条，
+    紧接着调 read_records 时却因为兜底路径还是任务开始时的空值/旧值而失败。
+    """
+    if not path:
+        return
+    n = 0
+    for t in (tools or {}).values():
+        if hasattr(t, "default_path"):
+            t.default_path = path
+            n += 1
+    if n:
+        print(f"[采集] 已把 {n} 个工具的默认数据路径切到 {path}")
+
+
+def _make_agent_collector(box, session_id=None):
+    """给 collect_bilibili 工具用的采集入口（真正的活在 app.py 里）。
+
+    box 是可变的 {"tools": {...}}：工具装配完成后再 bind，采集成功时回灌路径。
+    采集本身复用界面按钮那条完全相同的代码路径（bili_live → 归一化 → 落盘 → 入库），
+    所以「Agent 采的」和「用户点按钮采的」是同一份数据、同一个进度条、同一套报错文案。
+
+    session_id 决定这份数据归哪个对话：写进它自己的目录，不覆盖别的对话。
+    """
+    def collect(days=0):
+        import importlib
+        import bili_live
+        try:
+            bili_live = importlib.reload(bili_live)
+        except Exception as _e:
+            print(f"[Agent·采集] 重载采集模块失败（继续用已加载版本）：{_e}")
+
+        douyin_live.set_progress(3, "connect", "正在连接浏览器…")
+        info = {}
+        try:
+            rows, err, info = bili_live.collect(None, days=int(days or 0))
+        except Exception as e:
+            print(f"[Agent·采集] 异常：{e}")
+            douyin_live.finish_progress(False, f"采集异常：{e}")
+            return {"ok": False, "error": f"采集异常：{e}"}
+
+        if err:
+            print(f"[Agent·采集] 失败：{err}")
+            douyin_live.finish_progress(False, err)
+            payload = {"ok": False, "error": err}
+            payload.update(info or {})
+            return payload
+
+        csv_rows = _bili_rows(rows, [])
+        if not csv_rows:
+            douyin_live.finish_progress(False, "0 条")
+            return {"ok": False, "error": "没采到记录（这个时间范围内可能没有观看历史）",
+                    **(info or {})}
+
+        path = _write_bili_csv(csv_rows, session_id)
+        span = _span_text(rows)
+        douyin_live.set_progress(100, "done", f"B站采集完成：{len(csv_rows)} 条")
+        douyin_live.finish_progress(True, f"B站采集完成：{len(csv_rows)} 条")
+        _mark_activity("B站直采（Agent）", len(csv_rows))
+        _rebind_data_path(box.get("tools") or {}, path)
+        print(f"[Agent·采集] 入库 {len(csv_rows)} 条，跨度 {span}")
+        return {
+            "ok": True,
+            "count": len(csv_rows),
+            "history_count": len(rows),
+            "span": span,
+            "path": path,
+            "username": (info or {}).get("uname", ""),
+            "days": (info or {}).get("days", days),
+        }
+    return collect
+
+
+def build_tools(llm, default_path=None, collector=None):
     """装配工具：tools/ 目录里自动发现的全部装上，这里不再逐个点名。
 
     以前是一张硬编码 dict，加一个工具要同时改 import 和这张表（漏一处就不生效）。
@@ -1146,6 +1313,7 @@ def build_tools(llm, default_path=None):
         "llm": llm,
         "workspace": WORKSPACE,
         "default_path": default_path,   # 模型瞎猜路径时用它兜底
+        "collector": collector,         # collect_bilibili 工具用它真去采
     })
     state = _skill_state().get("disabled") or []
     disabled = set(str(x) for x in state if str(x)) - CORE_SKILLS
@@ -1228,10 +1396,15 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     session_id：对话模式下的一条会话 id。历史消息从这里读出并注入主循环，
           不再只靠前端每轮重传；报告产出也登记成这条会话里的产物卡。
     """
-    path = SAMPLES[sample]
+    # 对话模式下允许「还没数据」就开跑：模型先用 collect_bilibili 自己采一次。
+    # 手动模式仍然由界面在提交前拦（dataReady 门），所以这条兜底不会走到这里。
+    # 【会话隔离】只认这条会话自己的数据源。新对话是新的 session_id，
+    # 它的表里没有 CSV，于是 need_collect=True → 模型必须先采集，拿不到别的对话的数据。
+    path = samples_for(session_id).get(sample) or ""
+    need_collect = not (path and os.path.exists(path))
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
     range_note = ""
-    if days and days > 0:
+    if not need_collect and days and days > 0:
         path, kept, total, has_time, note = _filter_csv_by_days(path, days)
         if has_time is False:
             range_note = note
@@ -1248,13 +1421,30 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
             if note:
                 q.put(("agent", {"message": f"按你选的范围筛选：{note}。"}))
     llm = build_llm()
-    tools = build_tools(llm, default_path=path)
+    # box 让采集回调在「工具装配完之后」还能把新数据路径回灌给读数据的工具
+    box = {"tools": {}}
+    tools = build_tools(llm, default_path=path,
+                        collector=_make_agent_collector(box, session_id))
+    box["tools"] = tools
     exe = Executor(tools)
 
     # 任务文本必须带上真实数据文件路径：否则模型读记录时只能自己编路径，
     # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
     user_part = (user_task or "").strip() or "分析我的观看记录"
-    base_task = f"数据文件：{path}（已就绪，直接分析，不要再问用户要文件）\n用户任务：{user_part}"
+    if need_collect:
+        days_hint = (f"用户只看最近 {days} 天：collect_bilibili 的 days 传 {days}。"
+                     if days and days > 0 else "collect_bilibili 的 days 传 0（全部历史，样本更全）。")
+        base_task = (
+            "数据状态：本机还没有观看记录，需要你先采集。\n"
+            f"第一步请调用 collect_bilibili 采集 B站记录——{days_hint}"
+            "它返回的 path 就是数据文件，之后调 read_records / compute_metrics 时用它，"
+            "不要问用户要文件、也不要说「请先去采集/点按钮」——采集由你完成。\n"
+            "采集失败时，把失败原因和用户需要做的那一件事（勾远程调试 / 登录 B站）说清楚，"
+            "然后停下来等用户，不要反复重试。\n"
+            f"用户任务：{user_part}"
+        )
+    else:
+        base_task = f"数据文件：{path}（已就绪，直接分析，不要再问用户要文件）\n用户任务：{user_part}"
     # 个性化：把「身份自述」和「用户原话」合成一份用户上下文，传给诊断/方案/报告整条链路，
     # 让所有产出（茧型诊断、破壁方案、推荐资源、热点）都以这两样为依据，而不是通用模板。
     identity_full = identity
@@ -1290,12 +1480,15 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     wants_new = any(k in user_part for k in new_analysis_marks)
     report_ctx = chat_contexts.get(report_id) if report_id else None
     followup = bool(report_ctx) and not wants_new
+    # 「上一轮做了什么」只取这条会话的：新对话读到的是空串，任务文本从干净状态开始，
+    # 不会把上一条对话的结论当成自己的前情。
+    lr = last_run_for(session_id)
     if followup:
         # 追问不需要「数据文件已就绪」那套检测开场，直接把用户原话作为任务
         task_text = f"用户追问（关于刚才那份检测报告）：{user_part}"
         q.put(("agent", {"message": "我来看一下那份报告里的数据，再回答你。"}))
-    elif LAST_RUN["summary"]:
-        task_text = (f"上一轮任务「{LAST_RUN['task']}」已完成，结果摘要：{LAST_RUN['summary'][:200]}。\n"
+    elif lr["summary"]:
+        task_text = (f"上一轮任务「{lr['task']}」已完成，结果摘要：{lr['summary'][:200]}。\n"
                      f"本轮用户任务：{base_task}")
     else:
         task_text = base_task
@@ -1351,6 +1544,9 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                     ctx["evidence"] = d["chat_brief"]
                 if rid:
                     report_id = rid
+                    # 【会话隔离】给报告打上归属标记：
+                    # 新对话的 /api/reports 只列自己的报告，不会把这份当成自己的成果。
+                    _tag_report_session(rid, session_id)
                     # 【对话模式】报告不是「右栏自动出现的一块 DOM」，而是
                     # 这条会话里的一张产物卡；登记 + 推事件，由用户点开才预览。
                     try:
@@ -1398,8 +1594,13 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         else:
             # 对话类任务（answer_user）没有报告，也正常完成：前端只展示文字结果
             q.put(("done", {"summary": summary, "steps": steps, "artifacts": arts}))
-        LAST_RUN["task"] = base_task
-        LAST_RUN["summary"] = (summary or "")[:300]
+        lr["task"] = base_task
+        lr["summary"] = (summary or "")[:300]
+        # session.json 里那条 last_run 只写 default 通道：它没有会话概念，
+        # 写进别的会话的摘要会在进程重启后被当成「上一次」端给新对话。
+        if _sid(session_id) == "default":
+            LAST_RUN["task"] = base_task
+            LAST_RUN["summary"] = (summary or "")[:300]
         session_store.save(chat_contexts, LAST_RUN)
 
     try:
@@ -1528,12 +1729,23 @@ def create_task():
     identity = data.get("identity", "")
     task = data.get("task", "")          # 用户原话，允许为空
     sample = data.get("sample", "")
-    if sample not in SAMPLES:
+    sid = str(data.get("session_id") or "default")
+    # 【会话隔离】只认这条对话自己的数据源表。新对话表是空的，
+    # 于是下面一定走到「没数据」分支，模型只能先去采集，拿不到别的对话的记录。
+    table = samples_for(sid)
+    if sample not in table:
         # 前端记着的数据源后端没有（多半是刚重启）：有文件就直接用，别 400 把人卡住
+        picked = ""
         for key in ("imported", "bilibili"):
-            if key in SAMPLES:
-                sample = key
+            if key in table:
+                picked = key
                 break
+        if picked:
+            sample = picked
+        elif data.get("allow_collect"):
+            # 对话模式：允许「还没数据」就提交，模型自己去调 collect_bilibili 采。
+            # 手动模式不传这个标记，仍然由界面在提交前拦住，不会空跑。
+            sample = ""
         else:
             return jsonify({"error": "未知数据源"}), 400
     task_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
@@ -1544,7 +1756,6 @@ def create_task():
         days = int(data.get("days") or 0)
     except (TypeError, ValueError):
         days = 0
-    sid = str(data.get("session_id") or "default")
     # 【报告追问】前端带上当前报告的 rid：后端据此取出那份报告的真实内容注入主循环，
     # 让用户「问我这份报告」能被答上来，而不是被当成新检测重跑一遍。
     report_id = str(data.get("report_id") or "")
@@ -1622,31 +1833,56 @@ def stream(task_id):
     return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-def _chat_env(data_path):
+def _chat_env(data_path, session_id=None):
     """对话流程需要的外部能力，在这里统一注入。
 
     chat_flow 不 import app（会成环），所有外部能力都从这份 env 里拿。
+
+    session_id：这条对话的 id。对话路径自己不采集（采集只在主循环里发生），
+    但工具兜底路径、上下文归属都要跟着它走，免得跨对话串数据。
     """
+    # 工具装配要带上采集回调，否则 collect_bilibili 会因「缺少依赖」被跳过、
+    # 每次对话都在控制台刷一行日志。对话路径本身把这个工具再 pop 掉（见 chat_flow._SKIP_TOOLS），
+    # 采集只让「对话模式」的主循环自己调。
+    box = {}
+
+    def _build_tools(llm, default_path=None):
+        # 测试或外部替换可能只认 (llm, default_path) 两个参数：带 collector 调不通就退回老签名，
+        # 不能因为多了一个关键字参数把整条对话打挂。
+        try:
+            tools = build_tools(llm, default_path=default_path,
+                                collector=_make_agent_collector(box, session_id))
+        except TypeError:
+            tools = build_tools(llm, default_path=default_path)
+        box["tools"] = tools
+        return tools
+
     return {
-        "workspace": WORKSPACE,
+        "workspace": data_dir_for(session_id),
+        "session_id": _sid(session_id),
         "build_llm": build_llm,
-        "build_tools": build_tools,
+        "build_tools": _build_tools,
         "pending": CHAT_PENDING,
         "chat_contexts": chat_contexts,
         "mock_reply": _mock_chat_reply,
         "data_path": data_path,
         "session": session_store,      # 跨会话记忆（重启后仍能接上上次聊到哪）
-        "last_run": LAST_RUN,
+        "last_run": last_run_for(session_id),
     }
 
 
-def _chat_data_path(page_state):
-    """当前可用的观看记录文件：页面状态里的数据源优先，其次用已经就位的那份。"""
+def _chat_data_path(page_state, session_id=None):
+    """当前可用的观看记录文件：页面状态里的数据源优先，其次用已经就位的那份。
+
+    只在这条会话自己的数据源表里找。跨会话找不到就返回 None ——
+    对话里问「我的数据怎么样」时，模型会说还没有数据，而不是拿别人的记录回答。
+    """
+    table = samples_for(session_id)
     key = (page_state or {}).get("sample") or ""
-    if key in SAMPLES and os.path.exists(SAMPLES[key]):
-        return SAMPLES[key]
+    if key in table and os.path.exists(table[key]):
+        return table[key]
     for k in ("imported", "bilibili"):
-        p = SAMPLES.get(k)
+        p = table.get(k)
         if p and os.path.exists(p):
             return p
     return None
@@ -1660,7 +1896,8 @@ def chat():
         return jsonify({"error": "消息为空"}), 400
     # 打一行端点标记：排查"改了没生效"时，看一眼就知道浏览器走的是新路还是老路
     print("[对话] 走的是 /api/chat（非流式）——浏览器可能还在用旧缓存的 app.js")
-    env = _chat_env(_chat_data_path(data.get("page_state")))
+    sid = data.get("session_id")
+    env = _chat_env(_chat_data_path(data.get("page_state"), sid), sid)
     return jsonify(chat_flow.collect(data, env))
 
 
@@ -1671,7 +1908,8 @@ def chat_stream():
     if not (data.get("message") or "").strip():
         return jsonify({"error": "消息为空"}), 400
     print("[对话] 走的是 /api/chat/stream（流式）")
-    env = _chat_env(_chat_data_path(data.get("page_state")))
+    sid = data.get("session_id")
+    env = _chat_env(_chat_data_path(data.get("page_state"), sid), sid)
     return Response(chat_flow.sse(data, env), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -1685,7 +1923,11 @@ def _mock_chat_reply(message, ctx):
         return f"你的信息熵 {m.get('entropy',0):.2f}、收藏率 {m.get('save_rate',0):.2f}，整体偏茧房型。"
     if any(k in t for k in "方案 破壁 怎么改 行动".split()):
         plan = ctx.get("plan", [])
-        return f"报告给了 {len(plan)} 条建议，比如：「{plan[0]}」" if plan else "这块还没数据。"
+        if plan:
+            _p0 = plan[0]
+            _p0 = _p0.get("action") if isinstance(_p0, dict) else _p0
+            return f"报告给了 {len(plan)} 条建议，比如：「{_p0}」"
+        return "这块还没数据。"
     if any(k in t for k in "心理 画像 本质".split()):
 
         return ctx.get("psych", "")[:120]
@@ -1919,8 +2161,17 @@ def _make_report_docx(meta, rid):
     parts.append(_dx_p([_dx_run(f"{_cn_num(sec)}、破壁方案（可直接照做）", bold=True, size=28)],
                        before=200, after=80))
     for i, p in enumerate((meta.get("plan") or []), 1):
+        # 报告里的动作可能是 {"action":…, "why":…}（模型有时这么给），
+        # 直接塞进 _dx_run 会打出字典源码；这里拆成主句 + 依据两句。
+        if isinstance(p, dict):
+            _act = str(p.get("action") or p.get("do") or p.get("动作") or "").strip()
+            _why = str(p.get("why") or p.get("原因") or p.get("理由") or "").strip()
+        else:
+            _act, _why = str(p or "").strip(), ""
         parts.append(_dx_p([_dx_run(f"{i}. ", bold=True, size=21, color="0F8F7E"),
-                            _dx_run(p, size=21)], after=50))
+                            _dx_run(_act, size=21)], after=50))
+        if _why:
+            parts.append(_dx_p([_dx_run(f"　　{_why}", size=19, color="666666")], after=50))
     if meta.get("check"):
         parts.append(_dx_p([_dx_run("怎么知道这四条有没有用", bold=True, size=20, color="92400E")],
                            before=140, after=30))
@@ -2085,6 +2336,9 @@ def bilibili_live_collect():
         days = int(body.get("days") or 0)
     except (TypeError, ValueError):
         days = 0
+    # 采到的记录归当前这条对话：前端每次请求都带 session_id，
+    # 这样在 A 对话采的数据不会被 B 对话拿去出报告。
+    sid = body.get("session_id")
 
     douyin_live.set_progress(3, "connect", "正在连接浏览器…")
     try:
@@ -2107,7 +2361,7 @@ def bilibili_live_collect():
         return jsonify({"ok": False, "error": "这次没采到记录（这个时间范围内可能没有观看历史）",
                         **(info or {})})
 
-    path = _write_bili_csv(csv_rows)
+    path = _write_bili_csv(csv_rows, sid)
     span = _span_text(rows)
     douyin_live.set_progress(100, "done", f"B站采集完成：{len(csv_rows)} 条")
     douyin_live.finish_progress(True, f"B站采集完成：{len(csv_rows)} 条")
@@ -2236,25 +2490,28 @@ def _num(v):
         return 0
 
 
-def _ingest(text, label):
+def _ingest(text, label, session_id=None):
     """把一份记录文本（CSV/JSON）落盘并注册为当前数据源。
 
     扫码采集和文件导入共用这一条链路，保证两条入口的分析结果完全一致。
     返回 (payload, error, stats)；stats 是给采集状态机看的精简版。
+
+    session_id：落到这条对话自己的目录，不与其它对话共用同一个 CSV。
     """
     rows, err, meta = _parse_import(text)
     if err:
         print(f"[导入] 失败：{err}")
         return None, err, {}
 
-    path = os.path.join(WORKSPACE, "imported_records.csv")
+    folder = data_dir_for(session_id)
+    path = os.path.join(folder, "imported_records.csv")
     import csv as _csv
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
         w = _csv.DictWriter(fh, fieldnames=BILI_CSV_COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    SAMPLES["imported"] = path
-    _purge_derived("imported_records")   # 同上：新采集进来，旧范围副本作废
+    samples_for(session_id)["imported"] = path
+    _purge_derived("imported_records", folder=folder)   # 同上：新采集进来，旧范围副本作废
 
     # 与 _span_text 同口径：按完整时刻算真实覆盖时长（向上取整），不数自然日
     stamps = sorted(str(r.get("watched_at") or "")[:19] for r in rows if r.get("watched_at"))
@@ -2334,7 +2591,8 @@ def douyin_plugin_status():
 def douyin_collect():
     """插件上报采集结果，走和文件导入完全相同的入库链路。"""
     d = request.get_json(force=True) or {}
-    payload, err, stats = _ingest(json.dumps(d, ensure_ascii=False), "抖音扫码采集")
+    payload, err, stats = _ingest(json.dumps(d, ensure_ascii=False), "抖音扫码采集",
+                                  d.get("session_id"))
     if err:
         douyin_plugin.mark_error(err)
         return jsonify({"ok": False, "error": err})
@@ -2385,7 +2643,8 @@ def douyin_live_collect():
         print(f"[抖音·实时] 失败：{err}")
         return jsonify({"ok": False, "error": err, **info})
     douyin_live.set_progress(93, "ingest", "共 %d 条，正在解析入库…" % (info.get("counts") or {}).get("history", 0))
-    stats_rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False), "抖音浏览器采集")
+    stats_rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False), "抖音浏览器采集",
+                                      d.get("session_id"))
     if err2:
         douyin_live.finish_progress(False, str(err2)[:120])
         return jsonify({"ok": False, "error": err2, **info})
@@ -2508,6 +2767,7 @@ def auto_discover_run():
         os.path.join(os.path.expanduser("~"), "Downloads"),
     ]
     state_path = os.path.join(WORKSPACE, "discovered.json")
+    sid = (request.get_json(silent=True) or {}).get("session_id")
     try:
         pending, state = auto_discover.find_new(dirs, state_path)
     except Exception as e:
@@ -2529,7 +2789,7 @@ def auto_discover_run():
                     continue
         except Exception:
             continue
-        result, err, stats = _ingest(text, item["name"])
+        result, err, stats = _ingest(text, item["name"], sid)
         if err:
             continue
         print(f"[自动发现] {item['name']}：{stats.get('count')} 条")
@@ -2549,13 +2809,65 @@ def privacy():
 _REPORT_ID_RE = re.compile(r"^\d{8}-\d{6}(-[0-9a-fA-F]{4})?$")
 
 
+def _tag_report_session(rid, session_id=None):
+    """给报告元数据打上「属于哪条对话」的标记。
+
+    报告文件本身留在 WORKSPACE 根（rid 唯一，不会撞名），但元数据要记住归属，
+    否则 /api/reports 分不清这份报告是哪条对话生成的，新对话会看到旧报告。
+    """
+    if not rid:
+        return
+    p = os.path.join(WORKSPACE, str(rid) + ".json")
+    if not os.path.exists(p):
+        return
+    try:
+        with open(p, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+        meta["session_id"] = _sid(session_id)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, default=str)
+        os.replace(tmp, p)
+    except Exception as e:
+        print(f"[会话] 报告归属标记失败（不影响报告本身）：{e}")
+
+
+def _report_owner(rid):
+    """某份报告属于哪条会话；没有标记的老报告返回空串。"""
+    p = os.path.join(WORKSPACE, str(rid) + ".json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+    except Exception:
+        return ""
+    owner = meta.get("session_id")
+    return _sid(owner) if owner else ""
+
+
+def _report_belongs_to(rid, session_id=None):
+    """报告是否属于这条会话。
+
+    改造前的报告没有 session_id 字段：只在「不传会话」的老通道（default）里算数，
+    这样新对话不会把它们当成自己的成果端出来。
+    """
+    owner = _report_owner(rid)
+    if not owner:
+        return _sid(session_id) == "default"
+    return owner == _sid(session_id)
+
+
 @app.route("/api/reports")
 def list_reports():
     """历史报告列表（按生成时间倒序）。
 
     为什么要这个：用户经常「先看 7 天、再看 30 天」，两份报告要能来回切着看。
     以前界面上只留最近一份，旧报告文件其实还在 workspace 里，但用户找不到。
+
+    会话隔离：传 session_id 时只列这条对话生成的报告（前端总会传）。
+    不带 session_id 的调用（脚本 / 老页面）保持原样，列全部。
     """
+    want = request.args.get("session_id")
+    sid = _sid(want) if want is not None else ""
     try:
         names = os.listdir(WORKSPACE)
     except OSError:
@@ -2578,6 +2890,10 @@ def list_reports():
                     meta = json.load(fh) or {}
             except Exception:
                 meta = {}
+        if sid and _sid(meta.get("session_id")) != sid:
+            # 没打标记的老报告：会话隔离后不再出现在任何对话的列表里
+            # （文件还在磁盘上，没有被删；只是不再被当作本对话的成果）。
+            continue
         try:
             mt = int(os.path.getmtime(p))
         except OSError:
@@ -2600,10 +2916,14 @@ def data_status():
 
     数据保留策略改成「留到下次采集」之后，覆盖前必须先告诉用户会丢什么，
     所以前端在开始采集前会先问一句这个接口。
+
+    只报这条对话自己的东西：别的对话采过的数据不该在这个对话的「清空前提醒」里出现。
     """
+    sid = request.args.get("session_id")
+    folder = data_dir_for(sid)
     out = {"has": False, "files": [], "rows": {}}
     for fname in ("bilibili_records.csv", "imported_records.csv"):
-        p = os.path.join(WORKSPACE, fname)
+        p = os.path.join(folder, fname)
         if not (os.path.exists(p) and os.path.getsize(p) > 0):
             continue
         n = 0
@@ -2619,12 +2939,16 @@ def data_status():
     out["derived"] = 0
     out["reports"] = 0
     try:
-        for fn in os.listdir(WORKSPACE):
+        for fn in os.listdir(folder):
             if _LASTD_RE.match(fn) or fn.endswith(".csv.bak"):
                 out["derived"] += 1
-            elif (fn.endswith(".html") and not fn.endswith("-poster.html")
-                  and _REPORT_ID_RE.match(fn[:-5])):
-                out["reports"] += 1
+        for fn in os.listdir(WORKSPACE):
+            if not (fn.endswith(".html") and not fn.endswith("-poster.html")
+                    and _REPORT_ID_RE.match(fn[:-5])):
+                continue
+            if not _report_belongs_to(fn[:-5], sid):
+                continue
+            out["reports"] += 1
     except OSError:
         pass
     return jsonify(out)
@@ -2644,11 +2968,14 @@ def cleanup():
     cats = body.get("cats")
     if not isinstance(cats, list) or not cats:
         cats = ["records", "derived"]
+    sid = body.get("session_id")
+    table = samples_for(sid)
+    folder = data_dir_for(sid)
     removed = []
 
     if "records" in cats:
         for key, needle in (("bilibili", "bilibili_records"), ("imported", "imported_records")):
-            p = SAMPLES.get(key)
+            p = table.get(key)
             if p and os.path.exists(p) and needle in os.path.basename(p):
                 try:
                     os.remove(p)
@@ -2656,20 +2983,21 @@ def cleanup():
                     print(f"已删除用户数据：{p}")
                 except OSError:
                     pass
-                SAMPLES.pop(key, None)
+                table.pop(key, None)
 
     # 派生副本里同样是真实观看记录，以前只删主文件，这些留着的和没删一样。
     if "derived" in cats:
-        for fn in os.listdir(WORKSPACE) if os.path.isdir(WORKSPACE) else []:
+        for fn in os.listdir(folder) if os.path.isdir(folder) else []:
             if not (_LASTD_RE.match(fn) or fn in ("bilibili_records.csv.bak", "imported_records.csv.bak")):
                 continue
             try:
-                os.remove(os.path.join(WORKSPACE, fn))
+                os.remove(os.path.join(folder, fn))
                 removed.append(fn)
             except OSError:
                 pass
 
     # 报告默认不删：删了就没法回看，也毁掉答辩素材，要让用户自己勾。
+    # 会话隔离后只删「属于这条对话」的报告：其它对话的报告不该被这里连带清掉。
     if "reports" in cats:
         for fn in os.listdir(WORKSPACE) if os.path.isdir(WORKSPACE) else []:
             rid = fn.rsplit(".", 1)[0]
@@ -2680,6 +3008,8 @@ def cleanup():
                 continue
             if not fn.endswith((".html", ".json")):
                 continue
+            if not _report_belongs_to(rid, sid):
+                continue
             try:
                 os.remove(os.path.join(WORKSPACE, fn))
                 removed.append(fn)
@@ -2687,6 +3017,27 @@ def cleanup():
                 pass
 
     return jsonify({"ok": True, "removed": removed, "cats": cats})
+
+
+@app.route("/api/ping")
+def ping():
+    """启动器用的存活探针：回答「这个端口上跑的是不是 Viewsprouter」。
+
+    为什么不能只探端口通不通：8000 是常用端口，别的程序也可能占着。
+    启动器（boot.py）如果只看到端口通就开浏览器，用户会看到一个陌生的网页。
+    这里带一个固定标记，启动器才敢认定「是我自己的上一份进程」，
+    从而走「直接开浏览器、不起新进程」的快路径。
+    """
+    return jsonify({
+        "app": "viewsprouter",
+        "pid": os.getpid(),
+        "started": _BOOT_TS,
+        # 必须是「本进程加载这份代码时」的 mtime，不能现算。
+        # 现算的话它永远等于磁盘上的最新值，启动器一比较就永远「没改」，
+        # 于是改了 Python 代码双击图标也不会重启 —— 那正是最容易被当成
+        # 「改了没用」的坑，这里必须冻结。
+        "mtime": _BOOT_SRC_MTIME,
+    })
 
 
 @app.route("/")
@@ -2704,6 +3055,36 @@ def index():
     except Exception as e:
         print(f"[首页] 读取失败：{e}")
         return send_from_directory(P.FRONTEND, "index.html")
+
+
+def _newest_source_mtime():
+    """后端源码（*.py）的最新修改时间，epoch 秒。
+
+    给启动器判断「代码有没有比我正在跑的这一份新」：
+      · 没新 → 直接开浏览器，不重启（这才是双击图标时 90% 的情况）；
+      · 有新 → 老老实实重启，保住「改了代码双击就生效」这个习惯。
+    只扫三个固定目录、只认 .py，二十来个 os.stat 合计 <1ms。
+    故意不递归：workspace/ 和 logs/ 里没有代码，递归只会把这事做慢。
+    """
+    newest = 0.0
+    for d in (HERE, os.path.join(HERE, "agent"), os.path.join(HERE, "tools")):
+        try:
+            for f in os.listdir(d):
+                if not f.endswith(".py"):
+                    continue
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    return newest
+
+
+# 进程启动时冻结一次，之后不再变：这是「本进程用的是哪一版代码」的唯一凭据。
+# 定义放在 _newest_source_mtime 之后是必须的（要靠它算），
+# /api/ping 只在请求时才读，那时模块早已加载完，顺序没有问题。
+_BOOT_SRC_MTIME = _newest_source_mtime()
 
 
 def _frontend_stamp():
@@ -2728,13 +3109,10 @@ def _kill_old_instance(port):
     这里自动干掉旧的（只动 python 进程，别的不碰），双击一次就是「重启并生效」。
     返回被结束的 PID 列表。
     """
-    import socket
     import subprocess
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.6)
-        if s.connect_ex(("127.0.0.1", port)) != 0:
-            return []
+    if not _port_in_use(port):
+        return []
 
     pids = set()
     try:
@@ -2764,17 +3142,46 @@ def _kill_old_instance(port):
     return killed
 
 
-def _port_in_use(port):
+def _port_in_use(port, timeout=0.08):
     """探测本机端口是否已有服务在听（防止双开）。
 
     Windows 允许两个进程先后绑定同一端口而不报错（Werkzeug 未设独占标志），
     两个 Viewsprouter 同时跑时请求会被随机分流——旧进程跑旧代码，症状就是
     「时好时坏、改了没生效」。启动前先探一下，直接拒绝双开。
+
+    ⚠ 这里必须用 connect() 而不是 connect_ex()：
+    connect_ex 不等待，连不上时立刻返回 WSAEWOULDBLOCK(10035) 而不是
+    WSAECONNREFUSED(10061)。按 `== 0` 判断虽然结果没错，但代价是**白等满整个
+    settimeout**。启动流程里会调两次，光这一句就吃掉一整秒。
+
+    ⚠ timeout 也别给大：本机回环握手是毫秒级，真监听着的端口 connect 立刻返回；
+    「连不上」才是要等的那个方向。0.08 秒足够区分，等 0.6 秒只是在为
+    一条根本不会来的 RST 排队（这台机器实测未监听端口要挂满超时才返回）。
     """
     import socket
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.6)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _wait_port_free(port, timeout=2.0):
+    """等旧进程把端口放掉。
+
+    原来是 `time.sleep(1.2)` 硬等：taskkill 之后端口通常 0.1~0.3 秒就释放了，
+    固定等 1.2 秒等于每次重启白扔一秒。改成「放开了就走」，最坏仍由 timeout 兜底。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not _port_in_use(port):
+            return True
+        time.sleep(0.05)
+    return not _port_in_use(port)
 
 
 def _startup_tool_check():
@@ -2964,21 +3371,32 @@ def _open_browser_when_ready(port, timeout=90):
             webbrowser.open(url)
             return
         except OSError:
-            time.sleep(0.4)
+            # 0.4 秒一探 vs 0.08 秒一探：端口是瞬间开的，粗间隔唯一的作用
+            # 就是让页面平均晚 0.2 秒出现。短间隔是纯轮询，没有额外代价。
+            time.sleep(0.08)
     print("[提示] 服务未就绪，未自动打开浏览器；可手动访问 " + url)
 
 
 def main():
     """启动入口：源码树 `python app.py`，exe 包由 exe_entry.py 调用本函数。"""
-    _startup_tool_check()
+    # 工具自检放后台：它要 import 全部 17 个工具模块（几百毫秒），
+    # 而这些模块第一次真正被用到，是用户点「开始检测」的那一刻。
+    # 压在 app.run 之前同步跑，等于让每次启动都多等半秒，只为打一行日志。
+    threading.Thread(target=_startup_tool_check, daemon=True).start()
     threading.Thread(target=_exit_watchdog, daemon=True).start()
-    port = int(os.getenv("PORT", 8000))
-    if _port_in_use(port):
+    port = int(os.getenv("PORT", "8000"))
+    # 只探一次：探两次意味着「连不上」这条路径要走两遍，而这条路径正是要
+    # 等满 timeout 的那条。第一次的结果存下来，重启之后再复查一次才需要第二遍。
+    busy = _port_in_use(port)
+    if busy:
         old = _kill_old_instance(port)
         if old:
             print(f"[重启] 已结束旧实例（PID {', '.join(map(str, old))}），用新代码重新启动…")
-            time.sleep(1.2)
-    if _port_in_use(port):
+            # 原来固定 sleep(1.2) 等端口释放。实测通常 0.2 秒就放开了，
+            # 剩下 1 秒纯属白等；改成轮询，一放开立刻往下走。
+            _wait_port_free(port, timeout=2.0)
+            busy = _port_in_use(port)
+    if busy:
         print(f"⚠️  端口 {port} 被别的程序占着（不是本程序），本次启动取消。")
         print("    换端口启动：set PORT=8011")
         raise SystemExit(1)

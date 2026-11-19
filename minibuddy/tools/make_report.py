@@ -19,7 +19,8 @@ from .make_chart import radar_svg, health_values, DIMS
 from . import evidence as ev_mod
 from . import bubble_map as B
 from . import cocoon_progress as CP
-from .make_visuals import TOKENS, icon, viz_section, poster_html
+from .make_visuals import (TOKENS, icon, viz_section, poster_html,
+                           norm_plan, norm_lines)
 
 # 资源池的距离筛选：报告是落盘的静态 HTML，筛选只用内联脚本改 hidden，
 # 不依赖接口、不依赖刷新。页尾模板是 f-string，脚本必须放在常量里。
@@ -236,7 +237,7 @@ class MakeReport(Tool):
         "metrics": {"type": "object", "description": "五维指标"},
         "psych": {"type": "string", "description": "心理画像（茧型诊断）文本"},
         "resources": {"type": "array", "description": "破壁素材（供「回应你的问题」与动作清单使用，不是要展示的路线）"},
-        "plan": {"type": "array", "description": "本周动作清单"},
+        "plan": {"type": "array", "description": "本周动作清单，4 条；每项写成字符串，或 {\"action\": 做什么, \"why\": 为什么（带具体数字）}"},
         "method": {"type": "array", "description": "判断一条内容值不值得看的判据"},
         "check": {"type": "string", "description": "这周怎么判断有没有用"},
         "pool": {"type": "array", "description": "资源池（按关键词分类的视频栏，来自 search_resources 的 pool 字段）"},
@@ -258,8 +259,10 @@ class MakeReport(Tool):
             fresh=None, asks=None, dialog=None, **_):
         metrics = metrics or {}
         resources = resources or []
-        plan = plan or []
-        method = method or []
+        # 模型两种给法都见过：字符串数组，或 [{"action":…, "why":…}]。
+        # 在入口统一，落盘的 meta 也是同一结构，Word 导出跟着一起正确。
+        plan = norm_plan(plan)
+        method = norm_lines(method)
         path = (path or "").strip()
         if not path or not os.path.exists(path):
             path = self.default_path if (self.default_path and os.path.exists(self.default_path)) else ""
@@ -488,7 +491,9 @@ class MakeReport(Tool):
                 out.append("具体看什么直接翻下面的资源池：先看「先走这三步」，"
                            "那三条都落在你这次记录里没出现过的方向；每栏也标了离你的茧有多远。")
                 if plan:
-                    out.append("方案第 1 条：" + _esc(str(plan[0])[:90]) + "。")
+                    _p0 = plan[0]
+                    _p0 = _p0.get("action") if isinstance(_p0, dict) else _p0
+                    out.append("方案第 1 条：" + _esc(str(_p0)[:90]) + "。")
             # ⑧ 前后对比
             if any(k in q for k in ("进步", "上次", "这次比", "对比", "变化")):
                 st = (progress or {}).get("state") or ""
@@ -1181,6 +1186,12 @@ class MakeReport(Tool):
         pool = pool or []
         hot = hot or []
         fresh = fresh or []
+        # 清单类参数先在入口收口：后面 HTML / 海报 / 回应专章都不再各自处理
+        plan = norm_plan(plan)
+        method = norm_lines(method)
+        if not isinstance(check, str):
+            check = norm_lines(check if isinstance(check, (list, tuple)) else [check])
+            check = "；".join(check)
         vals = health_values(m)
         avg = sum(vals) / len(vals) if vals else 0
 
@@ -1276,8 +1287,13 @@ class MakeReport(Tool):
         cocoon_html, psych_parts = self._cocoon_html(psych)
         fav_html = self._fav_html(ev)
 
+        # 动作清单：模型可能给字符串数组，也可能给 [{"action":..,"why":..}]。
+        # 不归一会渲染成 {'action': '…'} 这种源码样（11-19 真实出现过）。
         plan_items = "".join(
-            f'<li><span class="step">{i+1}</span>{_esc(p)}</li>'
+            f'<li><span class="step">{i+1}</span>'
+            f'<div class="plan-t">{_esc(p["action"])}</div>'
+            + (f'<div class="plan-why">{_esc(p["why"])}</div>' if p.get("why") else "")
+            + "</li>"
             for i, p in enumerate(plan)
         )
         # 【回应专章】用户检测前在对话里提的问题/要求，逐条基于本次真实数据回答。
@@ -1404,6 +1420,10 @@ class MakeReport(Tool):
         ul.plan{list-style:none;padding:0;margin:0}
         ul.plan li{padding:9px 0 9px 26px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.65;position:relative}
         ul.plan li .step{position:absolute;left:0;top:11px;width:17px;height:17px;border-radius:50%;background:#e6f4ef;color:var(--teal);font-size:11px;font-weight:700;text-align:center;line-height:17px}
+        /* 「做什么」是主句，「为什么」是同一条的依据：主句彩色不动，依据降一级灰。
+           两句都不加粗、不加引号，避免一条动作被排成三行大字。 */
+        ul.plan li .plan-t{font-size:14.5px;line-height:1.65;color:var(--ink)}
+        ul.plan li .plan-why{margin-top:3px;font-size:12.5px;line-height:1.55;color:var(--muted-2)}
         .foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);font-size:11.5px;color:#5f6773}
         .radar{display:flex;justify-content:center;margin:8px 0}
         /* 你的茧长什么样：主题簇 + 时段 */

@@ -31,7 +31,10 @@ class ReadRecords(Tool):
         if not path or not os.path.exists(path):
             fb = self._fallback()
             if fb:
-                note = "（模型给的路径 %s 不存在，已改用本次数据源）" % (path or "空")
+                # 没传路径是正常情况（刚 collect_bilibili 采完，模型只写了个空 path）：
+                # 说成「路径不存在」会让看步骤卡的人以为出错了。
+                note = ("（用本次数据源读的记录）" if not path
+                        else "（模型给的路径 %s 不存在，已改用本次数据源）" % path)
                 path = fb
             elif not path:
                 return {"ok": False, "fatal": True, "summary": "未提供文件路径",

@@ -23,10 +23,11 @@
         def run(self, path="", **_):
             ...
 
-依赖（DEPS）目前支持三项，注册时按需注入：
+依赖（DEPS）目前支持四项，注册时按需注入：
     llm          模型客户端（需要让模型二次加工的工具）
     workspace    工作区目录（要落文件的工具）
     default_path 本次任务的数据文件（读数据的工具；模型瞎猜路径时兜底）
+    collector    采集回调（collector(days)->dict；让模型能自己把数据采回来）
 
 发现失败不会让整个程序起不来：单个模块 import 报错只跳过它并打一行日志。
 这样答辩现场加一个新工具，最坏情况是「那个工具没出现」，而不是「整个应用白屏」。
@@ -47,7 +48,7 @@ from .base import Tool
 # 这两个是框架自身的模块，不是工具
 _SKIP = {"base", "registry"}
 
-DEPS = ("llm", "workspace", "default_path")
+DEPS = ("llm", "workspace", "default_path", "collector")
 
 # 子模块里的 __path__ 不可用，扫目录得自己算
 _HERE = os.path.dirname(os.path.abspath(__file__))

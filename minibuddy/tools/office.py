@@ -3,6 +3,7 @@ import os
 import json
 import datetime
 from .base import Tool
+from .make_visuals import norm_plan
 
 try:
     from sandbox import check as _sandbox_check
@@ -114,8 +115,8 @@ class CreateSummary(Tool):
             psych or "（暂无）",
             "\n## 破壁方案\n",
         ]
-        for i, p in enumerate(plan, 1):
-            lines.append(f"{i}. {p}")
+        for i, p in enumerate(norm_plan(plan), 1):
+            lines.append(f"{i}. {p['action']}" + (f"（{p['why']}）" if p["why"] else ""))
         lines.append("\n## 推荐资源\n")
         for r in resources:
             lines.append(f"- **{r.get('who', '')}**：{r.get('what', '')}（{r.get('where', '')}）")

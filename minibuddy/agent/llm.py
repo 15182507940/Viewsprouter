@@ -5,10 +5,17 @@
 import os
 import json
 
-try:
+
+def _openai_class():
+    """按需导入 openai。
+
+    为什么不在模块顶层导入：openai 的 types 树有上千个子模块，单独导入就要
+    0.88 秒 —— 占 app.py 全部启动导入耗时（1.31 秒）的 67%。而只有真要建
+    客户端时才需要它，MOCK 模式、只读工具、界面刷新一律用不上。
+    把它挪到函数里，就只在「真正要连大模型」的那一次付这笔钱。
+    """
     from openai import OpenAI
-except ImportError:
-    OpenAI = None
+    return OpenAI
 
 
 class LLM:
@@ -16,7 +23,9 @@ class LLM:
         self.mock = mock
         self.model = model or "deepseek-chat"
         if not mock:
-            if OpenAI is None:
+            try:
+                OpenAI = _openai_class()
+            except ImportError:
                 raise RuntimeError("openai 包未安装，请 pip install openai 或启用 MOCK_MODE")
             self.client = OpenAI(
                 api_key=api_key or os.getenv("DEEPSEEK_API_KEY"),
