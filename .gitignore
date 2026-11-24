@@ -48,6 +48,9 @@ _exe_build/*.log
 *.key
 *.pem
 minibuddy/workspace/agent_session.json
+minibuddy/workspace/sessions/
+minibuddy/workspace/*_history.json
+minibuddy/workspace/feedback.json
 !minibuddy/workspace/keyword_cache.seed.json
 
 # ===== 历史归档（同步到团队仓库时尤其不能带） =====

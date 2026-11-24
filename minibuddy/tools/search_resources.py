@@ -52,6 +52,75 @@ def _no_douyin(pool):
     return clean
 
 
+# 用户提问里的「具体名词」：报告第五节的回答不能只说「已并入方案」，
+# 要拿这个词真去 B站 搜一遍，把真视频链接摆出来。
+# 只认动词后面的名词，避免把「我想多了解一些信息」里的「信息」当主题去搜。
+# 两种句式都要认：
+#   「想多了解一些北邮相关的信息」→ 动词 + 名词 + 相关/的
+#   「想了解有关 ai 制作游戏的知识」→ 「有关 X 的知识」，X 里常带英文/空格
+# 2026-11-24 修：旧版只认第一种，「帮我看看我的B站记录，我像了解有关ai制作游戏的知识」
+# 会把「我的B站记录」当成主题（匹配到「看看」），真去搜这个词当然一条都没有，
+# 用户就看到「没搜到合格视频」——不是没接上，是抽错了词。
+_TOPIC_RE = re.compile(
+    r"(?:了解|知晓|知道|搜|搜一下|找|查找|推荐|关注|学习|看看|看一下|研究)"
+    r"(?:一些|一下|一点|更多|多)?"
+    r"([\u4e00-\u9fa5A-Za-z0-9\s]{2,16}?)"
+    r"(?=相关|方面|的|信息|资料|视频|内容|消息|知识|有哪些|怎么样|[，。？！?,、]|$)"
+)
+_RELATED_RE = re.compile(
+    r"(?:有关|关于|关于说|有关说)\s*([\u4e00-\u9fa5A-Za-z0-9\s]{2,16}?)"
+    r"(?=的?\s*(?:知识|信息|资料|内容|视频|教程|方向)|[，。？！?,、]|$)"
+)
+_TOPIC_STOP = {
+    "信息", "资料", "视频", "内容", "消息", "数据", "报告", "情况",
+    "东西", "这个", "这些", "那些", "一些", "更多", "一下", "相关", "方面",
+    "我的", "你的", "什么", "怎么", "怎样", "有没有", "相关的内容",
+    "几个博主", "博主", "up主", "UP主", "老师", "老师好", "作品", "东西", "方向",
+    "b站记录", "B站记录", "我的b站记录", "我的B站记录", "观看记录", "我的观看记录",
+    "b站", "B站", "我的b站", "记录", "知识", "有关", "关于",
+}
+# 只含这些字的一律不是主题（「我的」「看看」「一下」之类）
+_NOUN_NOISE = re.compile(r"^[\s的了和在把我你他她它这那某个是有所很就都也还而及与]+$")
+
+
+def _clean_topic(t):
+    t = re.sub(r"\s+", "", str(t or "")).strip("的了和在把")
+    if _NOUN_NOISE.match(t):
+        return ""
+    if len(t) < 2 or len(t) > 16 or t in _TOPIC_STOP:
+        return ""
+    # 「我的B站记录」这类元话题（在说数据本身，不是在说兴趣）也要挡掉
+    if any(x in t for x in ("我的B站", "我的b站", "观看记录", "B站记录", "b站记录")):
+        return ""
+    return t
+
+
+def question_topics(asks):
+    """从用户诉求里抽出可以直接拿去搜索的名词，返回 [(原问题, 主题)]。
+
+    一条问题最多给一个主题：先找「有关 X 的知识」这种最明确的结构，
+    再退回「想了解 X」。两者都抽不到才放弃，绝不用「我的B站记录」这种
+    元话题去搜——搜不到还会让用户以为功能没接上。
+    """
+    out = []
+    for a in asks or []:
+        q = str(a).strip()
+        if not q:
+            continue
+        topic = ""
+        for rx in (_RELATED_RE, _TOPIC_RE):
+            for m in rx.finditer(q):
+                got = _clean_topic(m.group(1))
+                if got:
+                    topic = got
+                    break
+            if topic:
+                break
+        if topic:
+            out.append((q, topic))
+    return out
+
+
 def attach_douyin(pool, dy_rows, kp):
     """把抖音候选按关键词挂回资源池对应栏；返回 (挂上条数, 丢掉条数)。
 
@@ -169,6 +238,9 @@ class SearchResources(Tool):
     name = "search_resources"
     display_name = "破壁方案"
     category = "生成"
+    # workspace/session_id 是 11-24 加的依赖。为了不让老脚本/测试桩/外部插件
+    # 只给 llm+default_path 时整套工具被 registry 跳过，这里仍声明老依赖，
+    # 新依赖从参数里取，缺失时退回 default（反馈文件读不到 = 无反馈，行为等同改动前）。
     needs = ("llm", "default_path")
     description = ("按用户缺的方向去 B站 真搜博主和视频（带真实链接、时长、播放量），"
                    "再配 4 条本周动作与 3 条判断标准。资源不是生成的，模型只负责挑选和解释")
@@ -176,14 +248,19 @@ class SearchResources(Tool):
         "metrics": {"type": "object", "description": "五项指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
+        "asks": {"type": "array", "description": "用户在检测前提出的问题/要求；会按问题里的具体名词真搜一批视频，供报告的「回应你的问题」引用。可不传，后端会自动带上"},
+        "dialog": {"type": "array", "description": "检测前的对话记录 [{role,content}]，用于让破壁动作贴着用户自己说过的话写。可不传，后端会自动带上"},
     }
 
-    def __init__(self, llm=None, default_path=None):
+    def __init__(self, llm=None, default_path=None, workspace=None, session_id=None):
         self.llm = llm
         # 模型不传 path 时用它兜底：没有原始记录，方案会退化成「多接触新东西」这种空话
         self.default_path = default_path
+        # 【反馈闭环】按会话读「有用/没用」，只影响排序，不动候选来源
+        self.workspace = workspace
+        self.session_id = session_id
 
-    def run(self, metrics=None, identity="", path="", **_):
+    def run(self, metrics=None, identity="", path="", asks=None, dialog=None, **_):
         metrics = metrics or {}
         path = (path or "").strip()
         if not path or not os.path.exists(path):
@@ -235,7 +312,8 @@ class SearchResources(Tool):
             # ② 模型只在真实候选里挑选并解释；挑不出来就用规则排序（仍然是真数据）
             if self.llm and not getattr(self.llm, "mock", False):
                 for attempt in range(2):
-                    got = self._llm_plan(metrics, identity, ev, real, strict=(attempt > 0))
+                    got = self._llm_plan(metrics, identity, ev, real,
+                                         strict=(attempt > 0), dialog=dialog)
                     if got:
                         plan, check, method = got
                         source = f"{head} + 模型排布动作"
@@ -321,16 +399,78 @@ class SearchResources(Tool):
         # 再拦一道，保证池子里不出现抖音栏与抖音条目。
         if not ENABLE_DOUYIN:
             pool = _no_douyin(pool)
+        # 【反馈闭环】把用户上次点的「有用/没用」作用到排序：有用靠前、没用靠后。
+        # 只在出口重排，不删条目、不改来源，报告里仍能核对每条是真搜还是补位库。
+        votes = {}
+        try:
+            from . import resource_feedback as _RF
+            votes = _RF.load(self.workspace, self.session_id)
+            pool = _RF.apply(pool, votes)
+            if votes:
+                print(f"[资源] 按本会话反馈重排：{len(votes)} 条投票")
+        except Exception as e:
+            print(f"[资源] 反馈读取失败（不影响报告）：{type(e).__name__}: {e}")
+        # ③ 用户问到的具体东西（「北邮」「考研」…）单独真搜一次。
+        #    前面的 hunt()/pool 是按「破茧方向」搜的，用户的问题不一定在里面；
+        #    不补这一路，报告的「回应你的问题」只能回一句「已并入方案」。
+        question_hits = []
+        for q, topic in question_topics(asks):
+            try:
+                # 交给模型自己改写搜索词、自己判断相关性；规则只在 MOCK/异常时兜底
+                vids = hunt_mod.topic_hits(topic, llm=self.llm, question=q)
+            except Exception as e:
+                print(f"[资源] 问题主题「{topic}」检索失败：{type(e).__name__}: {e}")
+                vids = []
+            # 试过的搜索词要带出来：没结果时报告得说清楚试了什么，
+            # 而不是只甩一句「没搜到」让用户觉得软件很蠢。
+            tried = []
+            try:
+                tried = hunt_mod._fallback_queries(topic)
+            except Exception:
+                tried = [topic]
+            question_hits.append({
+                "q": q, "topic": topic, "videos": vids, "tried": tried,
+                "offline": bool((diag or {}).get("offline")),
+            })
+            print(f"[资源] 问题「{topic[:12]}」：搜到 {len(vids)} 条真视频")
+            # 【个性化优先】把这条真搜结果直接做成资源池的第一栏：
+            # 用户点名想了解的东西，不能只躺在第五节的链接块里，
+            # 资源池（用户实际会翻的那节）也得第一个就看到它。
+            # 条目沿用 keyword_pool 的同形结构，渲染层的来源徽标照常工作。
+            if vids:
+                group = {"label": topic, "gate": topic, "group": "你的问题",
+                         "anchor": True, "keyword": True, "hit": True,
+                         "personal": True, "items": []}
+                for v in vids[:4]:
+                    bvid = str(v.get("url") or "").split("/")[-1]
+                    group["items"].append({
+                        "who": v.get("author") or "",
+                        "mid": v.get("mid") or "",
+                        "space": v.get("space") or "",
+                        "fans_text": "",
+                        "proof": "你点名想了解的",
+                        "seed": False, "keyword": True, "personal": True,
+                        "video": {
+                            "title": v.get("title") or "",
+                            "url": v.get("url") or "",
+                            "duration": v.get("duration") or "",
+                            "play_text": v.get("play_text") or "",
+                            "bvid": bvid,
+                        },
+                    })
+                pool.insert(0, group)
+
         pool_n = sum(len(g["items"]) for g in (pool or []))
         return {
             "ok": True,
             "summary": f"{source}：{len(real)} 位博主"
                        + (f"（另备选 {len(extras)} 位）" if extras else "")
                        + (f"，资源池 {pool_n} 条 / {len(pool)} 组关键词" if pool else "")
-                       + f" + {len(plan)} 条动作",
+                       + f" + {len(plan)} 条动作"
+                       + (f"；按提问另搜 {sum(len(h['videos']) for h in question_hits)} 条" if question_hits else ""),
             "data": {"resources": resources, "plan": plan, "check": check,
                      "method": method, "source": source, "pool": pool,
-                     "hot": hot, "fresh": fresh,
+                     "hot": hot, "fresh": fresh, "question_hits": question_hits,
                      "hunt": {"directions": (diag or {}).get("directions", []),
                               "offline": (diag or {}).get("offline", False),
                               "fetched": len(real), "douyin": dy_diag}},
@@ -704,7 +844,7 @@ class SearchResources(Tool):
         }
 
     # ---------- 动作生成（资源为真，模型只负责排布） ----------
-    def _llm_plan(self, m, identity, ev, real, strict=False):
+    def _llm_plan(self, m, identity, ev, real, strict=False, dialog=None):
         """拿着已抓到的真实资源，让模型写 4 条动作。
 
         与旧版的区别：模型不再产出资源，只产动作。所以「编一个 UP 主名字」这条路被堵死了。
@@ -714,10 +854,13 @@ class SearchResources(Tool):
             s = r["sample"]
             lines.append(f"{i}. {r['who']}（{r['direction']}）：《{s['title']}》"
                          f"，{s['duration']}，{s['play'] // 10000} 万播放。{r['reason']}")
+        from .dialog_brief import brief as _brief
+        talk = _brief(dialog)
         facts = ev_mod.to_prompt(ev)
-        strict_note = ("\n上一次输出没通过检查：可能是引用了不存在的标题，"
-                       "或四条动作没有一条落到上面的真实视频上。"
-                       "这次只许引用这 3 条视频的标题。\n" if strict else "")
+        strict_note = ("\n上一次输出没通过检查：可能是引用了不存在的标题、"
+                       "四条动作没有一条落到真实视频上，或没接住用户对话里明确说的要求。"
+                       "这次只许引用这 3 条视频的标题，并且至少一条要接住用户的原话。\n"
+                       if strict else "")
         try:
             resp = self.llm.chat([
                 {"role": "system", "content": (
@@ -732,7 +875,10 @@ class SearchResources(Tool):
                     "4. 至少两条要带上用户自己的数字（多少条、几点、连着几条），"
                     "数字只能来自下面的事实；\n"
                     "5. 除了清单里的 3 个标题和事实里他自己的标题，不许出现任何新的《》书名号内容；\n"
-                    "6. 不要写「多接触」「拓宽视野」「信息茧房」「坚持下去」这类词。\n\n"
+                    "6. 不要写「多接触」「拓宽视野」「信息茧房」「坚持下去」这类词；\n"
+                    "7. 用户在对话里点名想了解的东西（如「北邮」「考研」），至少一条动作要接住它："
+                    "原话里的关键词要点名，行动仍必须落到清单里的真视频上。"
+                    "用户没在对话里提要求时，这条作废。\n\n"
                     "check（1 条，20-35 字）：这周怎么判断有没有用，给一个看得见的信号。\n"
                     "method（3 条，各不超过 30 字）：判断「一条内容值不值得花这 20 分钟」的通用问题，"
                     "不带数字。\n\n"
@@ -742,8 +888,9 @@ class SearchResources(Tool):
                 )},
                 {"role": "user", "content": (
                     f"用户自述：{identity or '（未填写）'}\n\n"
-                    f"真实记录事实：\n{facts}\n\n"
-                    f"这次真搜到的 3 条资源（只能引用这些）：\n" + "\n".join(lines)
+                    + (f"{talk}\n\n" if talk else "")
+                    + f"真实记录事实：\n{facts}\n\n"
+                    + f"这次真搜到的 3 条资源（只能引用这些）：\n" + "\n".join(lines)
                 )},
             ], temperature=0.8)
             data = self._parse_json(resp.get("content") or "")
@@ -758,7 +905,9 @@ class SearchResources(Tool):
             check = str(data.get("check") or "").strip()
             if len(plan) < 3:
                 return None
-            if any(len(p) > 60 for p in plan):
+            # 允许稍长一点：11-24 起要求动作点名用户对话里的具体诉求（如「北邮」），
+            # 60 字太紧会让模型为了塞进这个词反复超长，结果退回规则版丢掉个性化。
+            if any(len(p) > 72 for p in plan):
                 print("[方案] 动作超长，退回重写")
                 return None
             if not self._plan_ok(plan, ev, real):
@@ -768,6 +917,14 @@ class SearchResources(Tool):
             if not self._refs_ok(plan, real):
                 print("[方案] 四条动作里没有一条落到真实视频上，退回重写")
                 return None
+            # 【个性化硬校验】用户明说想了解的东西，方案里必须点名。
+            # 不能只靠 prompt 要求——模型很容易又写成通用的「少刷+看长片」。
+            if talk:
+                from .dialog_brief import user_lines
+                topics = [t for _, t in question_topics(user_lines(dialog, limit=6))]
+                if topics and not any(t in " ".join(plan) for t in topics):
+                    print(f"[方案] 动作没接住用户对话里的主题 {topics}，退回重写")
+                    return None
             if not self._platform_ok([], plan + method, ev):
                 return None
             if not self._claim_ok([], plan, ev):

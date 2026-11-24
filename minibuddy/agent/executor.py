@@ -47,6 +47,10 @@ class Executor:
         args = dict(args or {})
         if name == "search_resources":
             self._last_resource_data = {}
+            # 【提问→搜索】用户问的具体东西（「北邮」等）也要真搜一遍，
+            # 否则报告的「回应你的问题」只能说「已并入方案」，没有能点开的链接。
+            if not args.get("asks") and self._live_asks:
+                args["asks"] = self._live_asks
             # 【侦察员→搜索】把侦察方向拼进 identity，模型即使没手抄也能用上。
             # 侦察员说「该往哪破」，搜索工具照这个方向找——两个角色真正接上。
             if self._live_scout:
@@ -55,16 +59,18 @@ class Executor:
                 if "侦察员建议" not in ident:
                     args["identity"] = (ident + hint) if ident else hint.lstrip("；")
         if name == "make_report" and self._last_resource_data:
-            for key in ("pool", "hot", "fresh"):
+            for key in ("pool", "hot", "fresh", "question_hits"):
                 if not args.get(key) and self._last_resource_data.get(key):
                     args[key] = self._last_resource_data[key]
         # 【对话关联兜底】模型不会主动传 dialog/asks（工具参数表里也标了「可不传」），
-        # 这里用本次任务启动时注入的值补齐，保证报告的「回应专章」拿到真实对话。
-        if name == "make_report":
+        # 这里用本次任务启动时注入的值补齐。
+        # 不只是报告的「回应专章」：画像和破壁资源也要看到用户前几轮说了什么，
+        # 否则「我想多了解北邮」只在第五节被接住，茧型诊断和方案还是通用模板。
+        if name in ("profile_psych", "search_resources", "make_report"):
             if not args.get("dialog") and self._live_dialog:
                 args["dialog"] = self._live_dialog
-            if not args.get("asks") and self._live_asks:
-                args["asks"] = self._live_asks
+        if name == "make_report" and not args.get("asks") and self._live_asks:
+            args["asks"] = self._live_asks
 
         ask = None
         try:

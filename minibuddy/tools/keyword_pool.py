@@ -31,6 +31,11 @@ except ImportError:                       # 被当独立脚本跑时
 SEED_NAME = "keyword_cache.seed.json"
 MIN_PLAY = 30000                          # 关键词栏的播放地板（比学科栏低一档）
 PER_CARD = 2                              # 每个关键词 2 条代表作
+# 2026-11-24：用户反馈「没根据推的资源太多、纯文字太长」。
+# 原来 8 类 × 3 组 = 20+ 栏、40+ 条，大半来自随包补位库，看着多其实没针对性。
+# 收到 12 组（每类最多 1 组熟词 + 1 组没碰过的词），把篇幅让给用户点名主题的
+# 真搜结果和本轮现场抓到的内容。仍保持 8 大类都出现，不牺牲覆盖。
+MAX_GROUP_PER_CATEGORY = 2
 _KB = {"data": None}
 
 # 标题里带关键词、但明显是整活 / 二创 / 蹭词的语境：直接不收。
@@ -249,8 +254,13 @@ def seed_rows(word, group, limit=PER_CARD, used=None):
 
 
 # ---------------------------------------------------------------- 组装
-def build(ev=None, per_group=3, per_card=PER_CARD):
-    """返回资源池分组（按关键词），每一栏的每条都直接对得上栏名那个词。"""
+def build(ev=None, per_group=None, per_card=PER_CARD):
+    """返回资源池分组（按关键词），每一栏的每条都直接对得上栏名那个词。
+
+    per_group 默认 MAX_GROUP_PER_CATEGORY（2），比旧版 3 少一栏/类；
+    老脚本显式传 3 时仍按 3 走，行为不变。
+    """
+    per_group = MAX_GROUP_PER_CATEGORY if per_group is None else per_group
     cs = cards(ev, per_group=per_group)
     used, pool = set(), []
     for c in cs:

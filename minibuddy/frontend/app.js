@@ -691,6 +691,11 @@
     };
     _alivePing();
     setInterval(_alivePing, 4000);
+    // 页面从后台切回时立刻补一次心跳：浏览器会把后台标签页的 setInterval
+    // 节流甚至冻结，回到前台先报一声，后端就能马上确认「页面还活着」。
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") _alivePing();
+    });
     window.addEventListener("pagehide", () => {
       navigator.sendBeacon(API + "/api/shutdown?ts=" + Date.now());
     });
@@ -3055,6 +3060,7 @@
       el.historyList.appendChild(b);
     });
     if (el.historyCount) el.historyCount.textContent = "共 " + historyItems.length + " 份";
+    bindReportContextMenu(el.historyList, ".history-item");
   }
 
   // 左栏历史会话列表：把 /api/reports 的条目按今天/昨天/近7天/更早分组渲染。
@@ -3114,6 +3120,74 @@
         wrap.appendChild(b);
       });
       box.appendChild(wrap);
+    });
+    bindReportContextMenu(box, ".rail-conv");
+  }
+
+  /* 历史条目右键菜单：删除单份报告。
+     两处列表（左栏 railSessions / 手动模式 historyList）共用同一个菜单，
+     只创建一个 DOM，跟随鼠标定位；点别的处或按 Esc 收起。 */
+  let ctxTargetRid = "";
+  let ctxMenu = null;
+  function ensureCtxMenu() {
+    if (ctxMenu) return ctxMenu;
+    ctxMenu = document.createElement("div");
+    ctxMenu.className = "report-ctx-menu";
+    ctxMenu.hidden = true;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "report-ctx-del";
+    del.textContent = "删除这条记录";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const rid = ctxTargetRid;
+      ctxMenu.hidden = true;
+      if (!rid || !ONLINE) return;
+      if (!window.confirm("删除这份报告？删掉后无法恢复。")) return;
+      try {
+        const r = await fetch(API + "/api/report/" + encodeURIComponent(rid) +
+                              (agentSessionId ? "?session_id=" + encodeURIComponent(agentSessionId) : ""),
+                              { method: "DELETE" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error((d && d.error) || "删除失败");
+        // 删的是当前正在看的报告 → 清空右栏，别留一个加载不出来的 iframe
+        if (rid === lastReportId) {
+          lastReportId = "";
+          try { localStorage.removeItem("mw_last_report"); } catch (_) {}
+          if (el.reportArea) el.reportArea.innerHTML = "";
+          [el.downloadBtn, el.downloadWordBtn, el.expandReportBtn, el.openReportBtn]
+            .forEach((b) => { if (b) b.disabled = true; });
+        }
+        pushMsg("agent", "已删除报告 " + rid + "。");
+        await loadReportHistory(lastReportId || "");
+      } catch (err) {
+        pushMsg("agent", "删除失败：" + (err && err.message ? err.message : err));
+      }
+    });
+    ctxMenu.appendChild(del);
+    document.body.appendChild(ctxMenu);
+    document.addEventListener("click", () => { ctxMenu.hidden = true; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") ctxMenu.hidden = true; });
+    window.addEventListener("resize", () => { ctxMenu.hidden = true; });
+    return ctxMenu;
+  }
+  function bindReportContextMenu(container, selector) {
+    if (!container || container.dataset.ctxBound) return;
+    container.dataset.ctxBound = "1";
+    container.addEventListener("contextmenu", (e) => {
+      const item = e.target.closest(selector);
+      if (!item || !ONLINE) return;
+      const rid = item.dataset.rid || "";
+      if (!rid) return;
+      e.preventDefault();
+      ctxTargetRid = rid;
+      const m = ensureCtxMenu();
+      m.hidden = false;
+      // 贴着鼠标放，但不越出窗口
+      const pad = 8;
+      const w = m.offsetWidth || 140, h = m.offsetHeight || 40;
+      m.style.left = Math.min(e.clientX + 4, window.innerWidth - w - pad) + "px";
+      m.style.top = Math.min(e.clientY + 4, window.innerHeight - h - pad) + "px";
     });
   }
 

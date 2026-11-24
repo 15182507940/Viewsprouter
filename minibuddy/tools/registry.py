@@ -27,7 +27,9 @@
     llm          模型客户端（需要让模型二次加工的工具）
     workspace    工作区目录（要落文件的工具）
     default_path 本次任务的数据文件（读数据的工具；模型瞎猜路径时兜底）
-    collector    采集回调（collector(days)->dict；让模型能自己把数据采回来）
+    collector        B站采集回调（collector(days)->dict）
+    douyin_collector 抖音采集回调（同样的签名，B站/抖音走同一形状的自动化链路）
+    session_id      当前对话 id（11-24 加：报告历史与资源反馈按对话隔离；不传=default，老行为不变）
 
 发现失败不会让整个程序起不来：单个模块 import 报错只跳过它并打一行日志。
 这样答辩现场加一个新工具，最坏情况是「那个工具没出现」，而不是「整个应用白屏」。
@@ -48,7 +50,12 @@ from .base import Tool
 # 这两个是框架自身的模块，不是工具
 _SKIP = {"base", "registry"}
 
-DEPS = ("llm", "workspace", "default_path", "collector")
+DEPS = ("llm", "workspace", "default_path", "collector", "douyin_collector",
+        "session_id")
+
+# 可选依赖：有就注入，没有也不跳过工具。
+# 用来给老工具加新能力而不破坏老脚本 / 测试桩 / 外部插件的旧签名。
+OPTIONAL_DEPS = ("session_id", "workspace")
 
 # 子模块里的 __path__ 不可用，扫目录得自己算
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -186,7 +193,18 @@ def build(deps):
             print(f"[工具发现] 跳过 {cls.__name__}（{module}）：缺少依赖 {missing}")
             continue
         try:
-            inst = cls(**{k: deps[k] for k in need})
+            kwargs = {k: deps[k] for k in need}
+            # 类构造器显式支持的可选依赖：有就给，没有就保持类自己的默认值。
+            for k in OPTIONAL_DEPS:
+                if k in deps and k not in kwargs:
+                    try:
+                        import inspect
+                        params = inspect.signature(cls.__init__).parameters
+                        if k in params:
+                            kwargs[k] = deps[k]
+                    except (TypeError, ValueError):
+                        pass
+            inst = cls(**kwargs)
         except Exception as e:
             print(f"[工具发现] 跳过 {cls.__name__}（{module}）：实例化失败 {type(e).__name__}: {e}")
             continue

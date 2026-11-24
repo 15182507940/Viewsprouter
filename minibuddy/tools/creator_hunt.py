@@ -458,6 +458,158 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
     return got
 
 
+def _fallback_queries(topic):
+    """模型不可用时的兜底搜索词：只做最保守的拆词，不装聪明。"""
+    out = [topic]
+    if len(topic) >= 5:
+        out += [topic.replace("制作", "做"), topic.replace("制作游戏", "游戏制作")]
+    # 英文混排（ai做游戏）补大写写法
+    if "ai" in topic.lower():
+        out += [re.sub("ai", "AI", topic, flags=re.I)]
+    return list(dict.fromkeys(x for x in out if x))
+
+
+def _row(v):
+    """只做字段搬运：链接/bvid 全部来自真实搜索结果，绝不拼造。"""
+    return {
+        "title": v.get("title", ""),
+        "author": v.get("author", ""),
+        "mid": str(v.get("mid") or ""),
+        "url": f"https://www.bilibili.com/video/{v.get('bvid', '')}",
+        "space": (f"https://space.bilibili.com/{v['mid']}" if v.get("mid") else ""),
+        "duration": v.get("duration", ""),
+        "minutes": round(int(v.get("sec") or 0) / 60),
+        "play": int(v.get("play") or 0),
+        "play_text": _wan(v.get("play")),
+        "pubdate": int(v.get("pubdate") or 0),
+        "age_text": _age_text(v.get("pubdate")),
+    }
+
+
+def topic_hits(topic, limit=3, llm=None, question=""):
+    """按用户想了解的东西真搜 B站。
+
+    2026-11-24 改成「模型主导」：
+      · 搜索词不再写死——有模型时让它把口语（「ai做游戏」）改写成多个
+        B站 上真会用的说法（「AI 做游戏 教程」「AI 生成游戏素材」…）；
+      · 相关性也不写死——把搜到的真实候选交给模型挑哪些真的在回答用户的问题；
+      · 规则只守住一条底线：模型只能从真实搜索结果里选下标，不能写名字和链接。
+        MOCK / 断网 / 模型异常时退回原来的保守拆词 + 标题匹配，行为可解释。
+    """
+    import json as _json
+    topic = str(topic or "").strip()[:24]
+    if not topic:
+        return []
+    use_llm = bool(llm and not getattr(llm, "mock", False))
+
+    # ① 搜索词：模型改写成多个说法，规则版兜底
+    queries = _fallback_queries(topic)
+    if use_llm:
+        try:
+            resp = llm.chat([
+                {"role": "system", "content": (
+                    "用户想在 B站 了解某样东西。把他的口语说法改写成 2-4 个"
+                    "B站 上真会用的搜索词：包含同义说法、常见搭配、教程/入门等后缀，"
+                    "中英文都试。只输出 JSON：{\"queries\":[\"...\",\"...\"]}。"
+                    "不要解释，不要编内容。")},
+                {"role": "user", "content": f"用户原话：{question or topic}\n关键词：{topic}"},
+            ], temperature=0.6)
+            data = _json.loads((resp.get("content") or "{}").strip())
+            got = [str(x).strip()[:24] for x in (data.get("queries") or []) if str(x).strip()]
+            if got:
+                queries = list(dict.fromkeys(got + queries))[:6]
+        except Exception as e:
+            print(f"[主题搜索] 搜索词改写失败，用兜底：{type(e).__name__}")
+
+    # ② 真搜：每个词都走公开搜索接口，候选全部真实
+    cands = []
+    for q in queries:
+        for order in ("stow", "click"):
+            for v in search_videos(q, order=order, page=1, min_sec=60):
+                if v.get("bvid") and v["bvid"] not in {x.get("bvid") for x in cands}:
+                    cands.append(v)
+            if len(cands) >= max(12, limit * 4):
+                break
+        if len(cands) >= max(12, limit * 4):
+            break
+    if not cands:
+        return []
+
+    # ③ 相关性：模型按用户原话挑，只能选下标；规则版退回标题匹配
+    picked_idx = []
+    if use_llm:
+        try:
+            rows = [f'{i}. 《{v.get("title", "")}》 UP:{v.get("author", "")} '
+                    f'{v.get("duration", "")} {_wan(v.get("play"))}播放'
+                    for i, v in enumerate(cands[:20])]
+            resp = llm.chat([
+                {"role": "system", "content": (
+                    "下面是 B站 真实搜索结果。用户想知道某样东西，请挑出**真的能帮他了解**的，"
+                    "只输出 JSON：{\"picks\":[0,2,5]}。\n"
+                    "标准：标题/UP 主确实在讲这个主题；标题带这个词但讲别的（开箱、整活、"
+                    "蹭热点）不要；宁可少挑也别硬凑。最多挑 "
+                    f"{limit} 个下标，只能填下面出现过的数字，不要写标题和链接。")},
+                {"role": "user", "content": (
+                    f"用户想了解：{question or topic}\n\n候选：\n" + "\n".join(rows))},
+            ], temperature=0.2)
+            data = _json.loads((resp.get("content") or "{}").strip())
+            for i in (data.get("picks") or []):
+                i = int(i)
+                if 0 <= i < len(cands) and i not in picked_idx:
+                    picked_idx.append(i)
+                if len(picked_idx) >= limit:
+                    break
+        except Exception as e:
+            print(f"[主题搜索] 相关性判断失败，用标题兜底：{type(e).__name__}")
+    if not picked_idx:
+        # 规则兜底：标题含任一搜索词的一部分就算相关（比旧版全等宽松），
+        # 但教程/讲解类优先——没有模型时也要尽量不把整活片摆到第一。
+        keys = [q.lower() for q in queries]
+        # 学校简称/全称互认：只搜「北邮」时，标题写「北京邮电大学」也算命中
+        alias_map = {"北邮": "北京邮电大学", "北理工": "北京理工大学",
+                     "北京邮电大学": "北邮", "北京理工大学": "北理工"}
+        for k in list(keys):
+            if k in alias_map:
+                keys.append(alias_map[k].lower())
+        # 超短口语词（ai做游戏）拆成实词片段再匹配，避免「AI 做的游戏」被整词挡掉
+        for k in list(keys):
+            if len(k) >= 4:
+                keys += [seg for seg in re.split(r"[^\w\u4e00-\u9fa5]+", k) if len(seg) >= 2]
+                if "ai" in k:
+                    keys += [seg for seg in ("做", "游戏", "制作", "教程") if seg in k]
+        good = ("教程", "讲解", "解析", "入门", "课程", "科普", "原理",
+                "考研", "专业", "讲座", "分享", "大学", "学院")
+        ranked = []
+        for i, v in enumerate(cands):
+            t = str(v.get("title", "")).lower()
+            if not any(k in t for k in keys):
+                continue
+            s = sum(2 for m in good if m in t)
+            if "北京邮电大学" in t or "北京理工大学" in t:
+                s += 4
+            ranked.append((s, i))
+        ranked.sort(key=lambda x: (-x[0], x[1]))
+        picked_idx = [i for _, i in ranked[:limit]]
+    return [_row(cands[i]) for i in picked_idx[:limit]]
+
+
+def _age_text(pub):
+    try:
+        pub = int(pub or 0)
+    except (TypeError, ValueError):
+        return ""
+    if pub <= 0:
+        return ""
+    days = max(0, (int(time.time()) - pub) // 86400)
+    if days == 0:
+        return "今天发布"
+    if days < 30:
+        return f"{days} 天前发布"
+    if days < 365:
+        return f"{max(1, days // 30)} 个月前发布"
+    return f"{days // 365} 年前发布"
+
+
 def search_wide(keyword, pages=(1, 2), tids=None, fresh=True, min_sec=None):
     """一个关键词，收藏（质量）+ 最新发布（新鲜）各取一半。
 

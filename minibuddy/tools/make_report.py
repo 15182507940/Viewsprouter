@@ -24,6 +24,53 @@ from .make_visuals import (TOKENS, icon, viz_section, poster_html,
 
 # 资源池的距离筛选：报告是落盘的静态 HTML，筛选只用内联脚本改 hidden，
 # 不依赖接口、不依赖刷新。页尾模板是 f-string，脚本必须放在常量里。
+# 资源反馈：报告同源挂在 /api/artifact/ 下，fetch 相对路径即可命中后端；
+# 直接双击本地 html 打开时接口不存在，脚本安静退出、按钮隐藏，不留死按钮。
+FEEDBACK_JS = """
+(function(){
+  var boxes = document.querySelectorAll(".fb[data-key]");
+  if (!boxes.length) return;
+  // 会话 id 从当前地址反查：报告卡片下方有历史入口，但更稳的是从
+  // 打开报告的父页面 message；取不到时用 default（老行为，不会报错）。
+  var sid = "";
+  try {
+    var m = location.search.match(/[?&]session_id=([^&]+)/);
+    if (m) sid = decodeURIComponent(m[1]);
+  } catch(e){}
+  var api = (location.origin || "") + "/api/resource-feedback";
+  function paint(){
+    fetch(api + "?session_id=" + encodeURIComponent(sid), {cache:"no-store"})
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        var votes = (d && d.votes) || {};
+        boxes.forEach(function(b){
+          var k = b.getAttribute("data-key");
+          var v = votes[k] || "";
+          b.querySelectorAll("button").forEach(function(btn){
+            btn.classList.toggle("on", btn.getAttribute("data-v") === v);
+          });
+          var li = b.closest(".pool-li");
+          if (li) li.classList.toggle("fb-down", v === "down");
+        });
+      }).catch(function(){ /* 本地打开/离线：保持按钮可用但不上色 */ });
+  }
+  boxes.forEach(function(b){
+    b.querySelectorAll("button").forEach(function(btn){
+      btn.addEventListener("click", function(e){
+        e.preventDefault(); e.stopPropagation();
+        var k = b.getAttribute("data-key"), v = btn.getAttribute("data-v");
+        fetch(api, {method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({key:k, vote:v, session_id:sid})})
+          .then(function(r){ return r.json(); })
+          .then(function(){ paint(); })
+          .catch(function(){ /* 离线时点一下也给出视觉反馈 */ btn.classList.toggle("on"); });
+      });
+    });
+  });
+  paint();
+})();
+"""
+
 ZONE_JS = """
 (function(){
   var bar = document.getElementById("zone-filter");
@@ -203,11 +250,10 @@ def _anchor_sentence(ev):
     if not p.get("valid"):
         return ("这次没读到能识别的标题，先按 8 大类把词摊开：每栏里的视频标题"
                 "都真的出现栏名那个词，不换方向、不借别处的内容凑数。")
-    return (f'你记录里最重的是「{p["top_group"]}」，占 {p["top_share"] * 100:.0f}%；'
-            f'8 个大类里 {p["blank"]} 类一次都没出现。所以这一轮把没碰过的'
-            '大类排在最前面——不是让你少看喜欢的，是让你多一个原来没有的入口。'
-            '每一栏仍然只放标题里真出现这个词的视频，不换方向、不跨领域、'
-            '不借别处内容凑数；看不进去就换下一栏。')
+    # 2026-11-24 压缩：这句在「数据切片」和「资源池」各出现一次，
+    # 原来 5 句 110 字。现在只留数字 + 一条排序理由，细节交给图与栏目标签。
+    return (f'最重的是「{p["top_group"]}」占 {p["top_share"] * 100:.0f}%，'
+            f'{p["blank"]} 类没碰过 → 下面先排没碰过的。每栏只放标题真含该词的视频。')
 
 
 def _branches(ev, pool):
@@ -231,6 +277,8 @@ class MakeReport(Tool):
     name = "make_report"
     display_name = "检测报告"
     category = "生成"
+    # 老脚本/测试桩只给 workspace+default_path 时也要能装配；
+    # session_id 缺失就当 default，行为与改动前一致。
     needs = ("workspace", "default_path")
     description = "把指标/茧型诊断/破壁方案拼装为单文件 HTML 检测报告，落盘到 workspace"
     parameters = {
@@ -243,12 +291,15 @@ class MakeReport(Tool):
         "pool": {"type": "array", "description": "资源池（按关键词分类的视频栏，来自 search_resources 的 pool 字段）"},
         "identity": {"type": "string", "description": "用户身份"},
         "asks": {"type": "array", "description": "用户在检测前对话里提出的问题/要求列表（报告会逐条回应）。可不传，后端会自动带上"},
+        "question_hits": {"type": "array", "description": "按提问里的具体主题真搜到的视频（search_resources 返回），用于在回应里给出能点开的链接。可不传，后端会自动带上"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于生成真实内容清单"},
     }
 
-    def __init__(self, workspace=None, default_path=None):
+    def __init__(self, workspace=None, default_path=None, session_id=None):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.workspace = workspace or os.path.join(here, "workspace")
+        # 历次体检档案按会话隔离；不传就是 default，老行为不变
+        self.session_id = session_id
         # 模型常常只传 metrics/psych 就调 make_report，不传 path。
         # 没有路径就画不出「你到底看了什么」，整份报告会退回成数字罗列，
         # 所以这里用本次任务的数据源兜底。
@@ -256,7 +307,7 @@ class MakeReport(Tool):
 
     def run(self, metrics=None, psych="", resources=None, plan=None, method=None,
             check="", identity="", path="", task_id="", pool=None, hot=None,
-            fresh=None, asks=None, dialog=None, **_):
+            fresh=None, asks=None, dialog=None, question_hits=None, **_):
         metrics = metrics or {}
         resources = resources or []
         # 模型两种给法都见过：字符串数组，或 [{"action":…, "why":…}]。
@@ -269,10 +320,19 @@ class MakeReport(Tool):
         ev = ev_mod.build(path, metrics) if path else {}
         # rid 要先算：报告头按钮和海报页脚都要写「同一份报告的 id」，不能各算各的时间戳。
         rid = task_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        # 【历次体检档案】先读本会话已有历史（不含本次），渲染进 HTML；
+        # 本次快照在报告写完后再追加，顺序反了会把自己也画进去。
+        try:
+            from . import report_history as RH
+            history = RH.load(self.workspace, self.session_id)
+        except Exception:
+            RH, history = None, []
         html, meta, poster = self._build_html(metrics, psych, resources, plan, method, check,
                                               identity, ev, pool=pool or [], hot=hot or [],
                                               fresh=fresh or [], rid=rid,
-                                              asks=asks, dialog=dialog)
+                                              asks=asks, dialog=dialog,
+                                              question_hits=question_hits,
+                                              history=history)
         # 目录沙箱：rid 可由 task_id 参数影响，三个派生文件名必须一起校验。
         # 以前这里直接 os.path.join，模型给个 "../../evil" 之类就会写到工作区外。
         try:
@@ -299,12 +359,24 @@ class MakeReport(Tool):
             CP.save(self.workspace, snap)
             # 对照卡插在「一眼看懂」之后：用户第一屏就能看到进度。
             card = CP.card_html(progress)
-            anchor = "<h4>二、你的五个健康分</h4>"
-            if card and anchor in html:
-                html = html.replace(anchor, card + "\n" + anchor, 1)
+            anchor2 = "<h4>二、你的五个健康分</h4>"
+            if card and anchor2 in html:
+                html = html.replace(anchor2, card + "\n" + anchor2, 1)
                 html = html.replace("</style>", CP.PROGRESS_CSS + "\n</style>", 1)
         except Exception as e:
             print(f"[破茧进度] 快照/卡片失败（报告本身不受影响）：{e}")
+
+        # 【历次体检档案】时间轴插在「一、一眼看懂」之前，CSS 与本段一起注入。
+        # 这里只渲染已有历史（本次还没写进去），和上面的前后对照卡并存、互不替换。
+        try:
+            from . import report_history as _RH
+            tl = _RH.timeline_html(history or [], cur_rid=rid)
+            anchor1 = "<h4>一、一眼看懂你的信息健康</h4>"
+            if tl and anchor1 in html:
+                html = html.replace(anchor1, tl + "\n" + anchor1, 1)
+                html = html.replace("</style>", _RH.CSS + "\n</style>", 1)
+        except Exception as e:
+            print(f"[历次档案] 时间轴渲染失败（报告本身不受影响）：{e}")
 
         tmp = path_out + ".tmp"
         last_err = None
@@ -323,6 +395,12 @@ class MakeReport(Tool):
                 meta["progress"] = progress
                 with open(meta_out, "w", encoding="utf-8") as f:
                     json.dump(meta, f, ensure_ascii=False, indent=1)
+                # 报告本体落盘成功后再记历史：失败的报告不进时间轴。
+                if RH is not None:
+                    RH.save(self.workspace, self.session_id,
+                            RH.snapshot(rid, metrics,
+                                        grade=meta.get("grade", ""),
+                                        score=meta.get("score", 0)))
                 last_err = None
                 break
             except PermissionError as e:
@@ -375,7 +453,8 @@ class MakeReport(Tool):
         }
 
     # ---------- 回应专章 ----------
-    def _asks_html(self, asks, dialog, ev, m, plan, resources, psych_parts, progress=None):
+    def _asks_html(self, asks, dialog, ev, m, plan, resources, psych_parts,
+                   progress=None, question_hits=None):
         """「回应你的问题」：按问题意图从本次真实证据里取数作答。
 
         旧版只有几条写死的关键词（时间/换/为什么…），用户问「我几点最容易刷进去」
@@ -518,19 +597,85 @@ class MakeReport(Tool):
                                "是不是这一块看腻了，往下看看破壁方案里换换口味的几条。")
             return out[:3]
 
+        # 提问里点名的东西（「北邮」这类）：真搜到的视频要放在回答正文里，
+        # 不能只说「看下面的资源池」——用户要的是能点开的链接。
+        hits = {}
+        hit_list = [h for h in (question_hits or []) if isinstance(h, dict)]
+        for h in hit_list:
+            if h.get("q"):
+                hits[str(h["q"]).strip()] = h
+
+        def _safe_url(u, prefix="https://www.bilibili.com/"):
+            u = str(u or "")
+            return u if u.startswith(prefix) else ""
+
+        def topic_block(q, idx):
+            h = hits.get(q)
+            if h is None and idx < len(hit_list):
+                h = hit_list[idx]
+            if not h:
+                return ""
+            topic = str(h.get("topic") or "").strip()[:16]
+            if not topic:
+                return ""
+            vids = [v for v in (h.get("videos") or []) if isinstance(v, dict)][:3]
+            src = "本轮联网检索" if not h.get("offline") else "随包真视频缓存（本次未联网）"
+            search_url = "https://search.bilibili.com/all?keyword=" + quote(topic)
+            style = ('margin:6px 0 2px;padding:8px 10px;border-radius:8px;'
+                     'background:rgba(13,148,136,.06);font-size:12.5px;line-height:1.65')
+            if not vids:
+                tried = [str(x) for x in (h.get("tried") or []) if str(x).strip()][:4]
+                tried_txt = ("试过：" + "、".join(_esc(x) for x in tried) + "。") if tried else ""
+                return (f'<div style="{style}"><b>你问的「{_esc(topic)}」</b>：'
+                        f'这次搜到的候选里没有能确认相关的，宁可不列也不编名字。{tried_txt}'
+                        f'<a href="{_esc(search_url)}" target="_blank" rel="noopener">'
+                        f'打开 B站 搜「{_esc(topic)}」的真实结果 ↗</a></div>')
+            lines = []
+            for n, v in enumerate(vids, 1):
+                url = _safe_url(v.get("url"))
+                if not url:
+                    continue
+                who = str(v.get("author") or "").strip()
+                space = _safe_url(v.get("space"), "https://space.bilibili.com/")
+                who_html = (f'<a href="{_esc(space)}" target="_blank" rel="noopener">'
+                            f'{_esc(who)}</a>' if who and space else _esc(who or "UP 主"))
+                meta = " · ".join(x for x in [
+                    str(v.get("duration") or ""),
+                    str(v.get("play_text") or ""),
+                    str(v.get("age_text") or ""),
+                ] if x)
+                lines.append(
+                    f'<div style="margin:2px 0">{n}. '
+                    f'<a href="{_esc(url)}" target="_blank" rel="noopener">'
+                    f'《{_esc(str(v.get("title") or "")[:48])}》</a>'
+                    f'<span style="color:var(--muted,#7a8699)"> — {who_html}'
+                    f'{(" · " + _esc(meta)) if meta else ""}</span></div>')
+            return (f'<div style="{style}"><b>你问的「{_esc(topic)}」</b>'
+                    f'（{_esc(src)}）：这几条是能直接点开的真视频——<br>'
+                    + "".join(lines)
+                    + f'<a href="{_esc(search_url)}" target="_blank" rel="noopener">'
+                      f'在 B站 搜更多「{_esc(topic)}」↗</a></div>')
+
         items = []
         for i, q in enumerate(asks[:6]):
+            extra = topic_block(q, i)
             a_bits = facts(q)
             if not a_bits:
-                if ai_said:
+                if extra:
+                    # 有真链接就是回答本身，别再叠一句「已并入方案」自相矛盾
+                    a_bits = []
+                elif ai_said:
                     a_bits = [f"结合本次检测的数据与下方方案：{ai_said[:140]}"]
                 else:
                     a_bits = ["答案已并入「破壁方案」与「茧型诊断」两节，往下看对应条目。"]
             lead = f"（来源：你检测前的原话）" if i == 0 else ""
+            a_html = (f'<div class="qa-a">{"".join(f"<p style=\'margin:0 0 4px\'>{x}</p>" for x in a_bits)}</div>'
+                      if a_bits else "")
             items.append(
                 f'<div class="qa"><div class="qa-n">{i + 1}</div><div class="qa-body">'
                 f'<div class="qa-q">{_esc(q)}</div>'
-                f'<div class="qa-a">{"".join(f"<p style=\'margin:0 0 4px\'>{x}</p>" for x in a_bits)}</div>'
+                f'{a_html}'
+                f'{extra}'
                 f'{f"<div class=\'qa-from\'>{lead}</div>" if lead else ""}'
                 f"</div></div>")
 
@@ -899,23 +1044,31 @@ class MakeReport(Tool):
                 title = v.get("title") or ""
                 # 每条都标清出处。用户当面问过「这些内容到底从哪抓的」，
                 # 一句「B 站真抓」把现场抓的和随包库混在一起，含糊不得。
-                if it.get("dy"):
-                    badge = ('<span class="src-tag dy" title="用同一批关键词在抖音站内搜索页'
-                             '读到的公开结果：软件自动拉起独立 profile 的浏览器，首次在窗口里'
-                             '登录一次抖音后长期复用；不读你的收藏 / 观看历史，'
-                             '也不伪造请求签名">抖音·站内搜索</span>')
+                if it.get("personal"):
+                    badge = ('<span class="src-tag mine" title="你在这条对话里点名想了解的，'
+                             '本轮真去 B站 搜到，标题和链接都可点开核对">你点名的</span>')
+                elif it.get("dy"):
+                    badge = ('<span class="src-tag dy" title="抖音站内搜索页读到的公开结果，'
+                             '不读你的收藏 / 观看历史，也不伪造请求签名">抖音·站内搜索</span>')
                 elif it.get("seed"):
-                    badge = ('<span class="src-tag lib" title="随包真实视频库：更早真抓过的 '
-                             'B 站视频快照。本轮没有重新抓，但标题 / BV 号 / 播放 / 收藏 '
-                             '都是真实数据，点标题可打开验证">B站·补位库</span>')
+                    badge = ('<span class="src-tag lib" title="随包真视频快照，本轮没重抓，'
+                             '标题 / BV 号都真实可核对">B站·补位库</span>')
                 else:
-                    badge = ('<span class="src-tag live" title="本轮调用 B 站公开搜索接口现场'
-                             '抓到，作者粉丝数另查接口">B站·本轮</span>')
+                    badge = ('<span class="src-tag live" title="本轮 B站 公开搜索现场抓到">'
+                             'B站·本轮</span>')
+                # 【反馈】按 bvid / URL 生成稳定 key；状态由前端从接口读后上色，
+                # 静态 HTML 不写死用户投票（同一份报告可能给多人看）。
+                from . import resource_feedback as _RF
+                fb_key = _RF.vote_key(it)
+                fb = (f'<span class="fb" data-key="{_esc(fb_key)}">'
+                      '<button type="button" data-v="up" title="这条对我有用，下次多推">有用</button>'
+                      '<button type="button" data-v="down" title="这条对我没用，下次少推">没用</button>'
+                      '</span>') if fb_key else ""
                 rows.append(
                     '<div class="pool-li">'
                     f'<a class="pool-who" href="{_esc(it.get("space") or v.get("url") or "#")}" '
                     f'target="_blank">{_esc(it.get("who", ""))}</a>' + badge +
-                    f'<span class="pool-m">{" · ".join(meta)}</span>'
+                    f'<span class="pool-m">{" · ".join(meta)}</span>' + fb +
                     f'<a class="pool-t" href="{_esc(v.get("url") or "#")}" target="_blank">'
                     f'{_esc(_quote(title))}</a></div>'
                 )
@@ -1037,52 +1190,36 @@ class MakeReport(Tool):
         _dy_n = sum(1 for g in (pool or [])
                     for it in (g.get("items") or []) if it.get("dy"))
         if _dy_n:
-            _dy_state = (f'这一轮收进 <b>{_dy_n} 条</b>，已经按关键词挂到树枝里'
-                         '对应的那一栏，和 B 站条目并列、标「抖音·站内搜索」。'
-                         '每条都复核过标题里真的出现该词，并过了时长 / 点赞 / '
-                         '反整活、反游戏实况、反带货、反平台活动投稿几道筛子；'
-                         '对不上词的一律丢掉，'
-                         '不为凑数硬塞。拿不到的字段不显示，不拿别的数字冒充。')
+            _dy_state = f'本轮 <b>{_dy_n} 条</b>，已按词挂进对应栏；标题复核 + 质量过滤后才收。'
         else:
-            _dy_state = ('这一轮<b>没有合格的抖音结果</b>：可能是没连上 / 没登录 / '
-                         '搜索页没出结果，也可能是候选没过标题与质量复核。'
-                         '软件已尝试自动拉起浏览器，首次使用请在弹出的窗口里登录一次'
-                         '抖音（登录态只留本机，不随软件分发）；这时只出 B 站内容，'
-                         '不编内容、不画空栏。')
+            _dy_state = '本轮没有合格抖音结果（未连上 / 未登录 / 没过复核），只出 B 站，不编内容。'
         src_note = (
-            '<div class="res-src"><span class="res-src-b">资源从哪来</span>'
-            '这一轮用 <b>同一批关键词搜了 B 站和抖音</b>；两个平台都只收'
-            '<b>标题里真的出现该关键词</b>的视频，每条后面都标了出处：'
-            '<span class="res-src-sub"><b>B 站</b>：'
-            '①「B站·本轮」是现场调公开搜索接口按这个词搜回来的，过了标题实词 / '
-            '分区 / 播放 / 原创号 / 反垃圾 / 反借题几道筛子；'
-            '②「B站·补位库」是随包的真实视频快照（更早用同批词真抓过，带真 BV 号、'
-            '播放、收藏、发布时间），断网 / 风控 / 窄词搜空时用来补齐这一栏，'
-            '不是本轮新抓，也不是模型编的名字。补位同样只认标题命中，'
-            '不拿别的方向、别的高播放片子凑数。'
-            '</span>'
-            '<span class="res-src-sub"><b>抖音</b>：' + _dy_state +
-            '后端直接请求抖音搜索页只会拿到反爬 JS 壳（实测 0 条视频），工程里也明确'
-            '不实现、不伪造 a_bogus 签名，所以这一步由软件自动拉起一个独立 profile 的'
-            ' Chrome/Edge、在抖音页面自己的上下文里完成；只读公开搜索结果，'
-            '不读你的收藏 / 观看历史 / 点赞，登录态只留在本机用户目录。'
-            '</span>'
-            '<span class="res-src-sub">还想自己多翻一点，用同批词的站内入口：'
-            '<span class="src-doors">' + doors + '</span></span></div>')
+            '<div class="res-src"><span class="res-src-b">出处</span>'
+            '<span class="res-src-sub">'
+            '<b>你点名的</b>＝本轮按你原话真搜；'
+            '<b>B站·本轮</b>＝按词现场搜；'
+            '<b>B站·补位库</b>＝真视频快照（本轮没重抓，可点开核对）；'
+            '<b>抖音</b>：' + _dy_state +
+            '</span></div>')
+        # 一眼看清「多少条是有根据的」：个性化/本轮实抓 与 补位库分开计数
+        _mine = sum(1 for g in (pool or []) for it in (g.get("items") or [])
+                    if it.get("personal"))
+        _live = sum(1 for g in (pool or []) for it in (g.get("items") or [])
+                    if not it.get("seed") and not it.get("dy") and not it.get("personal"))
+        _dy_n2 = sum(1 for g in (pool or []) for it in (g.get("items") or []) if it.get("dy"))
+        _lib = total - _mine - _live - _dy_n2
+        stat = (f'<div class="res-stat">'
+                f'<span class="rs mine">你点名 {_mine}</span>'
+                f'<span class="rs live">本轮真搜 {_live}</span>'
+                f'<span class="rs dy">抖音 {_dy_n2}</span>'
+                f'<span class="rs lib">补位库 {_lib}</span></div>') if total else ""
         return (f'<h4>{sec_no}、资源池：{len(pool)} 组关键词，{total} 条</h4>'
-                '<p class="res-lead">这是一张按你给的关键词摊开的地图，'
-                '<b>但默认顺序不是「你最熟的先来」，而是「你没碰过的先来」</b>：'
-                '信息破茧产品不该把观看记录再照一遍给你。'
-                '一栏一个词，栏里的视频标题都真的出现这个词；每个词放 2-3 条'
-                '能点开的真视频，B 站与抖音的结果按同一套词归在同一栏里、'
-                '各自标清出处。现场没搜到的由随包真实视频快照补齐，'
-                '在条目上标「B站·补位库」，不与本轮实抓混在一起。'
-                '每一栏都留在它自己的类目里，不跨领域、不借别处的内容凑数。</p>'
+                + stat +
+                '<p class="res-lead">按关键词分栏，<b>你点名的在最前、没碰过的排前面</b>；'
+                '每栏只放标题真含该词的视频，出处标在每条后面。</p>'
                 + anchor_line + starts_html + src_note + zone_bar
                 + tree_html + flat_html +
-                '<p class="res-note">每个关键词只放 2-3 条代表作。'
-                '先点上面三步里的一条，就算这次破茧真的发生了；'
-                '看不进去就换下一栏——别因为「已经点开了」就硬看完。</p>')
+                '<p class="res-note">看不进去就换一栏，别因为「已经点开了」就硬看完。</p>')
 
     def _hot_html(self, hot, sec_no="七"):
         """当下热点：破茧优先，常看作对照。
@@ -1161,18 +1298,12 @@ class MakeReport(Tool):
                 f'<span class="fresh-t">{_esc(_quote(f.get("title") or ""))}</span>'
                 f'<span class="fresh-m">{_esc(meta)}</span></a>'
             )
-        lead = (f'这次在搜到的结果里，另外挑出 <b>{len(fresh)}</b> 条近半年发布、'
-                f'播放和收藏都已经过关的内容；最新的一条是 <b>{newest} 天前</b>发的。'
-                '单独放在这里，是因为刚发的新片还没攒够收藏，和下面资源池按'
-                '「看完愿意存下来」挑的口径不同。')
+        lead = (f'<b>{len(fresh)}</b> 条近半年新片 · 最新 <b>{newest} 天前</b> · '
+                '播放收藏都过关（区别于资源池按「愿意存下来」挑）')
         return ('<div class="fresh-box">'
-                f'<div class="fresh-h">{icon("spark", 15)}近半年上新：这次抓到的新东西</div>'
+                f'<div class="fresh-h">{icon("spark", 15)}近半年上新</div>'
                 f'<p class="fresh-lead">{lead}</p>'
                 f'<div class="fresh-list">{items}</div>'
-                '<p class="fresh-note">为什么不一味追「今天刚发」：按最新发布搜知识垂类，'
-                '回来的大多是刚上传几小时、播放还没攒起来的投稿，'
-                '直接拿来凑时效等于用好内容换垃圾。这里只留已经有人看过、'
-                '也愿意存下来的近期新片，每条都标了真实发布时间，点开可核对。</p>'
                 '</div>')
 
     # 2026-11-15：移除旧版跨领域路线整节。它用的是 creator_hunt 的学科方向词，
@@ -1181,7 +1312,7 @@ class MakeReport(Tool):
 
     def _build_html(self, m, psych, resources, plan, method, check, identity, ev=None,
                     pool=None, hot=None, fresh=None, rid="", asks=None, dialog=None,
-                    progress=None):
+                    progress=None, question_hits=None, history=None):
         ev = ev or {}
         pool = pool or []
         hot = hot or []
@@ -1299,7 +1430,8 @@ class MakeReport(Tool):
         # 【回应专章】用户检测前在对话里提的问题/要求，逐条基于本次真实数据回答。
         # 有对话才出这一节；asks 为空时整块消失，不留空壳。先算出来再决定后续小节编号。
         asks_block, asks_used = self._asks_html(asks, dialog, ev, m, plan, resources,
-                                                psych_parts, progress)
+                                                psych_parts, progress,
+                                                question_hits=question_hits)
 
         # 小节编号：证据段（ev_html）有时出现，回应专章按需出现，后面几节动态顺延，
         # 避免出现「回应你的问题」时后面编号还停在原处、对不上的问题。
@@ -1620,11 +1752,26 @@ class MakeReport(Tool):
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .pool-who:hover{color:var(--teal)}
         .pool-m{color:var(--teal);font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
+        /* 资源反馈：两个小按钮，不抢标题视觉；离线打开报告时自动隐藏 */
+        .fb{display:inline-flex;gap:3px;flex:none;margin-left:auto}
+        .fb button{font:inherit;font-size:10px;line-height:1;color:var(--muted,#7a8699);
+          background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:9px;
+          padding:3px 6px;cursor:pointer}
+        .fb button:hover{border-color:var(--teal);color:var(--teal)}
+        .fb button.on{background:var(--teal,#0d9488);border-color:var(--teal);color:#fff}
+        .pool-li.fb-down{opacity:.5}
         .seed-tag{font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:4px;
                   background:#fff3e0;color:#a16207;border:1px solid #fcd9a4;flex:none;letter-spacing:.02em}
         .src-tag{font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:4px;
                  flex:none;margin-left:6px;white-space:nowrap;letter-spacing:.02em;cursor:help}
         /* 三种来源徽标：B站·本轮 / B站·补位库 / 抖音·站内搜索 */
+        .res-stat{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+        .res-stat .rs{font-size:10.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--line)}
+        .rs.mine{background:#0d9488;color:#fff;border-color:#0d9488;font-weight:700}
+        .rs.live{background:#e6f4ef;color:#0f766e;border-color:#c7e7dd}
+        .rs.dy{background:#eef0ff;color:#4f46e5;border-color:#d5d8ff}
+        .rs.lib{background:#fff3e0;color:#a16207;border-color:#fcd9a4}
+        .src-tag.mine{background:#0d9488;color:#fff;border:1px solid #0d9488;font-weight:700}
         .src-tag.live{background:#e6f4ef;color:#0f766e;border:1px solid #c7e7dd}
         .src-tag.lib{background:#fff3e0;color:#a16207;border:1px solid #fcd9a4}
         .src-tag.dy{background:#eef0ff;color:#4f46e5;border:1px solid #d5d8ff}
@@ -1801,6 +1948,12 @@ class MakeReport(Tool):
             self_html = ""
             ident_show = identity or "匿名"
 
+        # 对话记录 → 报告落点：把「个性化」从一句承诺变成可以逐条核对的对照
+        from .dialog_brief import user_lines
+        dialog_map_html = _dialog_map_html(
+            user_lines(dialog, limit=5, width=70), asks=asks,
+            hits=question_hits, plan=plan, pool=pool)
+
         # ── P0 Hero + P1 图组 / 摘要海报 ──
         # 全都用本函数已经算好的 grade/score/vals/ev，不另起一套口径：
         # 海报与长报告数字一致是结构保证，不靠人工核对。
@@ -1842,6 +1995,7 @@ class MakeReport(Tool):
 {hero_html}
 {_cocoon_line(ev)}
 {self_html}
+{dialog_map_html}
 
 <h4>一、一眼看懂你的信息健康</h4>
 <div class="radar">{radar_svg(m)}</div>
@@ -1878,6 +2032,7 @@ class MakeReport(Tool):
 {cl_modal}
 <script>{FX_JS}</script>
 <script>{ZONE_JS}</script>
+<script>{FEEDBACK_JS}</script>
 <script>{POSTER_JS}</script>
 </body></html>""", meta, poster
 
@@ -1891,6 +2046,39 @@ def _window_badge(m, hist_n):
         bits.append(f'{m["days_span"]} 天')
     bits.append(f"{hist_n} 条记录")
     return " · ".join(bits)
+
+
+def _dialog_map_html(lines, asks=None, hits=None, plan=None, pool=None):
+    """「你说了什么 → 这份报告怎么回应」对照卡。
+
+    个性化不能只靠第五节回应问题：用户在前几轮说的身份、条件、想了解的方向，
+    必须让人一眼看到它们落到了哪一段。落点全部来自报告里已经确定的结构
+    （提问 / 真搜链接 / 破壁动作 / 资源栏），不靠模型自称「已考虑你的需求」。
+    """
+    from .dialog_brief import find_landing
+    if not lines:
+        return ""
+    items = []
+    for i, line in enumerate(lines, 1):
+        land = find_landing(line, asks=asks, question_hits=hits, plan=plan, pool=pool)
+        items.append(
+            f'<div style="display:flex;gap:10px;padding:6px 0;'
+            f'border-bottom:1px solid rgba(120,130,150,.12)">'
+            f'<span style="flex:0 0 20px;height:20px;border-radius:50%;'
+            f'background:var(--teal);color:#fff;font-size:11px;line-height:20px;'
+            f'text-align:center;font-weight:700">{i}</span>'
+            f'<div style="flex:1;min-width:0">'
+            f'<div style="font-size:12.5px;color:var(--ink)">{_esc(line)}</div>'
+            f'<div style="font-size:11.5px;color:var(--muted,#7a8699);margin-top:2px">'
+            f'→ {_esc(land)}</div></div></div>')
+    return (
+        '<div style="margin:14px 0;padding:12px 14px;border:1px solid rgba(13,148,136,.22);'
+        'border-radius:10px;background:rgba(13,148,136,.04)">'
+        '<div style="font-size:13px;font-weight:700;color:var(--ink);margin-bottom:6px">'
+        '你说过的话，都落在这份报告的哪里</div>'
+        + "".join(items)
+        + '<div style="font-size:11px;color:var(--muted,#7a8699);margin-top:8px">'
+          '下面每一条落点都能在对应章节里核对，不是一句「已考虑你的需求」。</div></div>')
 
 
 def _hero_fact(ev, psych_parts, vals, worst_i):

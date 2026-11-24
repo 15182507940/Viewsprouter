@@ -1298,7 +1298,43 @@ def _make_agent_collector(box, session_id=None):
     return collect
 
 
-def build_tools(llm, default_path=None, collector=None):
+def _make_agent_douyin_collector(box, session_id=None):
+    """抖音采集回调：与界面「采集抖音观看记录」按钮走同一条代码路径。
+
+    B站在 _make_agent_collector 里是 bili_live → _bili_rows → _write_bili_csv；
+    抖音这里是 douyin_live → _ingest（同一套 CSV 列）→ 注册样本 → 回灌路径。
+    两边最后都落到「本会话的 CSV + 工具默认路径」，所以后续报告链路完全一致。
+    """
+    def collect(days=0):
+        import json
+        import douyin_live
+
+        douyin_live.set_progress(3, "connect", "正在连接浏览器…")
+        payload, err, info = douyin_live.collect(None, days=int(days or 0))
+        if err:
+            print(f"[Agent·抖音] 失败：{err}")
+            douyin_live.finish_progress(False, err)
+            return {"ok": False, "error": err, **(info or {})}
+        _rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False),
+                                     "抖音浏览器采集（Agent）", session_id)
+        if err2:
+            douyin_live.finish_progress(False, str(err2)[:120])
+            return {"ok": False, "error": err2, **(info or {})}
+        douyin_live.finish_progress(True, "采集完成：%d 条" % stats.get("count", 0))
+        _rebind_data_path(box.get("tools") or {}, stats.get("path") or "")
+        print(f"[Agent·抖音] 入库 {stats.get('count')} 条")
+        return {
+            "ok": True,
+            "count": stats.get("count", 0),
+            "span": stats.get("span") or "",
+            "path": stats.get("path") or "",
+            "history_count": stats.get("count", 0),
+        }
+    return collect
+
+
+def build_tools(llm, default_path=None, collector=None, douyin_collector=None,
+                session_id=None):
     """装配工具：tools/ 目录里自动发现的全部装上，这里不再逐个点名。
 
     以前是一张硬编码 dict，加一个工具要同时改 import 和这张表（漏一处就不生效）。
@@ -1312,8 +1348,10 @@ def build_tools(llm, default_path=None, collector=None):
     tools, _meta = _discover({
         "llm": llm,
         "workspace": WORKSPACE,
-        "default_path": default_path,   # 模型瞎猜路径时用它兜底
-        "collector": collector,         # collect_bilibili 工具用它真去采
+        "default_path": default_path,            # 模型瞎猜路径时用它兜底
+        "collector": collector,                  # collect_bilibili 工具用它真去采
+        "douyin_collector": douyin_collector,    # collect_douyin 工具用它真去采
+        "session_id": session_id,                # 报告历史/资源反馈按对话隔离
     })
     state = _skill_state().get("disabled") or []
     disabled = set(str(x) for x in state if str(x)) - CORE_SKILLS
@@ -1424,7 +1462,9 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     # box 让采集回调在「工具装配完之后」还能把新数据路径回灌给读数据的工具
     box = {"tools": {}}
     tools = build_tools(llm, default_path=path,
-                        collector=_make_agent_collector(box, session_id))
+                        collector=_make_agent_collector(box, session_id),
+                        douyin_collector=_make_agent_douyin_collector(box, session_id),
+                        session_id=session_id)
     box["tools"] = tools
     exe = Executor(tools)
 
@@ -1432,14 +1472,20 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
     user_part = (user_task or "").strip() or "分析我的观看记录"
     if need_collect:
-        days_hint = (f"用户只看最近 {days} 天：collect_bilibili 的 days 传 {days}。"
-                     if days and days > 0 else "collect_bilibili 的 days 传 0（全部历史，样本更全）。")
+        # 两个平台同一形状：用户点名抖音就采抖音，否则采 B站；
+        # 工具返回的 path / count / span 字段一致，后续流水线不用分叉。
+        want_douyin = "抖音" in user_part or "douyin" in user_part.lower()
+        tool_name = "collect_douyin" if want_douyin else "collect_bilibili"
+        plat_name = "抖音" if want_douyin else "B站"
+        days_hint = (f"用户只看最近 {days} 天：{tool_name} 的 days 传 {days}。"
+                     if days and days > 0 else f"{tool_name} 的 days 传 0（全部历史，样本更全）。")
         base_task = (
             "数据状态：本机还没有观看记录，需要你先采集。\n"
-            f"第一步请调用 collect_bilibili 采集 B站记录——{days_hint}"
+            f"第一步请调用 {tool_name} 采集 {plat_name}记录——{days_hint}"
             "它返回的 path 就是数据文件，之后调 read_records / compute_metrics 时用它，"
             "不要问用户要文件、也不要说「请先去采集/点按钮」——采集由你完成。\n"
-            "采集失败时，把失败原因和用户需要做的那一件事（勾远程调试 / 登录 B站）说清楚，"
+            f"只有 {tool_name} 不存在或采集失败时，才改用另一个平台的采集工具；"
+            f"采集失败时，把失败原因和用户需要做的那一件事（勾远程调试 / 登录 {plat_name}）说清楚，"
             "然后停下来等用户，不要反复重试。\n"
             f"用户任务：{user_part}"
         )
@@ -1510,7 +1556,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
 
     if getattr(llm, "mock", False):
         try:
-            _run_mock_sequential(path, identity_full, tools, q, task_id, asks=asks)
+            _run_mock_sequential(path, identity_full, tools, q, task_id,
+                                 asks=asks, dialog=dialog)
         except Exception as e:
             q.put(("failed", {"message": f"MOCK 路径异常: {e}"}))
         return
@@ -1656,7 +1703,7 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         q.put(("failed", {"message": msg}))
 
 
-def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None):
+def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None, dialog=None):
     """MOCK 降级路径：顺序调用工具验证管道（真实模式走 loop.py 主循环）。"""
     import time
     steps = [
@@ -1664,8 +1711,10 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None):
         ("compute_metrics", lambda: tools["compute_metrics"].run(path=path)),
     ]
     metrics = {}
-    def _psych(): return tools["profile_psych"].run(metrics=metrics, identity=identity, path=path)
-    def _res(): return tools["search_resources"].run(metrics=metrics, identity=identity, path=path)
+    def _psych(): return tools["profile_psych"].run(metrics=metrics, identity=identity,
+                                                    path=path, dialog=dialog)
+    def _res(): return tools["search_resources"].run(metrics=metrics, identity=identity,
+                                                     path=path, asks=asks, dialog=dialog)
     def _chart(): return tools["make_chart"].run(metrics=metrics)
     steps.append(("profile_psych", _psych))
     steps.append(("search_resources", _res))
@@ -1675,11 +1724,13 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None):
     pool = []
     hot = []
     fresh = []
+    question_hits = []
     report_id = task_id
     def _report(): return tools["make_report"].run(
         metrics=metrics, psych=psych_text, resources=resources, plan=plan,
         check=check, method=method, identity=identity, path=path, task_id=task_id,
-        pool=pool, hot=hot, fresh=fresh)
+        pool=pool, hot=hot, fresh=fresh, asks=asks, question_hits=question_hits,
+        dialog=dialog)
     steps.append(("make_report", _report))
 
     for i, (name, fn) in enumerate(steps):
@@ -1698,6 +1749,7 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None):
             pool = result["data"].get("pool") or []
             hot = result["data"].get("hot") or []
             fresh = result["data"].get("fresh") or []
+            question_hits = result["data"].get("question_hits") or []
         if name == "make_report" and result.get("ok"):
             report_id = result["data"].get("report_id", "mock")
         q.put(("step_end", {
@@ -1851,7 +1903,9 @@ def _chat_env(data_path, session_id=None):
         # 不能因为多了一个关键字参数把整条对话打挂。
         try:
             tools = build_tools(llm, default_path=default_path,
-                                collector=_make_agent_collector(box, session_id))
+                                collector=_make_agent_collector(box, session_id),
+                                douyin_collector=_make_agent_douyin_collector(box, session_id),
+                                session_id=session_id)
         except TypeError:
             tools = build_tools(llm, default_path=default_path)
         box["tools"] = tools
@@ -2653,6 +2707,24 @@ def douyin_live_collect():
     return jsonify({"ok": True, **info, **stats})
 
 
+@app.route("/api/resource-feedback", methods=["GET", "POST"])
+def resource_feedback_api():
+    """资源「有用/没用」反馈：按会话隔离，只影响下次推荐顺序。
+
+    前端在报告 iframe 里调这个接口（同源，cookie/会话 id 由 URL 带上）。
+    写失败一律回 ok=false，不抛异常打断界面。
+    """
+    from tools import resource_feedback as RF
+    body = request.get_json(silent=True) or {}
+    sid = _sid(body.get("session_id") or request.args.get("session_id"))
+    if request.method == "GET":
+        return jsonify({"ok": True, "votes": RF.load(WORKSPACE, sid)})
+    ok, state = RF.set_vote(WORKSPACE, sid,
+                            body.get("key"), body.get("vote"))
+    return jsonify({"ok": ok, "state": state,
+                    "error": "" if ok else "反馈未保存（key 或选项无效）"})
+
+
 @app.route("/api/collect/progress")
 def collect_progress():
     """采集进度：前端在等待采集返回期间轮询这个接口画进度条。"""
@@ -2748,9 +2820,14 @@ def _exit_watchdog():
         if d and now >= d:
             print("[自动退出] 浏览器已关闭，后端进程退出")
             os._exit(0)
-        # 兜底：sendBeacon 没送到时，运行满 90 秒后连续 30 秒无心跳也退出
-        if now - started > 90 and now - last > 30:
-            print("[自动退出] 心跳超时，后端进程退出")
+        # 兜底：sendBeacon 没送到时，运行满 90 秒后长时间无心跳才退出。
+        # 原来是 30 秒，和浏览器的后台节流冲突：把窗口切到旁边、标签页进后台后，
+        # setInterval 会被节流甚至冻结，4 秒心跳一停，30 秒一到就把自己杀了，
+        # 用户切回来看到「连不上本机服务」——日志里大量「心跳超时」就是这么来的。
+        # 放宽到 5 分钟：足够扛住后台冻结，又不会让真关掉的常驻进程永远留着。
+        # 注意「页面真关了」走上面 shutdown 那条（12 秒），不受这里影响。
+        if now - started > 90 and now - last > 300:
+            print("[自动退出] 心跳超时（5 分钟无心跳），后端进程退出")
             os._exit(0)
 
 
@@ -2952,6 +3029,34 @@ def data_status():
     except OSError:
         pass
     return jsonify(out)
+
+
+@app.route("/api/report/<rid>", methods=["DELETE", "POST"])
+def delete_report(rid):
+    """删除一条历史报告（右键菜单用）。
+
+    安全边界（复用现有规则，不新造一套）：
+      · rid 必须匹配 _REPORT_ID_RE，挡住 ../ 之类的路径穿越；
+      · 必须属于这条对话，A 对话不能删 B 对话的报告；
+      · 只删报告派生物：html / json / -poster.html，
+        绝不动采集 CSV、资源反馈、历次档案（那些是别的功能的数据）。
+    """
+    sid = _sid((request.get_json(silent=True) or {}).get("session_id")
+               or request.args.get("session_id"))
+    if not _REPORT_ID_RE.match(str(rid or "")):
+        return jsonify({"ok": False, "error": "报告编号不合法"}), 400
+    if not _report_belongs_to(rid, sid):
+        return jsonify({"ok": False, "error": "这份报告不属于当前对话"}), 403
+    removed = []
+    for name in (f"{rid}.html", f"{rid}.json", f"{rid}-poster.html"):
+        p = os.path.join(WORKSPACE, name)
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+                removed.append(name)
+        except OSError:
+            pass
+    return jsonify({"ok": True, "removed": removed, "rid": rid})
 
 
 @app.route("/api/cleanup", methods=["POST"])

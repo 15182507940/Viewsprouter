@@ -103,7 +103,14 @@ python doctor.py
 | **多服务商** | 钥匙面板里切服务商（DeepSeek 等）与模型，不换 key 也能试不同模型 | `/api/llm-providers` |
 | **多轮记忆** | 同一会话内接着改报告能记住上一版；跨会话记忆写用户目录，不随包外发 | `session_store.py`、`workspace/agent_session.json`（已 gitignore） |
 | **关浏览器自动退服务** | 关页面后后端 12 秒内自动退出；刷新时旧页面的关停信号会被忽略，不会误杀 | 前端心跳 + `/api/alive`、`/api/shutdown` |
-| **自动采集（11-19 加入）** | 对话里直接说「帮我检测B站数据」：本机还没记录时，模型自己调 `collect_bilibili` 去采（与左栏按钮同一套 CDP 实现，进度条实时显示阶段），采完接着读记录→算指标→出报告，全程不用手点。首次仍需在浏览器里勾一次「允许远程调试」并登录 B站（浏览器安全边界，绕不过）；自动采集失败会给出手动卡兜底 | `tools/collect_bilibili.py` + `app.py::_make_agent_collector` |
+| **自动采集（11-19 加入，11-24 双平台对齐）** | 对话里直接说「帮我检测B站数据」或「帮我检测抖音数据」：本机还没记录时，模型自己调 `collect_bilibili` / `collect_douyin` 去采（与左栏按钮同一套 CDP 实现，进度条实时显示阶段），两个工具都返回 `path / count / span`，采完走**同一条**读记录→算指标→出报告链路，全程不用手点。首次仍需在浏览器里勾一次「允许远程调试」并登录对应平台（浏览器安全边界，绕不过）；失败会给出手动卡兜底 | `tools/collect_bilibili.py`、`tools/collect_douyin.py` + `app.py::_make_agent_collector / _make_agent_douyin_collector` |
+| **提问资源交给模型自主找（11-24 重写）** | 用户问「ai做游戏」这类口语，由模型自己改写成 B站 真会用的搜索词、自己判断哪些结果真的相关；规则只守「不许编名字和链接」这一条底线。实测同一句从 0 条变成 4 条真相关视频；没找到时如实列出试过的词，并给真实搜索页链接 | tools/creator_hunt.py 的 topic_hits（llm 参数）、tools/search_resources.py |
+| **回应你的问题（11-24 加强）** | 检测前对话里问「想多了解北邮的信息」，不再只回「已并入破壁方案」：自动从问题里抽出具体主题，真去 B站 搜一遍，在报告第五节给出 UP 主、视频标题、时长/播放和**能点开的链接**；搜不到就给真实搜索页链接，绝不编名字 | `tools/creator_hunt.py::topic_hits`、`tools/search_resources.py::question_topics` |
+| **对话记录全程生效（11-24 加强）** | 检测前的**整段**对话（不只是最后一句）现在会作为硬输入喂给茧型诊断和破壁方案：画像的「自述与数据的差」「今晚第一步」必须点名你说过的诉求；四条破壁动作至少一条接住它，模型漏掉就自动重写。报告开头新增「你说过的话，都落在这份报告的哪里」对照卡，每条都能翻到对应章节核对 | `tools/dialog_brief.py`、`agent/executor.py`、三个生成工具的 prompt |
+| **右键删除单条记录（11-24 加）** | 左栏历史会话 / 手动模式历史列表都支持右键 →「删除这条记录」，带确认弹窗；删完列表自动刷新。只能删本对话的报告，A 对话删不了 B 对话的；同时清掉 html / json / 海报三件，不碰采集数据、反馈与历次档案 | app.py 的 /api/report/<rid> 、frontend/app.js 的 bindReportContextMenu |
+| **历次体检档案（11-24 加）** | 同一条对话里每次检测都留一份快照，报告里出现「分数折线 + 日期」时间轴，点任意节点打开当时那份报告；不同对话互不可见（新对话第一份是空的）。和原有的「破茧前后对照」卡并存，谁也不替换谁 | `tools/report_history.py`、`sessions/<sid>/report_history.json` |
+| **个性化资源优先 + 报告瘦身（11-24 加）** | 资源池第一组永远是你点名想了解的主题（本轮真搜，标「你点名的」）；每类关键词从 3 组收到 2 组，补位库占比下降。报告顶部加「你点名 N / 本轮真搜 N / 抖音 N / 补位库 N」统计条，来源一眼看清；删掉多处重复解释，纯文字量明显下降 | `tools/keyword_pool.py::MAX_GROUP_PER_CATEGORY`、`tools/search_resources.py` 个性化栏、`tools/make_report.py::res-stat` |
+| **资源反馈闭环（11-24 加）** | 资源池每条视频后面有「有用 / 没用」两个小按钮，点一下写进本会话的 `feedback.json`；下次检测自动把「有用」排前、「没用」排后。只改顺序，不删条目、不改来源徽标；再点一次同一按钮就是撤销 | `tools/resource_feedback.py`、`/api/resource-feedback` |
 | **对话之间数据隔离（11-19 加入）** | 每个对话有自己的 `session_id`：采集记录写进 `workspace/sessions/<sid>/`，报告元数据带上归属标记。点「＋ 新对话」后这条对话没有任何数据和报告，**必须先重新采集**才能出报告，不会沿用上一个对话的东西。刷新页面仍接回当前这条对话；旧对话的文件留在磁盘上（不因点一下新对话就把素材删掉），只在「清空」里由用户自己勾选删除 | `app.py::samples_for / session_dir / _tag_report_session`、前端 `vw_agent_sid` |
 | **秒开启动（11-19 优化）** | 双击图标到底有多快（实测 `cmd /c run.bat` 全程，含起进程和等就绪）：后端本来就常驻，**直接给页面 0.43 秒**；真要冷启动 **1.94 秒**。改前这两种情况都是 **5.9 秒**（而且每次都强制重启一遍）。做法：探明端口上是不是自己 → 比一次源码 mtime 决定要不要重启 → 只有真要起进程时才付启动成本；openai 按需导入、依赖检查走戳文件 | `boot.py`、`app.py::/api/ping`、`agent/llm.py` |
 

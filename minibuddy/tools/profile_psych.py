@@ -201,6 +201,7 @@ class ProfilePsych(Tool):
     parameters = {
         "metrics": {"type": "object", "description": "五项指标"},
         "identity": {"type": "string", "description": "用户身份描述"},
+        "dialog": {"type": "array", "description": "检测前的对话记录 [{role,content}]，用于让诊断贴着用户自己的话写。可不传，后端会自动带上"},
         "path": {"type": "string", "description": "观看记录 CSV 路径，用于引用真实数据"},
     }
 
@@ -210,14 +211,14 @@ class ProfilePsych(Tool):
         # 「数据不足型」——那种画像用户读了等于没读，所以这里用本次数据源兜底。
         self.default_path = default_path
 
-    def run(self, metrics=None, identity="", path="", **_):
+    def run(self, metrics=None, identity="", path="", dialog=None, **_):
         metrics = metrics or {}
         path = (path or "").strip()
         if not path or not os.path.exists(path):
             path = self.default_path if (self.default_path and os.path.exists(self.default_path)) else ""
         ev = ev_mod.build(path, metrics)
         cands = _cocoon_candidates(metrics, ev)
-        psych = self._infer(metrics, identity, ev, cands)
+        psych = self._infer(metrics, identity, ev, cands, dialog=dialog)
         return {
             "ok": True,
             "summary": "茧型诊断完成" + ("（已引用真实记录）" if ev else ""),
@@ -243,10 +244,11 @@ class ProfilePsych(Tool):
         return "，".join(bits)
 
     # ---------- 生成 ----------
-    def _infer(self, m, identity, ev, cands):
+    def _infer(self, m, identity, ev, cands, dialog=None):
         if self.llm and not getattr(self.llm, "mock", False):
             for attempt in range(2):
-                txt = self._llm_infer(m, identity, ev, cands, strict=(attempt > 0))
+                txt = self._llm_infer(m, identity, ev, cands, strict=(attempt > 0),
+                                      dialog=dialog)
                 if txt and not self._audit(txt, m, ev, cands):
                     return self._tidy(txt)
                 if txt:
@@ -271,7 +273,9 @@ class ProfilePsych(Tool):
         text = text.replace("《《", "《").replace("》》", "》")
         return re.sub(r"\n{3,}", "\n\n", text).strip()
 
-    def _llm_infer(self, m, identity, ev, cands, strict=False):
+    def _llm_infer(self, m, identity, ev, cands, strict=False, dialog=None):
+        from .dialog_brief import brief as _brief
+        talk = _brief(dialog)
         type_list = "\n".join(f"- {n}：{why}" for n, why in cands)
         strict_note = ("\n注意：上一次的输出不符合要求。这次务必逐个数字核对，"
                        "只用上面事实里出现过的数字，不要再写「八成」「大部分」这类词。\n" if strict else "")
@@ -298,13 +302,19 @@ class ProfilePsych(Tool):
                     "4. 不要推断作者讲什么内容、粉丝多少、是否优质——你只知道他出现过几次；\n"
                     "5. 不要下诊断（「你有焦虑症」「你有 ADHD」），只描述行为；\n"
                     "6. 总字数 300 字以内，宁短勿长；\n"
-                    "7. 不要用「本次」「该数据集」「用户」这种统计口吻，对「你」说话。"
+                    "7. 不要用「本次」「该数据集」「用户」这种统计口吻，对「你」说话；\n"
+                    "8. MISMATCH 必须接住用户在对话里说过的具体内容：他提到想了解什么、"
+                    "自述是什么身份/习惯，就点名那个词（如「北邮」「考研」）和数据对照；"
+                    "他没提过的就写「你没在对话里提这个，但数据显示…」，不要冒充他；\n"
+                    "9. TURN 要落在用户自己提过的目标或诉求上——他说想往哪走，第一步就往那迈；"
+                    "他说只想少刷，就别硬塞学习任务。"
                     + strict_note
                 )},
                 {"role": "user", "content": (
                     f"数据窗口：{self._window_text(m) or '（未知）'}\n"
                     f"用户自述：{identity or '（未填写）'}\n\n"
-                    f"候选茧型（选一个，原样写进 TYPE）：\n{type_list}\n\n"
+                    + (f"{talk}\n\n" if talk else "")
+                    + f"候选茧型（选一个，原样写进 TYPE）：\n{type_list}\n\n"
                     f"五项指标：信息熵 {m.get('entropy', 0):.2f}、多样性 {m.get('diversity', 0):.2f}、"
                     f"重复率 {m.get('repeat_rate', 0):.2f}、深夜占比 {m.get('night_ratio', 0):.2f}、"
                     f"收藏率 {m.get('save_rate', 0):.2f}\n\n"

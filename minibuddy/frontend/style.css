@@ -3485,3 +3485,12 @@ body { text-rendering: optimizeLegibility; }
   background:#f6f8fb;color:#64748b;border-left:2px solid #cbd5e1}
 .role-note.scout{border-left-color:#0f9e75;color:#0f6e56;background:#eef8f4}
 .role-note.reviewer{border-left-color:#d85a30;color:#993c1d;background:#fdf2ee}
+/* 历史报告右键菜单（左栏会话 + 手动模式历史共用） */
+.report-ctx-menu{position:fixed;z-index:9999;min-width:132px;padding:5px;
+  background:#fff;border:1px solid #e2e8f0;border-radius:9px;
+  box-shadow:0 8px 28px rgba(15,23,42,.14)}
+.report-ctx-menu[hidden]{display:none}
+.report-ctx-menu button{display:block;width:100%;text-align:left;
+  font-size:12px;color:#b91c1c;background:none;border:none;
+  padding:8px 10px;border-radius:6px;cursor:pointer}
+.report-ctx-menu button:hover{background:#fef2f2}
