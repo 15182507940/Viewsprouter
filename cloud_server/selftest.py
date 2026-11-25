@@ -124,6 +124,14 @@ p = (d.get("peers") or [{}])[0]
 check("含昵称与在线", p.get("name") == "测试同学甲" and "online" in p, p)
 check("不含 uid/token/机器名", all(k not in p for k in ("uid", "token", "machine")), p)
 
+print("\n[6c] 管理员移除误登记")
+c, d = req("/api/remove", {"uid": reg["uid"], "admin_key": "wrong"})
+check("错口令不能删", c == 403, (c, d))
+c, d = req("/api/remove", {"uid": reg["uid"], "admin_key": "selftest-admin"})
+check("正确口令可删", c == 200 and d.get("removed") == 1, (c, d))
+c, d = req("/api/roster?key=selftest-admin")
+check("名单已清空", d.get("count") == 0, d.get("count"))
+
 print("\n[7] 看板页面")
 try:
     with urllib.request.urlopen(BASE + "/", timeout=4) as resp:

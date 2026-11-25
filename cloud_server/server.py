@@ -46,6 +46,7 @@ _LOCK = threading.Lock()
 # 一律视为越界：宁可拒绝，也不让采集数据有机会进云端。
 _JOIN_FIELDS = {"invite", "name", "machine", "version", "build", "platform", "reports"}
 _BEAT_FIELDS = {"uid", "token", "version", "build", "reports"}
+_REMOVE_FIELDS = {"admin_key", "uid"}
 _FORBIDDEN_HINT = re.compile(
     r"record|rows?|title|content|report_html|csv|sample|history|author|tag|"
     r"keyword|metrics|psych|resource|dialog|asks|watched|video|bvid|url", re.I)
@@ -186,7 +187,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send(400, {"ok": False, "msg": "请求体须为 JSON 对象"})
             return
-        if _reject_content(body) or _unknown_fields(body, _JOIN_FIELDS | _BEAT_FIELDS):
+        if _reject_content(body) or _unknown_fields(
+                body, _JOIN_FIELDS | _BEAT_FIELDS | _REMOVE_FIELDS):
             self._send(400, {"ok": False,
                              "msg": "仅接受元数据字段；观看记录/标题/报告内容一律拒收"})
             return
@@ -219,6 +221,21 @@ class Handler(BaseHTTPRequestHandler):
                 con.close()
             self._send(200, {"ok": True, "uid": uid, "token": token,
                              "privacy": "metadata-only"})
+            return
+
+        if u.path == "/api/remove":
+            # 管理员移除误登记的测试者。口令与名单接口同一把，不另设后门。
+            if not ADMIN_KEY or str(body.get("admin_key") or "") != ADMIN_KEY:
+                self._send(403, {"ok": False, "msg": "管理员口令不正确或未配置"})
+                return
+            uid = _clean_text(body.get("uid"), 24)
+            with _LOCK:
+                con = _db()
+                cur = con.execute("DELETE FROM testers WHERE uid=?", (uid,))
+                con.commit()
+                n = cur.rowcount
+                con.close()
+            self._send(200, {"ok": True, "removed": n})
             return
 
         if u.path == "/api/beat":

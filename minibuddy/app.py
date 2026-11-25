@@ -3514,8 +3514,7 @@ def api_users():
     try:
         cfg = cloud_team._config()
         if cfg["enabled"]:
-            from urllib.parse import quote
-            r = cloud_team._request(cfg["url"] + "/api/peers", timeout=1.5)
+            r = cloud_team._request(cloud_team._cloud_url("/api/peers"), timeout=1.5)
             if r and r.get("ok"):
                 peers = [{"name": str(x.get("name") or "")[:24],
                           "online": bool(x.get("online")),

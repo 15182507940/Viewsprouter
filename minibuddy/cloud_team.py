@@ -17,6 +17,7 @@ import json
 import os
 import platform
 import threading
+from urllib.parse import quote, urlsplit, urlunsplit, parse_qsl, urlencode
 import urllib.error
 import urllib.request
 
@@ -41,6 +42,7 @@ def _config():
     """云端地址与邀请码。优先级：环境变量 > 随包 team_config.json > 未启用。"""
     url = (os.environ.get("VP_CLOUD_URL") or "").strip().rstrip("/")
     invite = (os.environ.get("VP_INVITE_CODE") or "").strip()
+    sharecode = (os.environ.get("VP_SHARECODE") or "").strip()
     if not url:
         try:
             cfg = os.path.join(_config_dir(), "team_config.json")
@@ -48,9 +50,27 @@ def _config():
                 d = json.load(f) or {}
             url = str(d.get("url") or "").strip().rstrip("/")
             invite = invite or str(d.get("invite") or "").strip()
+            sharecode = sharecode or str(d.get("sharecode") or "").strip()
         except Exception:
             pass
-    return {"url": url, "invite": invite, "enabled": bool(url)}
+    return {"url": url, "invite": invite, "sharecode": sharecode,
+            "enabled": bool(url)}
+
+
+def _cloud_url(path):
+    """给每个云端请求补上发布平台的 sharecode。
+
+    发布网关要求所有请求（含 POST /api/*）都带 ?sharecode=...，裸域名会被 403
+    「链接不完整」。这里统一注入，避免每个调用点各写一遍、漏一个就整条链路失效。
+    """
+    cfg = _config()
+    if not cfg["sharecode"]:
+        return cfg["url"] + path
+    parts = urlsplit(cfg["url"] + path)
+    q = dict(parse_qsl(parts.query, keep_blank_values=True))
+    q["sharecode"] = cfg["sharecode"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path,
+                       urlencode(q), parts.fragment))
 
 
 def _identity_path(workspace):
@@ -126,7 +146,8 @@ def status(workspace):
     }
     if not cfg["enabled"]:
         return out
-    d = _request(cfg["url"] + "/api/health", timeout=1.5)
+    # 首次冷启动 TLS 握手偶尔会超过 1.5s，探测给 3s，避免误报「云端不可达」。
+    d = _request(_cloud_url("/api/health"), timeout=3.0)
     out["cloud_ok"] = bool(d and d.get("ok"))
     return out
 
@@ -145,7 +166,7 @@ def register(workspace, name, invite="", build="", version=""):
     payload = {k: v for k, v in dict(
         invite=code, name=nm, **_meta(workspace, build, version)).items()
         if k in _JOIN_KEYS}
-    d = _request(cfg["url"] + "/api/register", payload)
+    d = _request(_cloud_url("/api/register"), payload)
     if not d or not d.get("ok"):
         return {"ok": False, "msg": "云端不可达或邀请码不正确（本地功能不受影响）"}
     ident = {"uid": d.get("uid"), "token": d.get("token"), "name": nm}
@@ -173,7 +194,7 @@ def beat(workspace, build="", version="", async_=True):
         payload = {k: v for k, v in dict(
             uid=ident["uid"], token=ident["token"],
             **_meta(workspace, build, version)).items() if k in _BEAT_KEYS}
-        _request(cfg["url"] + "/api/beat", payload, timeout=1.5)
+        _request(_cloud_url("/api/beat"), payload, timeout=1.5)
 
     if async_:
         threading.Thread(target=_do, daemon=True).start()
@@ -190,7 +211,7 @@ def roster(admin_key):
     if not key:
         return {"ok": False, "msg": "请输入管理员口令", "testers": []}
     from urllib.parse import quote
-    d = _request(cfg["url"] + "/api/roster?key=" + quote(key, safe=""), timeout=3.5)
+    d = _request(_cloud_url("/api/roster?key=" + quote(key, safe="")), timeout=3.5)
     if not d:
         return {"ok": False, "msg": "云端不可达", "testers": []}
     if not d.get("ok"):
