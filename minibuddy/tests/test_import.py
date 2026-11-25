@@ -1,10 +1,15 @@
 """导入记录验证：CSV 导入 → 注册为数据源 → 跑完整检测。
 
 覆盖：
-  1. 模板可下载，且表头就是引擎要求的 9 列
-  2. 合法 CSV 导入成功，返回条数/跨度/分类/平台
+  1. 表头契约：缺列必须报得出来（引擎要求的 9 列）
+  2. 合法 CSV 经 _ingest 落盘并注册为数据源，返回条数/跨度/分类/平台
   3. 缺列的 CSV 给出可读错误，不注册数据源
   4. 导入后 sample=imported 能跑通 6 步并产出报告（含自述块）
+
+历史说明：本测试原来打 /api/import-template / /api/import-records 两个路由，
+这两个路由在「Agent 化首页」改版时随手动三栏一起移除了——现在的导入链路是
+前端把文件内容塞进对话附件 → chat_flow.save_attachments → _ingest 落盘注册。
+测试改为直接打 _parse_import / _ingest，验证的是同一条链路的后半段。
 运行：python test_import.py
 """
 # --- 测试统一入口：把工作目录和 import 路径切回 minibuddy/ ---
@@ -43,35 +48,33 @@ def make_csv(n=40):
     return "\n".join(rows)
 
 
-print("[1] 模板下载：表头必须是引擎要的 9 列")
-r = c.get("/api/import-template")
-body = r.data.decode("utf-8-sig")
-print("   Content-Type:", r.headers.get("Content-Type"))
-assert r.status_code == 200
-assert body.splitlines()[0] == HEADER, "模板表头不对"
-assert "attachment" in r.headers.get("Content-Disposition", "")
+print("[1] 表头契约：缺列必须报得出来（引擎要求的 9 列）")
+rows, err, meta = A._parse_import("a,b\n1,2\n")
+print("   ", (err or "")[:70])
+assert rows is None and "缺少必需列" in (err or ""), "缺列必须报「缺少必需列」"
+rows, err, meta = A._parse_import(make_csv(3))
+assert rows and len(rows) == 3 and not err, "9 列齐全必须能解析"
 
-print("\n[2] 合法 CSV 导入")
-r = c.post("/api/import-records", json={"csv_text": make_csv(40), "filename": "douyin.csv"})
-d = r.get_json()
+print("\n[2] 合法 CSV 经 _ingest 落盘并注册为数据源")
+d, err, stats = A._ingest(make_csv(40), "douyin.csv")
+assert err is None and d and d.get("ok"), d
 print("   ", {k: d[k] for k in ("ok", "count", "span", "categories", "platforms")})
-assert d["ok"] and d["count"] == 40
+assert d["count"] == 40
 assert d["categories"] == 4 and d["platforms"] == ["抖音"]
 assert "imported" in A.SAMPLES, "导入后应注册为数据源"
 assert os.path.exists(A.SAMPLES["imported"])
 
 print("\n[3] 缺列 CSV：必须报错且不污染已有数据源")
 before = A.SAMPLES.get("imported")
-r = c.post("/api/import-records", json={"csv_text": "a,b\n1,2\n", "filename": "bad.csv"})
-d = r.get_json()
-print("   ", d["error"][:60], "…")
-assert d["ok"] is False and "缺少必需列" in d["error"]
+d, err, stats = A._ingest("a,b\n1,2\n", "bad.csv")
+print("   ", (err or "")[:70], "…")
+assert d is None and "缺少必需列" in (err or "")
 assert A.SAMPLES.get("imported") == before, "失败时不应替换已有数据源"
 
 print("\n[4] 空文件 / 只有表头")
-r = c.post("/api/import-records", json={"csv_text": HEADER + "\n", "filename": "empty.csv"})
-print("   ", r.get_json()["error"])
-assert r.get_json()["ok"] is False
+d, err, stats = A._ingest(HEADER + "\n", "empty.csv")
+print("   ", err)
+assert d is None and err, "空文件必须报错"
 
 print("\n[5] 导入的数据能跑完整检测（sample=imported）")
 r = c.post("/api/task", json={"identity": "现状自评：刷完就忘；期望目标：想真正用上", "sample": "imported"})
@@ -97,4 +100,4 @@ assert "你的自述" in html, "报告应包含对话里收集的自述"
 assert "现状自评" in html and "期望目标" in html
 
 print("\n" + "=" * 60)
-print("全部通过：模板 / 导入 / 错误处理 / 导入数据跑通检测")
+print("全部通过：表头契约 / 导入 / 错误处理 / 导入数据跑通检测")

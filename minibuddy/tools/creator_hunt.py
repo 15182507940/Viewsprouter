@@ -99,6 +99,17 @@ _BUDGET = {"deadline": 0.0, "hit": False}   # 本轮抓取预算（reset 时重�
 _MEM_SEARCH = {}             # 本轮搜索内存缓存：同一关键词在不同站之间复用
 
 
+def _mock_mode():
+    """MOCK 模式（本地测试）：一律走种子缓存，不发外网请求。
+
+    为什么必须这样：测试机/沙箱常常是「TCP 连得上但一直不回包」，
+    单请求 8 秒超时 × 2 次重试 × 上百个关键词，一个用例能挂十几分钟，
+    看门狗只能报超时，看不出到底哪一步坏了。种子缓存本来就是离线兜底，
+    MOCK 下直接用它，测试结果还可重复。
+    """
+    return (os.environ.get("MOCK_MODE") or "").strip().lower() in ("1", "true", "yes")
+
+
 def _over_budget():
     """本轮联网抓取是否超时。deadline=0 表示没设预算（被单独调用时）。"""
     dl = _BUDGET["deadline"]
@@ -406,6 +417,8 @@ def search_videos(keyword, order="stow", duration=None, page=1, tids=None,
         hit = _cache_get(ck)
         if hit:
             return hit
+    if _mock_mode():
+        _OFFLINE["down"] = True      # 本地测试不发外网，直接吃种子
     if _OFFLINE["down"]:
         # 断网走的种子缓存也要进本轮内存快照：fresh_picks() 靠它挑近期内容，
         # 不写进去的话「断网演示」时新片区块会整块消失。
@@ -2406,7 +2419,7 @@ def status():
 
 def reset():
     """每次检测重新给一次机会：上一次断网不该让这一次直接放弃联网。"""
-    _OFFLINE["down"] = False
+    _OFFLINE["down"] = _mock_mode()   # 本地测试直接当断网处理，走种子，不去等超时
     _NET["req"] = 0
     _BUDGET["deadline"] = time.time() + HUNT_BUDGET
     _BUDGET["hit"] = False

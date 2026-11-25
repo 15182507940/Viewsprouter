@@ -134,15 +134,19 @@ rows6, meta6 = D.parse_text('{"foo": {"bar": 1}}')
 check("没有记录列表时报错", not rows6 and "记录" in meta6.get("error", ""), meta6.get("error"))
 
 print("\n[7] 接口端到端：导入 → 6 步检测 → 出报告")
+# 历史说明：/api/import-records 路由已随「Agent 化首页」改版移除，现在的导入
+# 链路是 附件 → chat_flow → _ingest。这里直接打 _ingest，验证后半段链路。
 c = A.app.test_client()
-r = c.post("/api/import-records",
-           json={"csv_text": json.dumps(sample_tool_json(), ensure_ascii=False),
-                 "filename": "抖音数据_test.json"})
-d = r.get_json()
-check("接口返回 ok", d.get("ok") is True, d)
-check("4 条记录入库", d.get("count") == 4, d.get("count"))
-check("平台识别为抖音", d.get("platforms") == ["抖音"], d.get("platforms"))
-check("返回 warnings 说明点赞未纳入", bool(d.get("warnings")), d.get("warnings"))
+d, err, _stats = A._ingest(json.dumps(sample_tool_json(), ensure_ascii=False),
+                           "抖音数据_test.json")
+check("导入返回 ok", bool(d) and d.get("ok") is True, d or err)
+# 采集链路 include_liked=True（11 月修的：点赞必须进分析），所以是 3 浏览+1 点赞+1 收藏=5
+check("5 条记录入库（浏览+点赞+收藏）", bool(d) and d.get("count") == 5, (d or {}).get("count"))
+check("平台识别为抖音", bool(d) and d.get("platforms") == ["抖音"], (d or {}).get("platforms"))
+check("点赞纳入分析（warnings 不再说『未纳入』）",
+      isinstance(d.get("warnings") if d else None, list)
+      and not any("未纳入" in str(w) for w in (d.get("warnings") or [])),
+      (d or {}).get("warnings"))
 
 r = c.post("/api/task", json={"identity": "现状自评：刷完就忘；期望目标：想看点有用的",
                               "sample": "imported"})

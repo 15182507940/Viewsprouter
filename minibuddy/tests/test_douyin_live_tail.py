@@ -78,6 +78,11 @@ class FakeTime:
     def sleep(self, _s):
         pass
 
+    def __getattr__(self, name):
+        # douyin_live 后来加了耗时统计（t_collect0 = time.time()），
+        # 桩没跟上就 AttributeError。其余属性一律透传真 time 模块。
+        return getattr(__import__("time"), name)
+
 
 def patch(client):
     D.time = FakeTime()
@@ -104,11 +109,19 @@ def main():
     check("采完关掉自己开的标签页", len(closed) == 1 and closed[0][1]["targetId"] == "T_new",
           str(closed))
     front = c.find("Page.bringToFront")
-    check("切回了产品页", len(front) == 1 and front[0][2] == "S_APP", str(front))
+    # 11 月改版后有两次切回：登录确认后先切一次（后台拉数据不抢视线），
+    # 收尾再切一次。断言改成「最后一次切回的是产品页」。
+    check("最后切回的是产品页", bool(front) and front[-1][2] == "S_APP", str(front))
     check("没关用户自己的页面", all(x[1].get("targetId") != "APP" for x in closed))
+    # 收尾顺序：detach（采数会话）→ 关标签 → 切回产品页。中间那次「后台拉取前
+    # 先切回产品页」不参与这条顺序，所以用最后一次 bringToFront 来比。
+    _ms = c.methods()
+    _i_close = _ms.index("Target.closeTarget")
+    _i_front_last = len(_ms) - 1 - _ms[::-1].index("Page.bringToFront")
+    _detached_before_close = any(i < _i_close for i, m in enumerate(_ms)
+                                 if m == "Target.detachFromTarget")
     check("收尾顺序：先 detach 再关标签再切回",
-          c.methods().index("Target.detachFromTarget") < c.methods().index("Target.closeTarget")
-          < c.methods().index("Page.bringToFront"), str(c.methods()))
+          _detached_before_close and _i_front_last > _i_close, str(_ms))
 
     print("\n[2] 复用用户已经开着的抖音页 → 不关，但同样切回产品页")
     c = FakeClient([{"type": "page", "url": APP_URL, "targetId": "APP"},
@@ -121,13 +134,16 @@ def main():
     check("仍然切回产品页", bool(c.find("Page.bringToFront")) and
           c.find("Page.bringToFront")[-1][2] == "S_APP", str(c.find("Page.bringToFront")))
 
-    print("\n[3] 未登录 → 停在抖音页，既不关也不切走")
+    print("\n[3] 未登录 → 留着标签页并把抖音推到前台（用户要扫码）")
     c = FakeClient([{"type": "page", "url": APP_URL, "targetId": "APP"}], NEED_LOGIN_PAYLOAD)
     patch(c)
     data, err, info = D.collect()
     check("报未登录", err is not None and info.get("need_login") is True, str(err))
     check("标签页留着（用户要扫码）", not c.find("Target.closeTarget"))
-    check("不切走（否则用户找不到登录页）", not c.find("Page.bringToFront"))
+    # 11 月改版：need_login 会 _show_tab 把抖音页推到前台——用户得看得见二维码。
+    front = c.find("Page.bringToFront")
+    check("抖音页被推到前台（扫码要看得见）",
+          bool(front) and front[-1][2] not in ("S_APP", None), str(front))
 
     print("\n[4] 找不到产品页时也不能报错")
     c = FakeClient([{"type": "page", "url": "https://www.bing.com/", "targetId": "P1"}], OK_PAYLOAD)

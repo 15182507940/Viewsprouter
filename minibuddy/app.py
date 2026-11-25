@@ -177,7 +177,10 @@ from tools.office import WriteDocument, CreateSummary
 from tools.answer import AnswerUser, AskUser
 
 SAMPLES = {}
-WORKSPACE = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
+# 工作区：采集/导入的 CSV、报告、历次档案。放 %LOCALAPPDATA%\\Viewsprouter\\workspace，
+# 不再放 %TEMP%（会被清理工具删掉）。首次启动把旧 temp 目录的数据搬一次过来。
+WORKSPACE = P.workspace_root()
+_MIGRATED_FILES = P.migrate_legacy_workspace(WORKSPACE)
 os.makedirs(WORKSPACE, exist_ok=True)
 
 
@@ -3569,6 +3572,7 @@ def main():
     else:
         _state = "未接入 API：所有功能已锁定，请放入钥匙文件后重启"
     print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  ({_state})")
+    print(f"工作区 → {WORKSPACE}" + (f"（已从旧目录迁入 {_MIGRATED_FILES} 个文件）" if _MIGRATED_FILES else ""))
     if os.getenv("VIEWSPROUTER_NO_BROWSER", "").lower() not in ("1", "true", "yes"):
         threading.Thread(target=_open_browser_when_ready, args=(port,), daemon=True).start()
     app.run(host="127.0.0.1", port=port, threaded=True)

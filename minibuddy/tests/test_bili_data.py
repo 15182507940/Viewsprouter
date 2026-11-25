@@ -238,7 +238,7 @@ sr_text = json.dumps(sr["data"], ensure_ascii=False)
 real_authors = {r["author"] for r in csv.DictReader(open(src, encoding="utf-8-sig"))}
 cited = [a for a in real_authors if a in sr_text]
 print(f"   方案引用真实UP主: {cited[:3]}  来源={sr['data']['source']}")
-assert sr["data"]["source"].startswith("规则引擎"), "无模型时应走规则生成"
+assert "规则排布动作" in sr["data"]["source"], "无模型时应走规则生成（来源标注须如实写规则排布）"
 assert cited, "方案必须引用至少一位真实 UP 主"
 for bad in ["沙盘上的战争", "半拿铁", "硬核科技观察", "地球脉动"]:
     assert bad not in sr_text, f"不应残留模板文案: {bad}"
@@ -258,7 +258,8 @@ html_bad = open(rep["data"]["report_path"], encoding="utf-8").read()
 print("   连刷全部失衡时的判定:", "信息失衡" if "信息失衡" in html_bad else
       ("信息亚健康" if "信息亚健康" in html_bad else "信息均衡"))
 assert "信息均衡" not in html_bad, "单项崩掉时不能判「信息均衡」"
-assert "最短板：<b>连刷克制 0%</b>" in html_bad, "报告应标出最短板"
+# 报告改版后最短板的标法是维度行上的 <span class="worst">（不再是「最短板：<b>…</b>」一句）
+assert '<span class="worst">最短板</span>' in html_bad, "报告应给最差维度打「最短板」标"
 assert "数据来源：" in html_bad, "报告应标注数据来源"
 
 print("\n" + "=" * 60)

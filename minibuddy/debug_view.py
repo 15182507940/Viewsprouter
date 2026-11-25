@@ -1,8 +1,9 @@
-import os, sys, tempfile
+import os, sys
 sys.path.insert(0, ".")
 import app as A
 c = A.app.test_client()
-ws = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
+ws = A.WORKSPACE
+os.makedirs(ws, exist_ok=True)
 with open(os.path.join(ws, "view_test.html"), "w", encoding="utf-8") as f:
     f.write("<h1>test report</h1>")
 r1 = c.get("/api/artifact/view_test.html")

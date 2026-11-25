@@ -49,6 +49,76 @@ def default_workspace():
     return USER_WS if FROZEN else RES_WS
 
 
+# ---------------------------------------------------------------------------
+# 会话工作区（采集/导入的 CSV、生成的报告、历次档案）
+#
+# 2026-11-25：原来放 tempfile.gettempdir()，但 %TEMP% 会被系统清理工具、
+# 磁盘清理、重启策略顺手删掉，用户的报告和档案说没就没。改到
+# %LOCALAPPDATA%\Viewsprouter\workspace（与钥匙文件同级，不随包分发），
+# 并在首次启动时把旧位置的数据搬一次过来，老用户升级后数据不丢。
+#
+# 可用环境变量 MINIBUDDY_WORKSPACE 覆盖（测试和便携场景用）。
+# ---------------------------------------------------------------------------
+LEGACY_WS = os.path.join(tempfile.gettempdir(), "minibuddy-workspace")
+_MIGRATE_MARK = ".migrated-from-temp"
+
+
+def workspace_root():
+    """会话工作区的绝对路径（不保证已存在）。"""
+    env = (os.environ.get("MINIBUDDY_WORKSPACE") or "").strip()
+    if env:
+        return os.path.abspath(env)
+    base = (os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or "")
+    if not base:
+        # 极端环境（无用户目录）才退回 temp，至少能跑。
+        return LEGACY_WS
+    return os.path.join(base, "Viewsprouter", "workspace")
+
+
+def migrate_legacy_workspace(dst=None):
+    """把旧版 %TEMP%\\minibuddy-workspace 里的数据搬进新目录。
+
+    - 只搬一次：搬完写标记文件，之后不再扫。
+    - 只补缺：目标已存在同名文件则跳过，绝不覆盖用户当前数据。
+    - 不删源：旧目录留着，用户想清自己清，程序不做破坏性动作。
+    返回搬过去的文件数。
+    """
+    dst = os.path.abspath(dst or workspace_root())
+    if os.path.normcase(dst) == os.path.normcase(os.path.abspath(LEGACY_WS)):
+        return 0
+    marker = os.path.join(dst, _MIGRATE_MARK)
+    if os.path.exists(marker):
+        return 0
+    moved = 0
+    if os.path.isdir(LEGACY_WS):
+        for root, _dirs, files in os.walk(LEGACY_WS):
+            rel = os.path.relpath(root, LEGACY_WS)
+            tgt_dir = dst if rel == "." else os.path.join(dst, rel)
+            try:
+                os.makedirs(tgt_dir, exist_ok=True)
+            except OSError:
+                continue
+            for fn in files:
+                src_f = os.path.join(root, fn)
+                dst_f = os.path.join(tgt_dir, fn)
+                if os.path.exists(dst_f):
+                    continue
+                try:
+                    shutil.copy2(src_f, dst_f)
+                    moved += 1
+                except OSError:
+                    pass
+    try:
+        os.makedirs(dst, exist_ok=True)
+        with io.open(marker, "w", encoding="utf-8") as f:
+            f.write("from=%s\nfiles=%d\nat=%s\n" % (
+                LEGACY_WS, moved,
+                __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    except OSError:
+        pass
+    return moved
+
+
 _DEMO_PLUGIN = '''# -*- coding: utf-8 -*-
 """现场演示插件：把文件名末尾的 .txt 去掉，重启 Viewsprouter 即自动生效。"""
 from tools.base import Tool
