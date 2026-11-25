@@ -562,6 +562,7 @@ app = Flask(__name__, static_folder=P.FRONTEND, static_url_path="")
 _GATE_ALLOW = {
     "/api/ai-status", "/api/alive", "/api/activate-key", "/api/open-key-folder",
     "/api/reload-key", "/api/key-info", "/api/clear-key", "/api/llm-providers",
+    "/api/build-info",
 }
 
 
@@ -3492,7 +3493,11 @@ def _admin_cache():
 
 @app.route("/admin")
 def admin_page():
-    return send_from_directory(P.FRONTEND, "admin.html")
+    resp = send_from_directory(P.FRONTEND, "admin.html")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
 
 
 @app.route("/api/users")
@@ -3694,6 +3699,39 @@ def ping():
     })
 
 
+@app.route("/api/build-info")
+def api_build_info():
+    """「我打开的是哪一版」的自证接口。
+
+    以前首页没有任何版本信息，新旧界面长得一模一样，改完用户看不到变化、
+    我也没法自证。这里返回打包时冻结的构建戳 + 本版功能清单，锁死态也放行：
+    浏览器开 /api/build-info 就能确认，不必先解锁。
+    """
+    stamp = _frontend_stamp()
+    return jsonify({
+        "ok": True,
+        "app": "viewsprouter",
+        "build": stamp,
+        "build_label": time.strftime("%Y-%m-%d %H:%M", time.strptime(stamp, "%Y%m%d%H%M%S")),
+        "pid": os.getpid(),
+        "booted_at": _BOOT_TS,
+        "source_mtime": _BOOT_SRC_MTIME,
+        "workspace": WORKSPACE,
+        "features": [
+            "心跳超时 5 分钟 / 切回页面补心跳",
+            "报告追问抽主题真搜 B 站",
+            "整段对话全链路输入 + 你说过的话对照卡",
+            "有关 X 的知识句式识别",
+            "历次体检档案 + 资源有用/没用反馈",
+            "资源池收紧 + 报告瘦身",
+            "左栏历史记录右键删除",
+            "品类归并 473→8 类 / 报告导语修正",
+            "本地管理页 /admin",
+            "使用者档案与数据按人隔离",
+        ],
+    })
+
+
 @app.route("/")
 def index():
     """首页。
@@ -3704,11 +3742,23 @@ def index():
     path = os.path.join(P.FRONTEND, "index.html")
     try:
         html = io.open(path, encoding="utf-8").read()
-        html = re.sub(r"\?v=[0-9A-Za-z_.-]+", "?v=" + _frontend_stamp(), html)
-        return Response(html, mimetype="text/html; charset=utf-8")
+        stamp = _frontend_stamp()
+        # 构建标记：取打包产物里前端文件的修改时间（打包时冻结），
+        # 让用户一眼能分辨「我打开的是哪一版」——此前界面没有任何版本信息，
+        # 新旧长得完全一样，改了也常被当成没改。
+        label = time.strftime("%m-%d %H:%M", time.strptime(stamp, "%Y%m%d%H%M%S"))
+        html = html.replace("__BUILD_STAMP__", stamp).replace("__BUILD_LABEL__", label)
+        html = re.sub(r"\?v=[0-9A-Za-z_.-]+", "?v=" + stamp, html)
+        resp = Response(html, mimetype="text/html; charset=utf-8")
     except Exception as e:
         print(f"[首页] 读取失败：{e}")
         return send_from_directory(P.FRONTEND, "index.html")
+    # 首页本身必须禁缓存：否则浏览器一直用缓存的旧 HTML，
+    # 换了新 exe 也还是旧界面（静态资源有 ?v=，HTML 自己却没有）。
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
 
 
 def _newest_source_mtime():
