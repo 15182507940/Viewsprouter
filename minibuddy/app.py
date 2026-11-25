@@ -1442,7 +1442,7 @@ def _extract_asks(dialog):
 
 
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
-              session_id="default", report_id=""):
+              session_id="default", report_id="", uid=""):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
@@ -1629,6 +1629,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                     # 【会话隔离】给报告打上归属标记：
                     # 新对话的 /api/reports 只列自己的报告，不会把这份当成自己的成果。
                     _tag_report_session(rid, session_id)
+                    # 【使用者归属】这份报告归当前使用者，管理页按 uid 分账。
+                    _tag_report_user(rid, uid)
                     # 【对话模式】报告不是「右栏自动出现的一块 DOM」，而是
                     # 这条会话里的一张产物卡；登记 + 推事件，由用户点开才预览。
                     try:
@@ -1855,13 +1857,20 @@ def create_task():
     # 【报告追问】前端带上当前报告的 rid：后端据此取出那份报告的真实内容注入主循环，
     # 让用户「问我这份报告」能被答上来，而不是被当成新检测重跑一遍。
     report_id = str(data.get("report_id") or "")
+    # 【使用者归属】前端下拉选中的 uid；没带（老前端 / 脚本直调）就用当前 active。
+    with _USERS_LOCK:
+        _ud = _load_users()
+    _uid = str(data.get("uid") or "")
+    if not _user_by_uid(_ud, _uid):
+        _uid = _ud.get("active") or DEFAULT_UID
+    _tag_session_user(sid, _uid)
     try:
         session_store.append_agent_message("user", task or "分析我的观看记录", session_id=sid)
     except Exception:
         pass
     threading.Thread(target=run_agent,
                      args=(task_id, task, identity, sample, q, days,
-                           data.get("dialog") or [], sid, report_id), daemon=True).start()
+                           data.get("dialog") or [], sid, report_id, _uid), daemon=True).start()
     return jsonify({"task_id": task_id})
 
 
@@ -3186,13 +3195,177 @@ def cleanup():
 
 
 # ---------------------------------------------------------------------------
-# 本地管理页（/admin）：单机软件的「后台」。
+# 本地使用者（用户）档案 —— 单机版「管理用户」。
 #
-# 这个软件没有账号体系——数据只在本机，所以「管理用户」在本产品里的正确
-# 形态是「管理这台电脑上的东西」：报告档案、每条对话的采集数据、缓存、日志。
-# 全部接口都在 /api/admin/ 下，未解锁时同样被 _lock_gate 403，不会变成绕过
+# 软件是本地单机设计，不做联网账号 / 密码登录（钥匙门禁是激活，不是身份）。
+# 「用户」= 本机上的使用者档案：一台电脑可以有多位使用者，各有名字与身份自述，
+# 各自生成的报告、采集数据按 uid 归属并互相隔离。档案只存本机工作区，不出网。
+#
+# 归属规则：报告元数据写 uid；会话目录写 user.json。更早的历史数据没有标记，
+# 一律归到默认档案 u-local，不会凭空消失，也不会错挂到新建的使用者名下。
+#
+# 管理页 /admin 同时管这些数据：报告档案、每条对话的采集数据、缓存、日志。
+# 全部接口都在 /api/admin/ 下，未解锁时一样被 _lock_gate 403，不会变成绕过
 # 钥匙的后门。删除只允许落在 WORKSPACE 域内（与 /api/cleanup 同一沙箱纪律）。
 # ---------------------------------------------------------------------------
+DEFAULT_UID = "u-local"
+_USERS_LOCK = threading.Lock()
+_UID_RE = re.compile(r"^u-[0-9a-f]{8}$")
+
+
+def _users_file():
+    """动态取路径：测试/迁移覆盖 WORKSPACE 后不会写到别处去。"""
+    return os.path.join(WORKSPACE, "users.json")
+
+
+def _default_users():
+    now = int(time.time())
+    return {
+        "active": DEFAULT_UID,
+        "users": [{
+            "uid": DEFAULT_UID, "name": "本机使用者",
+            "identity": "", "note": "软件自动创建；改造前的历史数据都归在这份档案下",
+            "created": now, "last_used": now,
+        }],
+    }
+
+
+def _load_users():
+    """读档案表；文件不存在 / 损坏都回落到默认档案（并写回一份）。"""
+    try:
+        with open(_users_file(), encoding="utf-8") as f:
+            d = json.load(f) or {}
+        if not isinstance(d.get("users"), list) or not d["users"]:
+            raise ValueError("empty users")
+        return d
+    except Exception:
+        d = _default_users()
+        try:
+            _save_users(d)
+        except OSError:
+            pass
+        return d
+
+
+def _save_users(d):
+    tmp = _users_file() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, _users_file())
+
+
+def _user_by_uid(d, uid):
+    for u in d["users"]:
+        if u.get("uid") == uid:
+            return u
+    return None
+
+
+def _report_owner_uid(rid):
+    """报告属于哪位使用者；没打标记的历史报告归默认档案。"""
+    p = os.path.join(WORKSPACE, str(rid) + ".json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            uid = (json.load(f) or {}).get("uid")
+    except Exception:
+        return DEFAULT_UID
+    return uid if uid and (uid == DEFAULT_UID or _UID_RE.match(uid)) else DEFAULT_UID
+
+
+def _session_owner_uid(sid):
+    d = os.path.join(WORKSPACE, SESSION_DIRNAME, _sid(sid))
+    try:
+        with open(os.path.join(d, "user.json"), encoding="utf-8") as f:
+            uid = (json.load(f) or {}).get("uid")
+    except Exception:
+        return DEFAULT_UID
+    return uid if uid and (uid == DEFAULT_UID or _UID_RE.match(uid)) else DEFAULT_UID
+
+
+def _tag_report_user(rid, uid=None):
+    """报告元数据写入使用者 uid（与 _tag_report_session 同一处调用）。"""
+    if not rid:
+        return
+    p = os.path.join(WORKSPACE, str(rid) + ".json")
+    if not os.path.exists(p):
+        return
+    uid = uid or _load_users().get("active") or DEFAULT_UID
+    try:
+        with open(p, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+        meta["uid"] = uid
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, default=str)
+        os.replace(tmp, p)
+    except Exception as e:
+        print(f"[使用者] 报告归属标记失败（不影响报告本身）：{e}")
+
+
+def _tag_session_user(sid, uid=None):
+    """在这条会话自己的目录里记下归属使用者。"""
+    s = _sid(sid)
+    if s == "default":
+        return
+    d = os.path.join(WORKSPACE, SESSION_DIRNAME, s)
+    try:
+        os.makedirs(d, exist_ok=True)
+        uid = uid or _load_users().get("active") or DEFAULT_UID
+        with open(os.path.join(d, "user.json"), "w", encoding="utf-8") as f:
+            json.dump({"uid": uid}, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[使用者] 会话归属标记失败（不影响采集）：{e}")
+
+
+def _admin_users(reports=None, sessions=None):
+    """每位使用者的档案 + 名下报告 / 会话统计。"""
+    with _USERS_LOCK:
+        d = _load_users()
+    reports = reports if reports is not None else _admin_reports()[0]
+    sessions = sessions if sessions is not None else _admin_sessions()
+    active = d.get("active") or DEFAULT_UID
+    out = []
+    for u in d["users"]:
+        uid = u["uid"]
+        rs = [r for r in reports if _report_owner_uid(r["rid"]) == uid]
+        ss = [s for s in sessions if _session_owner_uid(s["sid"]) == uid]
+        size = sum(r["size"] for r in rs) + sum(s["size"] for s in ss)
+        out.append({
+            **u,
+            "reports": len(rs), "sessions": len(ss),
+            "size": size, "size_text": _fmt_size(size),
+            "is_default": uid == DEFAULT_UID,
+            "is_active": uid == active,
+        })
+    return active, out
+
+
+def _purge_user_data(uid):
+    """删使用者时连带清理其名下报告与会话数据（全部在 WORKSPACE 域内）。"""
+    removed = []
+    for r in _admin_reports()[0]:
+        rid = r["rid"]
+        if _report_owner_uid(rid) != uid or not _REPORT_ID_RE.match(rid):
+            continue
+        for suffix in (".html", ".json", "-poster.html"):
+            p = os.path.join(WORKSPACE, rid + suffix)
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                    removed.append(rid + suffix)
+                except OSError:
+                    pass
+    base = os.path.join(WORKSPACE, SESSION_DIRNAME)
+    for s in _admin_sessions():
+        sid = _sid(s["sid"])
+        if _session_owner_uid(sid) != uid:
+            continue
+        d = os.path.join(base, sid)
+        if os.path.normpath(d).startswith(os.path.normpath(base)) and os.path.isdir(d):
+            shutil.rmtree(d, ignore_errors=True)
+            removed.append(f"sessions/{sid}/")
+            SAMPLE_BY_SID.pop(sid, None)
+    return removed
 def _dir_size(path):
     """递归算目录占用的字节数；目录不存在返回 0。"""
     total = 0
@@ -3322,16 +3495,105 @@ def admin_page():
     return send_from_directory(P.FRONTEND, "admin.html")
 
 
+@app.route("/api/users")
+def api_users():
+    """主界面下拉：当前使用者 + 精简档案列表（不扫盘，启动时不拖慢）。"""
+    with _USERS_LOCK:
+        d = _load_users()
+    return jsonify({
+        "ok": True,
+        "active": d.get("active") or DEFAULT_UID,
+        "users": [{"uid": u.get("uid"), "name": u.get("name", ""),
+                   "identity": u.get("identity", "")} for u in d["users"]],
+    })
+
+
+@app.route("/api/admin/users")
+def admin_users_get():
+    active, users = _admin_users()
+    return jsonify({"ok": True, "active": active, "users": users})
+
+
+@app.route("/api/admin/users", methods=["POST"])
+def admin_users_post():
+    """使用者档案：create / switch / update / delete。"""
+    body = request.get_json(silent=True) or {}
+    action = str(body.get("action") or "")
+    with _USERS_LOCK:
+        d = _load_users()
+        if action == "create":
+            name = str(body.get("name") or "").strip()[:32]
+            if not name:
+                return jsonify({"ok": False, "error": "使用者名称不能为空"}), 400
+            if len(d["users"]) >= 20:
+                return jsonify({"ok": False, "error": "最多 20 位使用者"}), 400
+            uid = "u-" + uuid.uuid4().hex[:8]
+            now = int(time.time())
+            d["users"].append({
+                "uid": uid, "name": name,
+                "identity": str(body.get("identity") or "").strip()[:120],
+                "note": str(body.get("note") or "").strip()[:200],
+                "created": now, "last_used": now,
+            })
+            d["active"] = uid
+            _save_users(d)
+            return jsonify({"ok": True, "uid": uid, "active": uid})
+        uid = str(body.get("uid") or "")
+        u = _user_by_uid(d, uid)
+        if not u:
+            return jsonify({"ok": False, "error": "找不到这位使用者"}), 404
+        if action == "switch":
+            d["active"] = uid
+            u["last_used"] = int(time.time())
+            _save_users(d)
+            return jsonify({"ok": True, "active": uid})
+        if action == "update":
+            if "name" in body:
+                name = str(body.get("name") or "").strip()[:32]
+                if not name:
+                    return jsonify({"ok": False, "error": "使用者名称不能为空"}), 400
+                u["name"] = name
+            if "identity" in body:
+                u["identity"] = str(body.get("identity") or "").strip()[:120]
+            if "note" in body:
+                u["note"] = str(body.get("note") or "").strip()[:200]
+            _save_users(d)
+            return jsonify({"ok": True, "uid": uid})
+        if action == "delete":
+            if uid == DEFAULT_UID:
+                return jsonify({"ok": False,
+                                "error": "默认档案不可删除（可以改名）；历史数据都归在它名下"}), 400
+            d["users"] = [x for x in d["users"] if x.get("uid") != uid]
+            if d.get("active") == uid:
+                d["active"] = d["users"][0]["uid"] if d["users"] else DEFAULT_UID
+            _save_users(d)
+            removed = _purge_user_data(uid)
+            return jsonify({"ok": True, "removed": removed, "active": d["active"]})
+        return jsonify({"ok": False, "error": "未知操作"}), 400
+
+
 @app.route("/api/admin/overview")
 def admin_overview():
     """管理页总览：报告 / 会话 / 缓存三张清单 + 工作区占用 + 进程信息。"""
     reports, report_size = _admin_reports()
     sessions = _admin_sessions()
     cache = _admin_cache()
+    active, users = _admin_users(reports, sessions)
+    # 报告 / 会话清单带上所属使用者，管理页按人分账
+    _uname = {u["uid"]: u.get("name", "") for u in users}
+    for r in reports:
+        r["uid"] = _report_owner_uid(r["rid"])
+        r["user_name"] = _uname.get(r["uid"], "（档案已删除）")
+    for s in sessions:
+        s["uid"] = _session_owner_uid(s["sid"])
+        s["user_name"] = _uname.get(s["uid"], "（档案已删除）")
     log_file = P.LOG_FILE
     return jsonify({
         "ok": True,
         "workspace": WORKSPACE,
+        "active_user": active,
+        "user_count": len(users),
+        "users": users,
         "workspace_size": _dir_size(WORKSPACE),
         "workspace_size_text": _fmt_size(_dir_size(WORKSPACE)),
         "reports": reports,

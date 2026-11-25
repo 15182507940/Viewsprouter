@@ -981,6 +981,8 @@
     const sep = url.indexOf("?") >= 0 ? "&" : "?";
     return url + sep + "session_id=" + encodeURIComponent(agentSessionId);
   }
+  /* 当前使用者 uid：报告与采集数据按它归属，管理页按人分账。启动时从服务端读 active。 */
+  let currentUid = "";
   let agentHistory = [];
   let currentTaskText = "";
 
@@ -2681,6 +2683,8 @@
           // 检测阶段也要遵守用户在弹窗里选的时间范围（样例数据不适用）
           days: biliDays,
           session_id: agentSessionId,
+          // 当前使用者：报告与采集数据按 uid 归属，管理页按人分账
+          uid: currentUid,
           // 当前报告的 rid：追问时后端据此取那份报告的真实数据注入主循环，
           // 让「我的茧型为什么这样」这类问题能基于报告回答，而不是重跑检测。
           report_id: lastReportId || "",
@@ -4636,6 +4640,58 @@
 
   // 刷新后若上次检测还没结束，自动等报告落盘并接回显示
   restorePendingReport();
+
+  /* ================= 当前使用者（本地档案） =================
+     单机没有联网账号，「用户」是本机使用者档案。切换后开一条新会话，
+     保证这一轮采集的报告不会混到上一位使用者名下。 */
+  function _userEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g,
+      c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  }
+
+  async function loadUsers() {
+    const sel = $("userSelect");
+    if (!sel) return;
+    try {
+      const r = await fetch(API + "/api/users", { cache: "no-store" });
+      if (!r.ok) return;                    // 未解锁时 403：安静跳过
+      const d = await r.json();
+      if (!d.ok) return;
+      const list = d.users || [];
+      currentUid = d.active || "";
+      sel.innerHTML = list.map(u =>
+        `<option value="${_userEsc(u.uid)}">${_userEsc(u.name || u.uid)}</option>`).join("");
+      sel.value = currentUid;
+      const cur = list.find(u => u.uid === currentUid);
+      sel.title = "当前使用者：" + (cur ? cur.name : "—") + "（切换后会开启新对话）";
+    } catch (e) { /* 拿不到就保持默认，不挡主流程 */ }
+  }
+
+  (function bindUserSelect() {
+    const sel = $("userSelect");
+    if (!sel) return;
+    sel.addEventListener("change", async () => {
+      const uid = sel.value;
+      const name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : uid;
+      try {
+        const r = await fetch(API + "/api/admin/users", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "switch", uid }),
+        });
+        const d = await r.json();
+        if (!d.ok) { console.warn("[Viewsprouter] 切换使用者失败：", d.error); return; }
+        currentUid = uid;
+        // 换一条新会话：这一轮的数据归新使用者，不沿用上一位的采集记录
+        const ns = $("newSessionBtn");
+        if (ns) ns.click(); else _rotateAgentSid();
+        if (el.statusText) el.statusText.textContent = "当前使用者：" + name;
+        console.log("[Viewsprouter] 使用者 → " + name + " (" + uid + ")");
+      } catch (e) { console.warn("[Viewsprouter] 切换使用者失败：", e); }
+    });
+    // 从管理页切回来时刷新下拉（那边可能新建 / 删除了使用者）
+    window.addEventListener("focus", loadUsers);
+    loadUsers();
+  })();
 
   // 启动时不再自动跑 /api/auto-discover。它会扫描项目目录和「下载」文件夹，
   // 把以前导出的 CSV 自动导入并点亮「开始检测」——等于用旧数据代替了本次采集。

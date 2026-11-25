@@ -36,9 +36,20 @@
   button:hover{border-color:var(--green);color:var(--green)}
   button.del{color:var(--danger)}
   button.del:hover{border-color:var(--danger)}
+  button.primary{background:var(--green);color:#fff;border-color:var(--green)}
+  button.primary:hover{color:#fff;opacity:.88}
+  button:disabled{opacity:.42;cursor:not-allowed}
+  button:disabled:hover{border-color:var(--line);color:var(--ink)}
+  input{border:1px solid var(--line);background:#fff;border-radius:8px;
+        padding:6px 9px;font-size:12px;color:var(--ink);max-width:190px}
+  input:focus{outline:none;border-color:var(--green)}
+  .form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .form-row label{font-size:12px;color:var(--sub)}
   .empty{color:var(--sub);padding:14px 4px}
   .tag{display:inline-block;background:var(--green-soft);color:var(--green);
        border-radius:6px;padding:1px 8px;font-size:12px;margin-left:6px}
+  .tag.mine{background:#FFF4E5;color:var(--warn)}
+  .current{color:var(--green);font-weight:600}
   pre{background:#0F1B17;color:#CFE8DF;border-radius:10px;padding:14px;
       font-size:12px;line-height:1.55;max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-all}
   .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
@@ -53,11 +64,23 @@
 <div class="wrap">
   <header>
     <h1>本地管理页</h1>
-    <span class="muted">管理这台电脑上的报告档案、对话数据、缓存与日志 · 数据不出本机</span>
+    <span class="muted">管理本机使用者档案，以及各自的报告、对话数据、缓存与日志 · 数据不出本机</span>
   </header>
   <div class="locked" id="locked">软件处于锁定状态：请先在主页放入钥匙解锁，再刷新本页。</div>
 
   <div class="topline" id="stats"></div>
+
+  <section>
+    <h2>使用者管理 <span class="muted" id="activeUser"></span></h2>
+    <div class="hint">软件是本地单机设计：没有联网账号，这里的「用户」指这台电脑上的使用者档案。切换后新生成的报告与采集数据归到所选使用者名下，彼此隔离；删使用者会连带清掉他名下的数据。改造前的历史数据统一归「本机使用者」。</div>
+    <form class="form-row" id="userForm">
+      <label>名称 <input id="uName" placeholder="如：张三" maxlength="32" required></label>
+      <label>身份自述 <input id="uIdentity" placeholder="如：大三学生" maxlength="120"></label>
+      <label>备注 <input id="uNote" placeholder="选填" maxlength="200"></label>
+      <button type="submit" class="primary">新建使用者</button>
+    </form>
+    <div id="userBox"></div>
+  </section>
 
   <section>
     <h2>报告档案 <span class="muted" id="reportSize"></span></h2>
@@ -73,7 +96,7 @@
 
   <section>
     <h2>缓存与数据文件</h2>
-    <div class="hint">推荐记忆、抓取缓存、会话状态等。删掉后软件会自动重建，只是下轮推荐少了「最近推过谁」的记忆。</div>
+    <div class="hint">推荐记忆、抓取缓存、使用者档案、会话状态等。删掉后软件会自动重建，只是下轮推荐少了「最近推过谁」的记忆。</div>
     <div id="cacheBox"></div>
   </section>
 
@@ -91,21 +114,32 @@ let DATA = null;
 
 function toast(msg){
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2200);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400);
 }
 async function jget(url){
   const r = await fetch(url);
   if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
   return r.json();
 }
-
+async function jpost(url, body){
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"},
+                              body: JSON.stringify(body)});
+  if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
+  return r.json();
+}
 function esc(s){
   return String(s == null ? "" : s).replace(/[&<>"']/g,
     c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
+function when(ts){
+  if (!ts) return "—";
+  try { return new Date(ts * 1000).toLocaleString("zh-CN", {hour12:false}); }
+  catch (e) { return "—"; }
+}
 
 function renderStats(d){
   const boxes = [
+    ["使用者", d.user_count != null ? d.user_count + " 位" : "—", "当前：" + (d.active_name || "—")],
     ["报告档案", d.reports.length + " 份", d.report_size_text],
     ["对话数据", d.sessions.length + " 条", ""],
     ["缓存文件", d.cache.length + " 个", ""],
@@ -116,6 +150,30 @@ function renderStats(d){
     `<div class="stat"><b>${esc(v)}</b><span>${esc(t)}${s ? " · " + esc(s) : ""}</span></div>`).join("");
 }
 
+function renderUsers(d){
+  const active = d.active_user;
+  const cur = (d.users || []).find(u => u.uid === active);
+  $("activeUser").textContent = cur ? "· 当前：" + cur.name : "";
+  const rows = (d.users || []).map(u => `
+    <tr>
+      <td class="${u.is_active ? "current" : ""}">${esc(u.name)}${u.is_active ? '<span class="tag">当前</span>' : ""}${u.is_default ? '<span class="tag mine">默认</span>' : ""}</td>
+      <td>${esc(u.identity || "—")}</td>
+      <td>${u.reports} 份</td>
+      <td>${u.sessions} 条</td>
+      <td>${esc(u.size_text)}</td>
+      <td>${esc(when(u.last_used))}</td>
+      <td>
+        <button data-act="switch" data-uid="${esc(u.uid)}" ${u.is_active ? "disabled" : ""}>切换</button>
+        <button data-act="edit" data-uid="${esc(u.uid)}" data-name="${esc(u.name)}" data-ident="${esc(u.identity || "")}">编辑</button>
+        <button class="del" data-act="del" data-uid="${esc(u.uid)}" data-name="${esc(u.name)}"
+                data-n="${u.reports}" data-m="${u.sessions}" ${u.is_default ? "disabled" : ""}>删除</button>
+      </td>
+    </tr>`).join("");
+  $("userBox").innerHTML = rows
+    ? `<table><tr><th>使用者</th><th>身份自述</th><th>报告</th><th>对话</th><th>占用</th><th>最近使用</th><th></th></tr>${rows}</table>`
+    : `<div class="empty">还没有使用者档案。</div>`;
+}
+
 function renderReports(d){
   $("reportSize").textContent = "· " + d.report_size_text;
   const rows = d.reports.map(r => `
@@ -123,6 +181,7 @@ function renderReports(d){
       <td>${esc(r.label)}</td>
       <td><code>${esc(r.rid)}</code>${r.has_poster ? '<span class="tag">含海报</span>' : ""}</td>
       <td>${r.score != null ? esc(r.score) + " 分 " + esc(r.grade) : "—"}</td>
+      <td>${esc(r.user_name || "—")}</td>
       <td>${esc(r.session_id || "（无会话标记）")}</td>
       <td>${esc(r.size_text)}</td>
       <td>
@@ -131,7 +190,7 @@ function renderReports(d){
       </td>
     </tr>`).join("");
   $("reportBox").innerHTML = rows
-    ? `<table><tr><th>生成时间</th><th>报告 ID</th><th>评分</th><th>所属对话</th><th>占用</th><th></th></tr>${rows}</table>`
+    ? `<table><tr><th>生成时间</th><th>报告 ID</th><th>评分</th><th>所属使用者</th><th>所属对话</th><th>占用</th><th></th></tr>${rows}</table>`
     : `<div class="empty">还没有报告。回主页做一次检测就会出现在这里。</div>`;
 }
 
@@ -139,13 +198,14 @@ function renderSessions(d){
   const rows = d.sessions.map(s => `
     <tr>
       <td><code>${esc(s.sid)}</code></td>
+      <td>${esc(s.user_name || "—")}</td>
       <td>${esc(s.label || "—")}</td>
       <td>${s.files} 个文件</td>
       <td>${esc((s.size / 1024).toFixed(0))} KB</td>
       <td><button class="del" data-kind="session" data-id="${esc(s.sid)}">删除数据</button></td>
     </tr>`).join("");
   $("sessionBox").innerHTML = rows
-    ? `<table><tr><th>对话 ID</th><th>最近活动</th><th>文件</th><th>占用</th><th></th></tr>${rows}</table>`
+    ? `<table><tr><th>对话 ID</th><th>所属使用者</th><th>最近活动</th><th>文件</th><th>占用</th><th></th></tr>${rows}</table>`
     : `<div class="empty">还没有独立对话的数据目录（旧数据都在根目录，走「缓存与数据文件」区）。</div>`;
 }
 
@@ -166,7 +226,10 @@ async function load(){
   try { DATA = await jget("/api/admin/overview"); }
   catch (e) { if (e.message === "locked") return; toast("加载失败：" + e.message); return; }
   $("locked").style.display = "none";
-  renderStats(DATA); renderReports(DATA); renderSessions(DATA); renderCache(DATA);
+  const cur = (DATA.users || []).find(u => u.uid === DATA.active_user);
+  DATA.active_name = cur ? cur.name : "—";
+  renderStats(DATA); renderUsers(DATA); renderReports(DATA);
+  renderSessions(DATA); renderCache(DATA);
   try {
     const lg = await jget("/api/admin/log?lines=150");
     $("logPath").textContent = "· " + (lg.note || lg.path || "");
@@ -174,7 +237,59 @@ async function load(){
   } catch (e) { $("logBox").textContent = "（日志读取失败）"; }
 }
 
+$("userForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const name = $("uName").value.trim();
+  if (!name) { toast("请填名称"); return; }
+  try {
+    const d = await jpost("/api/admin/users", {
+      action: "create", name,
+      identity: $("uIdentity").value.trim(), note: $("uNote").value.trim(),
+    });
+    if (!d.ok) { toast(d.error || "新建失败"); return; }
+    $("uName").value = $("uIdentity").value = $("uNote").value = "";
+    toast("已新建并切换到「" + name + "」");
+  } catch (e) { toast("新建失败：" + e.message); }
+  load();
+});
+
 document.addEventListener("click", async (ev) => {
+  const act = ev.target.closest("button[data-act]");
+  if (act) {
+    const uid = act.dataset.uid;
+    if (act.dataset.act === "switch") {
+      try {
+        const d = await jpost("/api/admin/users", {action: "switch", uid});
+        if (!d.ok) { toast(d.error || "切换失败"); return; }
+        toast("已切换使用者");
+      } catch (e) { toast("切换失败：" + e.message); }
+      load();
+      return;
+    }
+    if (act.dataset.act === "edit") {
+      const name = prompt("使用者名称：", act.dataset.name);
+      if (name === null) return;
+      const identity = prompt("身份自述（可留空）：", act.dataset.ident || "");
+      if (identity === null) return;
+      try {
+        const d = await jpost("/api/admin/users", {action: "update", uid, name, identity});
+        if (!d.ok) { toast(d.error || "保存失败"); return; }
+        toast("已保存");
+      } catch (e) { toast("保存失败：" + e.message); }
+      load();
+      return;
+    }
+    if (act.dataset.act === "del") {
+      if (!confirm(`确定删除使用者「${act.dataset.name}」？\n将同时删除其 ${act.dataset.n} 份报告、${act.dataset.m} 条对话数据，不可恢复。`)) return;
+      try {
+        const d = await jpost("/api/admin/users", {action: "delete", uid});
+        if (!d.ok) { toast(d.error || "删除失败"); return; }
+        toast("已删除使用者及其名下数据（" + (d.removed || []).length + " 项）");
+      } catch (e) { toast("删除失败：" + e.message); }
+      load();
+      return;
+    }
+  }
   const btn = ev.target.closest("button.del");
   if (!btn) return;
   const kind = btn.dataset.kind, id = btn.dataset.id;
