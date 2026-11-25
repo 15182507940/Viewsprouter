@@ -17,6 +17,7 @@ import json
 import time
 import uuid
 import queue
+import shutil
 import threading
 import datetime
 import tempfile
@@ -3182,6 +3183,232 @@ def cleanup():
                 pass
 
     return jsonify({"ok": True, "removed": removed, "cats": cats})
+
+
+# ---------------------------------------------------------------------------
+# 本地管理页（/admin）：单机软件的「后台」。
+#
+# 这个软件没有账号体系——数据只在本机，所以「管理用户」在本产品里的正确
+# 形态是「管理这台电脑上的东西」：报告档案、每条对话的采集数据、缓存、日志。
+# 全部接口都在 /api/admin/ 下，未解锁时同样被 _lock_gate 403，不会变成绕过
+# 钥匙的后门。删除只允许落在 WORKSPACE 域内（与 /api/cleanup 同一沙箱纪律）。
+# ---------------------------------------------------------------------------
+def _dir_size(path):
+    """递归算目录占用的字节数；目录不存在返回 0。"""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    return total
+
+
+def _fmt_size(n):
+    if n >= 1024 * 1024:
+        return f"{n / 1024 / 1024:.1f} MB"
+    if n >= 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n} B"
+
+
+def _admin_reports():
+    """WORKSPACE 里所有报告（含海报与元数据）的清单与占用。"""
+    items, total = [], 0
+    try:
+        names = os.listdir(WORKSPACE)
+    except OSError:
+        names = []
+    seen = set()
+    for fn in names:
+        rid = fn[:-5] if fn.endswith(".html") else fn[:-5] if fn.endswith(".json") else ""
+        if not rid or not _REPORT_ID_RE.match(rid):
+            continue
+        if rid in seen:
+            continue
+        seen.add(rid)
+        main = os.path.join(WORKSPACE, rid + ".html")
+        poster = os.path.join(WORKSPACE, rid + "-poster.html")
+        meta = os.path.join(WORKSPACE, rid + ".json")
+        size = sum(os.path.getsize(p) for p in (main, poster, meta)
+                   if os.path.exists(p))
+        total += size
+        info = {}
+        if os.path.exists(meta):
+            try:
+                with open(meta, encoding="utf-8") as fh:
+                    info = json.load(fh) or {}
+            except Exception:
+                info = {}
+        try:
+            mt = int(os.path.getmtime(main))
+        except OSError:
+            mt = 0
+        items.append({
+            "rid": rid,
+            "mtime": mt,
+            "label": time.strftime("%Y-%m-%d %H:%M", time.localtime(mt)) if mt else "（时间未知）",
+            "size": size,
+            "size_text": _fmt_size(size),
+            "has_poster": os.path.exists(poster),
+            "score": info.get("score"),
+            "grade": info.get("grade") or "",
+            "session_id": _sid(info.get("session_id")) if info.get("session_id") else "",
+        })
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items, total
+
+
+def _admin_sessions():
+    """sessions/ 下每条对话的数据目录（文件数 / 占用 / 最近活动时间）。"""
+    root = os.path.join(WORKSPACE, SESSION_DIRNAME)
+    out = []
+    try:
+        sids = os.listdir(root)
+    except OSError:
+        sids = []
+    for sid in sids:
+        d = os.path.join(root, sid)
+        if not os.path.isdir(d):
+            continue
+        files = []
+        for root2, _d2, fs2 in os.walk(d):
+            files.extend(fs2)
+        newest = 0
+        for root2, _d2, fs2 in os.walk(d):
+            for fn in fs2:
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(root2, fn)))
+                except OSError:
+                    pass
+        out.append({
+            "sid": sid,
+            "files": len(files),
+            "size": _dir_size(d),
+            "mtime": int(newest),
+            "label": time.strftime("%Y-%m-%d %H:%M", time.localtime(newest)) if newest else "",
+        })
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+def _admin_cache():
+    """WORKSPACE 根目录里的缓存/数据文件（报告与海报除外）。"""
+    out = []
+    try:
+        names = os.listdir(WORKSPACE)
+    except OSError:
+        names = []
+    for fn in names:
+        p = os.path.join(WORKSPACE, fn)
+        if not os.path.isfile(p):
+            continue
+        if fn.endswith(".html"):
+            continue                       # 报告走报告区
+        if fn.endswith(".json") and _REPORT_ID_RE.match(fn[:-5]):
+            continue                       # 报告元数据跟着报告走
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out.append({"name": fn, "size": st.st_size, "mtime": int(st.st_mtime)})
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+@app.route("/admin")
+def admin_page():
+    return send_from_directory(P.FRONTEND, "admin.html")
+
+
+@app.route("/api/admin/overview")
+def admin_overview():
+    """管理页总览：报告 / 会话 / 缓存三张清单 + 工作区占用 + 进程信息。"""
+    reports, report_size = _admin_reports()
+    sessions = _admin_sessions()
+    cache = _admin_cache()
+    log_file = P.LOG_FILE
+    return jsonify({
+        "ok": True,
+        "workspace": WORKSPACE,
+        "workspace_size": _dir_size(WORKSPACE),
+        "workspace_size_text": _fmt_size(_dir_size(WORKSPACE)),
+        "reports": reports,
+        "report_size_text": _fmt_size(report_size),
+        "sessions": sessions,
+        "cache": cache,
+        "boot_ts": int(_BOOT_TS),
+        "boot_label": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_BOOT_TS)),
+        "pid": os.getpid(),
+        "log_file": log_file,
+        "log_exists": os.path.exists(log_file),
+    })
+
+
+@app.route("/api/admin/delete", methods=["POST"])
+def admin_delete():
+    """管理页删除：kind = report / session / cache，id 由总览接口给过。"""
+    body = request.get_json(silent=True) or {}
+    kind = str(body.get("kind") or "")
+    ident = str(body.get("id") or "")
+    removed = []
+    if kind == "report":
+        rid = ident
+        if not _REPORT_ID_RE.match(rid):
+            return jsonify({"ok": False, "error": "报告 id 形状不对"}), 400
+        for suffix in (".html", ".json", "-poster.html"):
+            p = os.path.join(WORKSPACE, rid + suffix)
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                    removed.append(rid + suffix)
+                except OSError:
+                    pass
+    elif kind == "session":
+        sid = _sid(ident)
+        if sid == "default":
+            return jsonify({"ok": False, "error": "default 会话是根目录，不在会话管理范围"}), 400
+        d = os.path.join(WORKSPACE, SESSION_DIRNAME, sid)
+        # 沙箱纪律：只允许删 WORKSPACE/sessions/ 这一层以下的目录
+        if os.path.normpath(d).startswith(os.path.normpath(os.path.join(WORKSPACE, SESSION_DIRNAME))) \
+                and os.path.isdir(d):
+            shutil.rmtree(d, ignore_errors=True)
+            removed.append(f"sessions/{sid}/")
+            # 这条对话的数据源表还挂在内存里的话，一并摘掉，避免「删了还在用」
+            SAMPLE_BY_SID.pop(sid, None)
+    elif kind == "cache":
+        fn = os.path.basename(ident)         # 防路径穿越：只留文件名
+        p = os.path.join(WORKSPACE, fn)
+        if os.path.normpath(p).startswith(os.path.normpath(WORKSPACE)) and os.path.isfile(p):
+            try:
+                os.remove(p)
+                removed.append(fn)
+            except OSError:
+                pass
+    else:
+        return jsonify({"ok": False, "error": "未知类型"}), 400
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/api/admin/log")
+def admin_log():
+    """日志尾部（只读）。冻结包写 %LOCALAPPDATA%\\Viewsprouter\\exe\\logs\\backend.log。"""
+    try:
+        n = max(10, min(500, int(request.args.get("lines") or 150)))
+    except (TypeError, ValueError):
+        n = 150
+    path = P.LOG_FILE
+    if not os.path.exists(path):
+        return jsonify({"ok": True, "lines": [], "path": path,
+                        "note": "本机还没有日志文件（源码树直接跑时日志只打到控制台）"})
+    try:
+        with io.open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError as e:
+        return jsonify({"ok": False, "error": str(e)[:120], "path": path}), 500
+    return jsonify({"ok": True, "path": path,
+                    "lines": [ln.rstrip("\n") for ln in lines[-n:]]})
 
 
 @app.route("/api/ping")

@@ -67,6 +67,15 @@ def data_files():
     icon = os.path.join(ROOT, "assets", "icon", "icon-N17.ico")
     if os.path.isfile(icon):
         out.append((icon, os.path.join("assets", "icon")))
+    # 随包外部插件（Skill）：打进包内 _bundled_plugins/，
+    # 冻结态由 runtime_paths.bootstrap() 铺到用户插件目录再被 registry 发现。
+    # 这样「每日一破」在用户机器上仍是外部插件：删掉它，面板里就没了——插件化眼见为实。
+    plugins = os.path.join(ROOT, "plugins")
+    if os.path.isdir(plugins):
+        for fn in sorted(os.listdir(plugins)):
+            p = os.path.join(plugins, fn)
+            if fn.endswith(".py") and not fn.startswith("_") and os.path.isfile(p):
+                out.append((p, os.path.join("_bundled_plugins")))
     out.append((MODULES_JSON, "."))
     return out
 
@@ -164,6 +173,11 @@ START_HERE = """Viewsprouter · 信息破茧  Windows 目录版
   minibuddy\\frontend、cpp-engine\\engine.exe、assets\\ 是页面与指标引擎。
   整个文件夹整体复制/压缩分发，别只拿 exe。
 
+【本地管理页（后台）】
+  浏览器地址栏输入 127.0.0.1:8000/admin，或点左栏「🗂 本地管理页」。
+  在这里管理本机的报告档案（打开/删除）、每条对话的采集数据、缓存文件，
+  并查看运行日志尾部。数据不出本机；软件锁死时本页同样锁定。
+
 【技能插件化（加分项现场演示）】
   把任意 .py 插件放进
       %LOCALAPPDATA%\\Viewsprouter\\exe\\workspace\\plugins\\
@@ -213,7 +227,8 @@ def main():
     print("[1/5] 工具模块清单：%d 个 → tools_modules.json" % len(names))
 
     hidden = (["runtime_paths", "app", "sandbox", "session_store",
-               "agent.loop", "agent.reviewer", "tools.base", "tools.registry",
+               "agent.loop", "agent.reviewer", "agent.scout", "agent.executor",
+               "agent.memory", "agent.llm", "tools.base", "tools.registry",
                "tools.cocoon_progress"]
               + ["tools." + n for n in names])
     excludes = ["tkinter", "matplotlib", "numpy", "PIL", "pytest", "IPython",
@@ -275,6 +290,13 @@ def main():
     except Exception as e:
         print("      ⚠️ 同步模块调用失败：", e)
         return 4
+
+    # 同步成功后重建「对话区 UI 预览」页，确保用户眼前那页永远跟真实 CSS 同步。
+    try:
+        import build_ui_preview
+        build_ui_preview.build(verbose=True)
+    except Exception as e:
+        print("      ⚠️ 重建 UI 预览页失败（不影响 exe）：", e)
     return 0
 
 
