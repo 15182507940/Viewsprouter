@@ -58,6 +58,10 @@
   .toast.show{opacity:.95}
   .locked{background:#FFF7ED;border:1px solid #F5C98A;color:var(--warn);
           border-radius:var(--radius);padding:14px 18px;margin-bottom:18px;display:none}
+  .privacy{background:var(--green-soft);border:1px solid #BDEBD6;border-radius:10px;
+           padding:8px 12px;font-size:12px;color:#0B6B5B;margin:8px 0}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#CBD5D1;margin-right:6px}
+  .dot.on{background:#16A34A}
 </style>
 </head>
 <body>
@@ -69,6 +73,22 @@
   <div class="locked" id="locked">软件处于锁定状态：请先在主页放入钥匙解锁，再刷新本页。</div>
 
   <div class="topline" id="stats"></div>
+
+  <section id="teamSection">
+    <h2>团队测试台账 <span class="tag" id="teamTag">可选 · 联网</span></h2>
+    <div class="hint">
+      把软件分发给同学测试时，对方登记后你就能在这里看到<b>谁在测、什么版本、出了几份报告、最近什么时候在线</b>。
+      <b>隐私边界：云端只收昵称 / 机器名 / 版本 / 报告数 / 在线时间</b>，服务端字段白名单会整单拒收观看记录、视频标题、报告正文与 API key。
+      未配置云端或断网时本功能静默关闭，本地检测完全不受影响。管理员口令只在本次请求里使用，不保存、不随包。
+    </div>
+    <div id="teamSelf"></div>
+    <div class="form-row" style="margin-top:10px">
+      <label>管理员口令 <input id="teamKey" type="password" placeholder="由分发者设置" maxlength="80"></label>
+      <button type="button" class="primary" id="teamLoadBtn">查看测试者名单</button>
+      <span class="muted" id="teamHint"></span>
+    </div>
+    <div id="teamBox"></div>
+  </section>
 
   <section>
     <h2>使用者管理 <span class="muted" id="activeUser"></span></h2>
@@ -135,6 +155,57 @@ function when(ts){
   if (!ts) return "—";
   try { return new Date(ts * 1000).toLocaleString("zh-CN", {hour12:false}); }
   catch (e) { return "—"; }
+}
+
+function renderTeam(d){
+  const t = d.team || {enabled:false, registered:false};
+  const tag = $("teamTag");
+  if (!t.enabled) {
+    tag.textContent = "未启用 · 纯本地";
+    tag.className = "tag mine";
+    $("teamSelf").innerHTML = `<div class="empty">未配置云端台账，软件仍是纯本地单机。分发者需先发布云端服务并在 team_config.json 填入地址。</div>`;
+    $("teamBox").innerHTML = "";
+    $("teamLoadBtn").disabled = true;
+    $("teamKey").disabled = true;
+    $("teamHint").textContent = "";
+    return;
+  }
+  tag.textContent = t.cloud_ok ? "云端已连接" : "云端不可达（本地功能不受影响）";
+  tag.className = t.cloud_ok ? "tag" : "tag mine";
+  $("teamLoadBtn").disabled = false;
+  $("teamKey").disabled = false;
+  if (t.registered) {
+    $("teamSelf").innerHTML = `<div class="privacy">本机已登记为测试者：<b>${esc(t.name)}</b>
+      <code>${esc(t.uid)}</code>　<button type="button" id="teamExitBtn">退出台账</button></div>`;
+  } else {
+    $("teamSelf").innerHTML = `
+      <div class="form-row">
+        <label>本机昵称 <input id="teamName" placeholder="如：张三" maxlength="24"></label>
+        <label>团队邀请码 <input id="teamInvite" placeholder="向分发者索取" maxlength="60"></label>
+        <button type="button" class="primary" id="teamJoinBtn">登记为测试者</button>
+      </div>
+      <div class="privacy">登记后只上传昵称、机器名、版本、报告数量与在线时间；不上传任何观看记录或报告内容。</div>`;
+  }
+}
+
+async function loadTeamRoster(){
+  const key = $("teamKey").value.trim();
+  if (!key) { toast("请输入管理员口令"); return; }
+  $("teamBox").innerHTML = `<div class="empty">读取中…</div>`;
+  try {
+    const d = await jpost("/api/team/roster", {admin_key: key});
+    $("teamKey").value = "";
+    if (!d.ok) { $("teamBox").innerHTML = `<div class="empty" style="color:var(--danger)">${esc(d.msg || "读取失败")}</div>`; return; }
+    const rows = (d.testers || []).map(x => `
+      <tr><td><span class="dot ${x.online ? "on" : ""}"></span>${esc(x.name)}</td>
+      <td>${esc(x.machine || "—")}</td><td>${esc(x.version || "—")}</td>
+      <td>${esc(x.platform || "—")}</td><td>${x.reports} 份</td>
+      <td>${esc(when(x.first_seen))}</td><td>${esc(when(x.last_seen))}</td></tr>`).join("");
+    $("teamBox").innerHTML = rows
+      ? `<div class="hint">共 ${d.count} 位测试者 · 绿点表示最近 5 分钟在线</div>
+         <table><tr><th>测试者</th><th>机器</th><th>版本</th><th>系统</th><th>报告</th><th>首次登记</th><th>最近在线</th></tr>${rows}</table>`
+      : `<div class="empty">还没有测试者登记。</div>`;
+  } catch (e) { $("teamBox").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`; }
 }
 
 function renderStats(d){
@@ -228,7 +299,7 @@ async function load(){
   $("locked").style.display = "none";
   const cur = (DATA.users || []).find(u => u.uid === DATA.active_user);
   DATA.active_name = cur ? cur.name : "—";
-  renderStats(DATA); renderUsers(DATA); renderReports(DATA);
+  renderStats(DATA); renderTeam(DATA); renderUsers(DATA); renderReports(DATA);
   renderSessions(DATA); renderCache(DATA);
   try {
     const lg = await jget("/api/admin/log?lines=150");
@@ -253,7 +324,28 @@ $("userForm").addEventListener("submit", async (ev) => {
   load();
 });
 
+$("teamLoadBtn").addEventListener("click", loadTeamRoster);
+$("teamKey").addEventListener("keydown", (e) => { if (e.key === "Enter") loadTeamRoster(); });
+
 document.addEventListener("click", async (ev) => {
+  // 团队台账：登记 / 退出（这两个按钮由 renderTeam 动态生成，走事件委托）
+  if (ev.target.id === "teamJoinBtn") {
+    const name = $("teamName").value.trim(), invite = $("teamInvite").value.trim();
+    if (!name) { toast("请填昵称"); return; }
+    try {
+      const d = await jpost("/api/team/register", {name, invite});
+      toast(d.ok ? "已登记为测试者：" + d.name : (d.msg || "登记失败"));
+    } catch (e) { toast("登记失败：" + e.message); }
+    load();
+    return;
+  }
+  if (ev.target.id === "teamExitBtn") {
+    if (!confirm("退出团队台账？本机身份会被删除，云端记录由分发者管理。")) return;
+    try { await jpost("/api/team/unregister", {}); toast("已退出台账"); }
+    catch (e) { toast("操作失败：" + e.message); }
+    load();
+    return;
+  }
   const act = ev.target.closest("button[data-act]");
   if (act) {
     const uid = act.dataset.uid;

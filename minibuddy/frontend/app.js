@@ -4659,11 +4659,25 @@
       if (!d.ok) return;
       const list = d.users || [];
       currentUid = d.active || "";
-      sel.innerHTML = list.map(u =>
+      let html = list.map(u =>
         `<option value="${_userEsc(u.uid)}">${_userEsc(u.name || u.uid)}</option>`).join("");
+      // 云端测试者：只读分组，让分发者在下拉里看到「谁在测」。
+      // 不能切换（切换只影响本机数据归属），所以 option 禁用并标注来源。
+      const peers = d.peers || [];
+      if (peers.length) {
+        html += `<optgroup label="团队测试者 · 云端（只读）">` + peers.map(p =>
+          `<option value="__cloud__" disabled>${p.online ? "● " : "○ "}` +
+          `${_userEsc(p.name)}${p.version ? " · " + _userEsc(p.version) : ""}` +
+          ` · ${p.reports} 份</option>`).join("") + `</optgroup>`;
+      }
+      sel.innerHTML = html;
       sel.value = currentUid;
       const cur = list.find(u => u.uid === currentUid);
-      sel.title = "当前使用者：" + (cur ? cur.name : "—") + "（切换后会开启新对话）";
+      sel.title = "当前使用者：" + (cur ? cur.name : "—") + "（切换后会开启新对话）" +
+        (peers.length ? `；云端另有 ${peers.length} 位测试者，仅展示不可切换` : "");
+      // 云端台账启用时才显示「团队登记」入口；未启用时界面与旧版完全一致。
+      const joinBtn = $("teamJoinOpen");
+      if (joinBtn) joinBtn.hidden = !d.cloud_enabled;
     } catch (e) { /* 拿不到就保持默认，不挡主流程 */ }
   }
 
@@ -4691,6 +4705,67 @@
     // 从管理页切回来时刷新下拉（那边可能新建 / 删除了使用者）
     window.addEventListener("focus", loadUsers);
     loadUsers();
+  })();
+
+  /* 团队测试台账登记弹窗：可选联网功能，云端未启用时入口隐藏，
+     所有请求失败都给一句人话，不弹 alert、不挡主流程。 */
+  (function bindTeamJoin() {
+    const openBtn = $("teamJoinOpen"), mask = $("teamMask");
+    if (!openBtn || !mask) return;
+    const nameEl = $("teamRegName"), inviteEl = $("teamRegInvite"),
+          msgEl = $("teamRegMsg"), goBtn = $("teamRegGo"),
+          exitBtn = $("teamRegExit"), cancelBtn = $("teamRegCancel");
+    const show = (on) => { mask.hidden = !on; if (on) msgEl.textContent = ""; };
+    openBtn.addEventListener("click", async () => {
+      show(true);
+      try {
+        const r = await fetch(API + "/api/team/status", { cache: "no-store" });
+        const d = await r.json();
+        if (d.registered) {
+          nameEl.value = d.name || "";
+          nameEl.disabled = true;
+          goBtn.hidden = true;
+          exitBtn.hidden = false;
+          msgEl.style.color = "#0B6B5B";
+          msgEl.textContent = "本机已登记为「" + (d.name || "") + "」";
+        } else {
+          nameEl.disabled = false;
+          goBtn.hidden = false;
+          exitBtn.hidden = true;
+          msgEl.style.color = "#B42318";
+        }
+      } catch (e) { msgEl.textContent = "状态读取失败，可稍后重试"; }
+    });
+    cancelBtn.addEventListener("click", () => show(false));
+    mask.addEventListener("click", (e) => { if (e.target === mask) show(false); });
+    goBtn.addEventListener("click", async () => {
+      const name = nameEl.value.trim(), invite = inviteEl.value.trim();
+      if (!name) { msgEl.textContent = "请填昵称"; return; }
+      msgEl.textContent = "登记中…";
+      try {
+        const r = await fetch(API + "/api/team/register", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, invite }),
+        });
+        const d = await r.json();
+        if (d.ok) {
+          msgEl.style.color = "#0B6B5B";
+          msgEl.textContent = "已登记为「" + d.name + "」，分发者现在能看到你了";
+          nameEl.disabled = true; goBtn.hidden = true; exitBtn.hidden = false;
+          loadUsers();
+        } else {
+          msgEl.style.color = "#B42318";
+          msgEl.textContent = d.msg || "登记失败（本地功能不受影响）";
+        }
+      } catch (e) { msgEl.textContent = "云端不可达，本地功能不受影响"; }
+    });
+    exitBtn.addEventListener("click", async () => {
+      try { await fetch(API + "/api/team/unregister", { method: "POST" }); } catch (e) {}
+      nameEl.disabled = false; nameEl.value = "";
+      goBtn.hidden = false; exitBtn.hidden = true;
+      msgEl.style.color = "#B42318"; msgEl.textContent = "已退出台账";
+      loadUsers();
+    });
   })();
 
   // 启动时不再自动跑 /api/auto-discover。它会扫描项目目录和「下载」文件夹，

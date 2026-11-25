@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 from flask import Flask, request, jsonify, Response, send_from_directory
 
 import runtime_paths as P      # 源码树 / exe 冻结包 双兼容的路径垫片
+import cloud_team              # 团队测试台账（可选联网功能，默认关闭、失败静默）
 
 HERE = P.HERE
 
@@ -3502,14 +3503,34 @@ def admin_page():
 
 @app.route("/api/users")
 def api_users():
-    """主界面下拉：当前使用者 + 精简档案列表（不扫盘，启动时不拖慢）。"""
+    """主界面下拉：当前使用者 + 本机档案 + 云端测试者（只读展示）。
+
+    云端名单只是让分发者「看到谁在测」，不能切换——切换只会影响本机的数据归属。
+    拿不到云端时静默返回空列表，下拉与以前完全一样。
+    """
     with _USERS_LOCK:
         d = _load_users()
+    peers = []
+    try:
+        cfg = cloud_team._config()
+        if cfg["enabled"]:
+            from urllib.parse import quote
+            r = cloud_team._request(cfg["url"] + "/api/peers", timeout=1.5)
+            if r and r.get("ok"):
+                peers = [{"name": str(x.get("name") or "")[:24],
+                          "online": bool(x.get("online")),
+                          "version": str(x.get("version") or "")[:24],
+                          "reports": int(x.get("reports") or 0)}
+                         for x in (r.get("peers") or [])][:100]
+    except Exception:
+        peers = []
     return jsonify({
         "ok": True,
         "active": d.get("active") or DEFAULT_UID,
         "users": [{"uid": u.get("uid"), "name": u.get("name", ""),
                    "identity": u.get("identity", "")} for u in d["users"]],
+        "cloud_enabled": cloud_team._config()["enabled"],
+        "peers": peers,
     })
 
 
@@ -3593,9 +3614,14 @@ def admin_overview():
         s["uid"] = _session_owner_uid(s["sid"])
         s["user_name"] = _uname.get(s["uid"], "（档案已删除）")
     log_file = P.LOG_FILE
+    try:
+        team = cloud_team.status(WORKSPACE)
+    except Exception:
+        team = {"enabled": False, "registered": False, "name": "", "cloud_ok": False}
     return jsonify({
         "ok": True,
         "workspace": WORKSPACE,
+        "team": team,
         "active_user": active,
         "user_count": len(users),
         "users": users,
@@ -3676,6 +3702,48 @@ def admin_log():
         return jsonify({"ok": False, "error": str(e)[:120], "path": path}), 500
     return jsonify({"ok": True, "path": path,
                     "lines": [ln.rstrip("\n") for ln in lines[-n:]]})
+
+
+# ---------------------------------------------------------------------------
+# 团队测试台账（可选联网功能）
+#
+# 分发出去的 exe 可以登记到一个公网台账上，分发者在管理页输入管理员口令，
+# 就能看到「谁在测 / 什么版本 / 出了几份报告 / 最近什么时候在线」。
+# 只传元数据，绝不上传观看记录、标题、报告正文或 key —— 客户端与服务端各有一
+# 层字段白名单。未配置云端 / 断网 / 云端故障时全部静默降级，本地功能不受影响。
+# 全部接口都在 _lock_gate 之内（未解锁 403），管理员口令只在请求里，不落盘。
+# ---------------------------------------------------------------------------
+@app.route("/api/team/status")
+def team_status():
+    return jsonify(cloud_team.status(WORKSPACE))
+
+
+@app.route("/api/team/register", methods=["POST"])
+def team_register():
+    b = request.get_json(silent=True) or {}
+    d = cloud_team.register(
+        WORKSPACE, str(b.get("name") or ""), str(b.get("invite") or ""),
+        build=_frontend_stamp(), version="1.3")
+    if d.get("ok"):
+        cloud_team.beat(WORKSPACE, build=_frontend_stamp(), version="1.3")
+    return jsonify(d)
+
+
+@app.route("/api/team/unregister", methods=["POST"])
+def team_unregister():
+    return jsonify(cloud_team.unregister(WORKSPACE))
+
+
+@app.route("/api/team/beat", methods=["POST"])
+def team_beat():
+    return jsonify(cloud_team.beat(WORKSPACE, build=_frontend_stamp(), version="1.3"))
+
+
+@app.route("/api/team/roster", methods=["POST"])
+def team_roster():
+    b = request.get_json(silent=True) or {}
+    # 口令只经本次调用转发给云端，不写日志、不落盘。
+    return jsonify(cloud_team.roster(str(b.get("admin_key") or "")))
 
 
 @app.route("/api/ping")
@@ -4088,6 +4156,11 @@ def main():
     # 压在 app.run 之前同步跑，等于让每次启动都多等半秒，只为打一行日志。
     threading.Thread(target=_startup_tool_check, daemon=True).start()
     threading.Thread(target=_exit_watchdog, daemon=True).start()
+    # 已登记到团队台账的话，启动时在后台补一次在线心跳（失败静默，不影响启动）。
+    try:
+        cloud_team.beat(WORKSPACE, build=_frontend_stamp(), version="1.3")
+    except Exception:
+        pass
     port = int(os.getenv("PORT", "8000"))
     # 只探一次：探两次意味着「连不上」这条路径要走两遍，而这条路径正是要
     # 等满 timeout 的那条。第一次的结果存下来，重启之后再复查一次才需要第二遍。

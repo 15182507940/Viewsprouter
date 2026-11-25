@@ -83,7 +83,7 @@ def main():
         json.dumps(names, ensure_ascii=False, indent=2))
     print("[1/5] 工具模块清单：%d 个" % len(names))
 
-    hidden = (["runtime_paths", "app", "sandbox", "session_store",
+    hidden = (["runtime_paths", "app", "cloud_team", "sandbox", "session_store",
                "agent.loop", "agent.reviewer", "tools.base", "tools.registry",
                "tools.cocoon_progress"]
               + ["tools." + n for n in names])
@@ -152,6 +152,13 @@ def main():
     except Exception as e:
         print("      ⚠️ 同步模块调用失败：", e)
         return 4
+
+    # 同步成功后重建「对话区 UI 预览」页，确保用户眼前那页永远跟真实 CSS 同步。
+    try:
+        import build_ui_preview
+        build_ui_preview.build(verbose=True)
+    except Exception as e:
+        print("      ⚠️ 重建 UI 预览页失败（不影响 exe）：", e)
     return 0
 
 

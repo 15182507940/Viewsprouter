@@ -1,0 +1,199 @@
+# -*- coding: utf-8 -*-
+"""团队测试台账 · 本机侧云客户端（可选功能）。
+
+设计铁律：
+1. **默认关闭**：没配 VP_CLOUD_URL / team_config.json 时所有函数直接返回「未启用」，
+   本地单机行为一点不变。断网、超时、云端挂了，一律静默降级，绝不抛异常、
+   绝不阻塞检测、绝不把错误弹给用户。
+2. **只发元数据**：上报字段写死在白名单里，客户端这边也不会把观看记录拼进请求。
+   云端服务端另有字段白名单硬拦，双保险。
+3. **口令不落盘**：管理员口令只从本次 HTTP 请求里拿，转发给云端后立即丢弃，
+   不写文件、不进日志、不随包。
+4. **身份只存本机**：登记得到的 uid/token 存在 WORKSPACE/team_identity.json，
+   不进 git、不随 exe 分发（打包脚本不收集 WORKSPACE 运行数据）。
+"""
+import io
+import json
+import os
+import platform
+import threading
+import urllib.error
+import urllib.request
+
+_TIMEOUT = 2.5
+_IDENTITY_FILE = "team_identity.json"
+
+# 云端只接受这些字段；多一个都不发。
+_JOIN_KEYS = ("invite", "name", "machine", "version", "build", "platform", "reports")
+_BEAT_KEYS = ("uid", "token", "version", "build", "reports")
+
+
+def _config_dir():
+    """冻结包里 __file__ 指向 PYZ 虚拟路径，必须用路径垫片拿到真实的 minibuddy 目录。"""
+    try:
+        import runtime_paths as P
+        return P.HERE
+    except Exception:
+        return os.path.dirname(os.path.abspath(__file__))
+
+
+def _config():
+    """云端地址与邀请码。优先级：环境变量 > 随包 team_config.json > 未启用。"""
+    url = (os.environ.get("VP_CLOUD_URL") or "").strip().rstrip("/")
+    invite = (os.environ.get("VP_INVITE_CODE") or "").strip()
+    if not url:
+        try:
+            cfg = os.path.join(_config_dir(), "team_config.json")
+            with io.open(cfg, encoding="utf-8") as f:
+                d = json.load(f) or {}
+            url = str(d.get("url") or "").strip().rstrip("/")
+            invite = invite or str(d.get("invite") or "").strip()
+        except Exception:
+            pass
+    return {"url": url, "invite": invite, "enabled": bool(url)}
+
+
+def _identity_path(workspace):
+    return os.path.join(workspace, _IDENTITY_FILE)
+
+
+def _load_identity(workspace):
+    try:
+        with io.open(_identity_path(workspace), encoding="utf-8") as f:
+            d = json.load(f) or {}
+        if d.get("uid") and d.get("token"):
+            return d
+    except Exception:
+        pass
+    return {}
+
+
+def _save_identity(workspace, d):
+    try:
+        os.makedirs(workspace, exist_ok=True)
+        tmp = _identity_path(workspace) + ".tmp"
+        with io.open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, _identity_path(workspace))
+    except Exception:
+        pass
+
+
+def _request(url, payload=None, timeout=_TIMEOUT):
+    """单次 HTTP。任何失败都返回 None，调用方据此静默降级。"""
+    try:
+        if payload is None:
+            req = urllib.request.Request(url)
+        else:
+            req = urllib.request.Request(
+                url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _meta(workspace, build="", version=""):
+    """组装元数据：绝不含 CSV / 标题 / 报告内容。"""
+    reports = 0
+    try:
+        rd = os.path.join(workspace, "reports")
+        if os.path.isdir(rd):
+            reports = len([x for x in os.listdir(rd) if x.endswith(".html")])
+    except Exception:
+        pass
+    return {
+        "version": str(version or "")[:24],
+        "build": str(build or "")[:24],
+        "machine": platform.node()[:64],
+        "platform": (platform.system() + " " + platform.release())[:24],
+        "reports": int(reports),
+    }
+
+
+def status(workspace):
+    """台账状态：是否启用、本机是否已登记、云端是否可达。"""
+    cfg = _config()
+    ident = _load_identity(workspace)
+    out = {
+        "enabled": cfg["enabled"],
+        "registered": bool(ident),
+        "name": ident.get("name", ""),
+        "uid": ident.get("uid", ""),
+        "cloud_ok": False,
+        "privacy": "仅上传昵称/机器名/版本/报告数/在线时间；不上传任何观看记录与报告内容",
+    }
+    if not cfg["enabled"]:
+        return out
+    d = _request(cfg["url"] + "/api/health", timeout=1.5)
+    out["cloud_ok"] = bool(d and d.get("ok"))
+    return out
+
+
+def register(workspace, name, invite="", build="", version=""):
+    """登记为测试者。成功返回 {ok, uid, name}，失败返回 {ok:False, msg}。"""
+    cfg = _config()
+    if not cfg["enabled"]:
+        return {"ok": False, "msg": "未配置云端台账（可选功能，本地功能不受影响）"}
+    nm = str(name or "").strip()[:24]
+    if not nm:
+        return {"ok": False, "msg": "请填写昵称"}
+    code = str(invite or "").strip() or cfg["invite"]
+    if not code:
+        return {"ok": False, "msg": "缺少团队邀请码，请向分发者索取"}
+    payload = {k: v for k, v in dict(
+        invite=code, name=nm, **_meta(workspace, build, version)).items()
+        if k in _JOIN_KEYS}
+    d = _request(cfg["url"] + "/api/register", payload)
+    if not d or not d.get("ok"):
+        return {"ok": False, "msg": "云端不可达或邀请码不正确（本地功能不受影响）"}
+    ident = {"uid": d.get("uid"), "token": d.get("token"), "name": nm}
+    _save_identity(workspace, ident)
+    return {"ok": True, "uid": ident["uid"], "name": nm}
+
+
+def unregister(workspace):
+    """退出台账：只删本机身份，云端记录保留（由分发者在服务端清理）。"""
+    try:
+        os.remove(_identity_path(workspace))
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+def beat(workspace, build="", version="", async_=True):
+    """上报一次在线状态。默认后台线程，绝不阻塞启动/检测。"""
+    cfg = _config()
+    ident = _load_identity(workspace)
+    if not (cfg["enabled"] and ident):
+        return {"ok": False, "skipped": True}
+
+    def _do():
+        payload = {k: v for k, v in dict(
+            uid=ident["uid"], token=ident["token"],
+            **_meta(workspace, build, version)).items() if k in _BEAT_KEYS}
+        _request(cfg["url"] + "/api/beat", payload, timeout=1.5)
+
+    if async_:
+        threading.Thread(target=_do, daemon=True).start()
+        return {"ok": True, "async": True}
+    return _do() or {"ok": True}
+
+
+def roster(admin_key):
+    """管理员拉名单。口令只经本次调用，不落盘、不进日志。"""
+    cfg = _config()
+    if not cfg["enabled"]:
+        return {"ok": False, "msg": "未配置云端台账", "testers": []}
+    key = str(admin_key or "").strip()
+    if not key:
+        return {"ok": False, "msg": "请输入管理员口令", "testers": []}
+    from urllib.parse import quote
+    d = _request(cfg["url"] + "/api/roster?key=" + quote(key, safe=""), timeout=3.5)
+    if not d:
+        return {"ok": False, "msg": "云端不可达", "testers": []}
+    if not d.get("ok"):
+        return {"ok": False, "msg": d.get("msg") or "读取失败", "testers": []}
+    return {"ok": True, "count": d.get("count", 0),
+            "testers": d.get("testers") or [], "privacy": "metadata-only"}

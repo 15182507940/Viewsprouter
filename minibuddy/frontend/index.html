@@ -318,6 +318,9 @@
             <select id="userSelect" class="ghost-btn"
                     title="当前使用者：切换后新报告与采集数据归到所选使用者名下"
                     style="max-width:150px;padding:4px 8px;font-size:12px;cursor:pointer"></select>
+            <button type="button" class="ghost-btn" id="teamJoinOpen" hidden
+                    title="登记为测试者：分发者就能在团队台账里看到你（只上传元数据）"
+                    style="padding:4px 8px;font-size:12px">☁ 团队登记</button>
             <button type="button" class="ghost-btn" id="newSessionBtn"
                     title="清空本次对话，重新开始（不会删除已生成的报告）">新对话</button>
           </div>
@@ -366,6 +369,37 @@
       <button type="button" class="drawer-handle" id="drawerHandle" hidden
               title="放出报告栏">报告 <span id="drawerHandleName"></span> ‹</button>
     </main>
+  </div>
+
+  <!-- 团队测试台账登记弹窗（可选联网功能）。云端未启用时入口不显示，界面与旧版一致。 -->
+  <div class="modal-mask" id="teamMask" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="teamTitle"
+         style="max-width:460px">
+      <div class="modal-title" id="teamTitle">登记为团队测试者</div>
+      <div class="modal-body" style="line-height:1.8;font-size:13px">
+        <p>登记后，分发者能在团队台账里看到<b>谁在测、什么版本、出了几份报告、最近是否在线</b>。</p>
+        <div style="background:#EAFBF1;border:1px solid #BDEBD6;border-radius:10px;
+                    padding:10px 12px;color:#0B6B5B;font-size:12px;margin:10px 0">
+          <b>隐私边界</b>：只上传昵称 / 机器名 / 版本 / 报告数量 / 在线时间。
+          <b>不上传</b>观看记录、视频标题、报告正文、对话内容或 API key。
+          服务端字段白名单会整单拒收任何内容类数据。
+        </div>
+        <label style="display:block;margin:8px 0">你的昵称
+          <input id="teamRegName" maxlength="24" placeholder="如：张三"
+                 style="width:100%;padding:7px 9px;border:1px solid #E3EAE6;border-radius:8px;margin-top:4px">
+        </label>
+        <label style="display:block;margin:8px 0">团队邀请码
+          <input id="teamRegInvite" maxlength="60" placeholder="向分发者索取"
+                 style="width:100%;padding:7px 9px;border:1px solid #E3EAE6;border-radius:8px;margin-top:4px">
+        </label>
+        <div id="teamRegMsg" style="color:#B42318;font-size:12px;min-height:16px"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="modal-btn ghost" id="teamRegCancel">取消</button>
+        <button type="button" class="modal-btn ghost" id="teamRegExit" hidden>退出台账</button>
+        <button type="button" class="modal-btn primary" id="teamRegGo">登记</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal-mask" id="dyMask" hidden>

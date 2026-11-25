@@ -77,6 +77,10 @@ def data_files():
             if fn.endswith(".py") and not fn.startswith("_") and os.path.isfile(p):
                 out.append((p, os.path.join("_bundled_plugins")))
     out.append((MODULES_JSON, "."))
+    # 团队台账配置（可选联网功能）：随包但不启用，发布后由分发者填入云端地址。
+    team_cfg = os.path.join(MB, "team_config.json")
+    if os.path.isfile(team_cfg):
+        out.append((team_cfg, "minibuddy"))
     return out
 
 
@@ -181,6 +185,14 @@ START_HERE = """Viewsprouter · 信息破茧  Windows 目录版
   并管理本机的报告档案、每条对话的采集数据、缓存文件、运行日志尾部。
   数据不出本机；软件锁死时本页同样锁定。
 
+【团队测试台账（可选 · 联网）】
+  分发给同学测试时：对方打开软件后点主页「☁ 团队登记」，填昵称和团队邀请码；
+  你到 /admin 的「团队测试台账」区输入管理员口令，就能看到谁在测、什么版本、
+  出了几份报告、最近是否在线。主页「当前使用者」下拉里也会多一个只读分组。
+  云端只收昵称/机器名/版本/报告数/在线时间，绝不上传观看记录与报告内容；
+  没配云端或断网时本功能自动关闭，本地检测完全不受影响。
+  详情见 README「团队测试台账」一节。
+
 【技能插件化（加分项现场演示）】
   把任意 .py 插件放进
       %LOCALAPPDATA%\\Viewsprouter\\exe\\workspace\\plugins\\
@@ -229,7 +241,7 @@ def main():
     io.open(MODULES_JSON, "w", encoding="utf-8").write(json.dumps(names, ensure_ascii=False, indent=2))
     print("[1/5] 工具模块清单：%d 个 → tools_modules.json" % len(names))
 
-    hidden = (["runtime_paths", "app", "sandbox", "session_store",
+    hidden = (["runtime_paths", "app", "cloud_team", "sandbox", "session_store",
                "agent.loop", "agent.reviewer", "agent.scout", "agent.executor",
                "agent.memory", "agent.llm", "tools.base", "tools.registry",
                "tools.cocoon_progress"]
