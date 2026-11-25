@@ -299,7 +299,11 @@ async function load(){
   const k=document.getElementById('k').value.trim();const o=document.getElementById('out');
   if(!k){o.innerHTML='<span class="muted">请输入管理员口令。</span>';return;}
   o.innerHTML='<span class="muted">读取中…</span>';
-  try{const r=await fetch('/api/roster?key='+encodeURIComponent(k));const d=await r.json();
+  try{
+    // 发布网关要求每个 /api/* 请求都带上页面链接里的 sharecode；
+    // 从当前页面 URL 派生请求地址，参数原样透传，避免被拦成「链接不完整」。
+    const u=new URL('/api/roster',location.href);u.searchParams.set('key',k);
+    const r=await fetch(u.toString());const d=await r.json();
     if(!d.ok){o.innerHTML='<span style="color:#b91c1c">'+d.msg+'</span>';return;}
     if(!d.count){o.innerHTML='<span class="muted">暂无测试者登记。</span>';return;}
     let h='<table><tr><th>测试者</th><th>机器</th><th>版本</th><th>报告</th><th>最近在线</th></tr>';
