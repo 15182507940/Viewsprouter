@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
@@ -21,9 +22,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB = os.environ.get("VP_DB", os.path.join(HERE, "roster.db"))
-INVITE = os.environ.get("VP_INVITE_CODE") or "vp-team-2026"
-ADMIN_KEY = os.environ.get("VP_ADMIN_KEY") or ""
+
+
+def _local_config():
+    """发布平台不注入环境变量时，从同目录 config.json 读（该文件不进 git）。"""
+    try:
+        with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+_CFG = _local_config()
+# 发布沙箱里源码目录可能是只读的，默认把 SQLite 放到系统临时目录。
+# 需要持久路径时用环境变量 VP_DB 或 config.json 的 db 指定。
+DB = (os.environ.get("VP_DB") or _CFG.get("db")
+      or os.path.join(tempfile.gettempdir(), "viewsprouter-roster.db"))
+INVITE = os.environ.get("VP_INVITE_CODE") or _CFG.get("invite") or "vp-team-2026"
+ADMIN_KEY = os.environ.get("VP_ADMIN_KEY") or _CFG.get("admin_key") or ""
 _LOCK = threading.Lock()
 
 # 只接受这些字段。任何其它字段——尤其是 records/rows/titles/report_html/csv_text——

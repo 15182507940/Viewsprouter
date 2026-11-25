@@ -18,8 +18,6 @@ logs/
 minibuddy/workspace/*
 !minibuddy/workspace/hunt_cache.seed.json
 !minibuddy/workspace/up_fans.seed.json
-!minibuddy/workspace/demo_cocoon.json
-!minibuddy/workspace/demo_balanced.json
 
 # ===== 打包产物 / 备份 / 缓存 =====
 dist/
@@ -30,8 +28,6 @@ __pycache__/
 *.db
 *.tmp
 *.bak
-# 依赖检查的戳文件（boot.py 生成，本机状态）
-minibuddy/.deps.stamp
 
 # ===== 打包构建缓存：体积巨大，含 exe 与几十份历史产物，绝不进仓库 =====
 _exe_build/.venv/
@@ -48,9 +44,6 @@ _exe_build/*.log
 *.key
 *.pem
 minibuddy/workspace/agent_session.json
-minibuddy/workspace/sessions/
-minibuddy/workspace/*_history.json
-minibuddy/workspace/feedback.json
 !minibuddy/workspace/keyword_cache.seed.json
 
 # ===== 历史归档（同步到团队仓库时尤其不能带） =====
@@ -61,5 +54,6 @@ _原版基线-*/
 .DS_Store
 Thumbs.db
 
-# 误创建的空文件（Windows 保留设备名，删除会被系统拒绝，只能忽略）
-minibuddy/nul
+# 云端台账本地配置（含管理员口令，绝不进 git / 不随 exe 分发）
+cloud_server/config.json
+cloud_server/*.db
