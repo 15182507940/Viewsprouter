@@ -252,8 +252,12 @@ def _anchor_sentence(ev):
                 "都真的出现栏名那个词，不换方向、不借别处的内容凑数。")
     # 2026-11-24 压缩：这句在「数据切片」和「资源池」各出现一次，
     # 原来 5 句 110 字。现在只留数字 + 一条排序理由，细节交给图与栏目标签。
-    return (f'最重的是「{p["top_group"]}」占 {p["top_share"] * 100:.0f}%，'
-            f'{p["blank"]} 类没碰过 → 下面先排没碰过的。每栏只放标题真含该词的视频。')
+    # 2026-11-25：写明口径。这里是「标题词命中 8 大类」，和上面「分区分布」的
+    # 官方分类不同源，不写清楚会出现「游戏占 53%」与「游戏 10%」并列的矛盾感。
+    _blank = p["blank"]
+    _blank_txt = f"{len(p['rows'])} 类全都碰过" if not _blank else f"{_blank} 类没碰过"
+    return (f'按标题词算，最重的是「{p["top_group"]}」占 {p["top_share"] * 100:.0f}%，'
+            f'{_blank_txt} → 下面先排没碰过的。每栏只放标题真含该词的视频。')
 
 
 def _branches(ev, pool):
@@ -1208,11 +1212,17 @@ class MakeReport(Tool):
                     if not it.get("seed") and not it.get("dy") and not it.get("personal"))
         _dy_n2 = sum(1 for g in (pool or []) for it in (g.get("items") or []) if it.get("dy"))
         _lib = total - _mine - _live - _dy_n2
-        stat = (f'<div class="res-stat">'
-                f'<span class="rs mine">你点名 {_mine}</span>'
-                f'<span class="rs live">本轮真搜 {_live}</span>'
-                f'<span class="rs dy">抖音 {_dy_n2}</span>'
-                f'<span class="rs lib">补位库 {_lib}</span></div>') if total else ""
+        # 只列真正有数的来源：没点名就不显示「你点名 0」这类空标签（11-25 用户反馈：看着乱）
+        _stat_parts = []
+        if _mine:
+            _stat_parts.append(f'<span class="rs mine">你点名 {_mine}</span>')
+        if _live:
+            _stat_parts.append(f'<span class="rs live">本轮真搜 {_live}</span>')
+        if _dy_n2:
+            _stat_parts.append(f'<span class="rs dy">抖音 {_dy_n2}</span>')
+        if _lib:
+            _stat_parts.append(f'<span class="rs lib">补位库 {_lib}</span>')
+        stat = (f'<div class="res-stat">' + "".join(_stat_parts) + '</div>') if (total and _stat_parts) else ""
         return (f'<h4>{sec_no}、资源池：{len(pool)} 组关键词，{total} 条</h4>'
                 + stat +
                 '<p class="res-lead">按关键词分栏，<b>你点名的在最前、没碰过的排前面</b>；'

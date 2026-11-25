@@ -168,7 +168,7 @@ from agent.planner import plan
 import chat_flow
 import session_store
 from tools.read_records import ReadRecords
-from tools.compute_metrics import ComputeMetrics
+from tools.compute_metrics import ComputeMetrics, _fold_categories
 from tools.profile_psych import ProfilePsych
 from tools.search_resources import SearchResources
 from tools.make_chart import MakeChart
@@ -207,6 +207,22 @@ def _sid(session_id=None):
     """
     s = _SID_STRIP.sub("", str(session_id or ""))[:64]
     return s or "default"
+
+
+def _cat_list(rows):
+    """归并后的品类名列表（给导入/采集的提示文案用）。
+
+    原始 category 列里混着大量话题标签（抖音采集的兜底策略），直接展示会变成
+    「16型人格、185体育生、一只小土狗」这种莫名其妙的前 8 个。这里复用
+    compute_metrics 的同一套归并规则，保证「提示里说的分类」和「报告里画的分类」一致。
+    """
+    try:
+        dist = _fold_categories(list(rows or []), {}).get("category_dist") or {}
+        if dist:
+            return list(dist.keys())
+    except Exception:
+        pass
+    return sorted({str(r.get("category") or "").strip() for r in (rows or [])} - {""})
 
 
 def samples_for(session_id=None):
@@ -518,9 +534,9 @@ def _write_bili_csv(rows, session_id=None):
     samples_for(session_id)["bilibili"] = path
     _purge_derived("bilibili_records", folder=folder)   # 旧范围裁出来的副本对新数据没意义，删掉
     sav = sum(1 for r in rows if r.get("saved") == 1)
-    cats = len({r.get("category") for r in rows})
+    cats = _cat_list(rows)
     auth = len({r.get("author") for r in rows})
-    print(f"[B站] CSV {len(rows)} 行：收藏 {sav}、品类 {cats}、作者 {auth}")
+    print(f"[B站] CSV {len(rows)} 行：收藏 {sav}、品类 {len(cats)}、作者 {auth}")
     return path
 
 
@@ -1439,6 +1455,21 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     # 【会话隔离】只认这条会话自己的数据源。新对话是新的 session_id，
     # 它的表里没有 CSV，于是 need_collect=True → 模型必须先采集，拿不到别的对话的数据。
     path = samples_for(session_id).get(sample) or ""
+    # 【兼容】这条会话没有这份数据源时，回落到根目录真实存在的导入/采集文件。
+    # 注意：必须落到具体文件路径——SAMPLES 是空表，回落到它等于没回落，
+    # 会导致「用户导入了几千条，检测却跑去现采、只采到几条」（11-25 实测踩坑）。
+    # 用户主动导入的记录不该因为「开了一个新对话」就消失；报告历史与资源反馈
+    # 仍严格按会话隔离，互不影响。
+    if not (path and os.path.exists(path)):
+        _fallback = {
+            "imported": ("imported_records.csv", "bilibili_records.csv"),
+            "bilibili": ("bilibili_records.csv", "imported_records.csv"),
+        }.get(sample, ("imported_records.csv", "bilibili_records.csv"))
+        for _fn in _fallback:
+            _cand = os.path.join(WORKSPACE, _fn)
+            if os.path.exists(_cand) and os.path.getsize(_cand) > 0:
+                path = _cand
+                break
     need_collect = not (path and os.path.exists(path))
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
     range_note = ""
@@ -1794,6 +1825,15 @@ def create_task():
                 break
         if picked:
             sample = picked
+        elif sample in ("imported", "bilibili") and any(
+            os.path.exists(os.path.join(WORKSPACE, fn))
+            and os.path.getsize(os.path.join(WORKSPACE, fn)) > 0
+            for fn in ("imported_records.csv", "bilibili_records.csv")
+        ):
+            # 本会话表里没有，但根目录留着用户刚导入/采集的那份文件（抖音采集就落这里）。
+            # 以前这种情况直接 400「未知数据源」→ 用户「采集成功了却检测不了」，
+            # 看到的还是上一份旧报告（11-25 实测）。放行，路径由 run_agent 回落。
+            pass
         elif data.get("allow_collect"):
             # 对话模式：允许「还没数据」就提交，模型自己去调 collect_bilibili 采。
             # 手动模式不传这个标记，仍然由界面在提交前拦住，不会空跑。
@@ -2580,7 +2620,7 @@ def _ingest(text, label, session_id=None):
         except ValueError:
             span = ""
             stamps = []
-    cats = sorted({r["category"] for r in rows})
+    cats = _cat_list(rows)
     print(f"[导入] {label}：{len(rows)} 条，{len(cats)} 个分类，跨度 {span or '未知'}")
     payload = {
         "ok": True, "count": len(rows), "span": span,
@@ -3028,6 +3068,23 @@ def data_status():
             out["reports"] += 1
     except OSError:
         pass
+    # 根目录（default）还留着哪些数据：本对话没数据时，前端用来提示「沿用上次导入」。
+    shared = {"has": False, "rows": 0, "sample": ""}
+    if os.path.normpath(folder) != os.path.normpath(WORKSPACE):
+        for key, fname in (("imported", "imported_records.csv"),
+                           ("bilibili", "bilibili_records.csv")):
+            p = os.path.join(WORKSPACE, fname)
+            if not (os.path.exists(p) and os.path.getsize(p) > 0):
+                continue
+            n = 0
+            try:
+                with open(p, encoding="utf-8-sig") as fh:
+                    n = max(0, sum(1 for _ in fh) - 1)
+            except Exception:
+                n = 0
+            if n > shared["rows"]:
+                shared = {"has": True, "rows": n, "sample": key}
+    out["shared"] = shared
     return jsonify(out)
 
 

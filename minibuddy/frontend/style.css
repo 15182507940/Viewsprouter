@@ -452,6 +452,75 @@ body {
    根本没法抄。这里给代码单独的块级样式 + 复制按钮。 */
 .msg-body p .txt { white-space: pre-wrap; }
 
+/* ---------- 回复里的轻量 Markdown ----------
+   AI 爱写 ### 标题、- 列表、| 表格 |。以前这些符号原样吐出来，
+   正文里全是星号和井号，读起来像乱码。这里给它们真正的版式。 */
+.msg-body p .md-p { display: block; margin: 0; }
+.msg-body p .md-p + .md-p { margin-top: 5px; }
+.msg-body p .md-h {
+  display: block;
+  margin: 10px 0 3px;
+  font-weight: 700;
+  color: #16262c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.msg-body p .md-h1 { font-size: 15px; }
+.msg-body p .md-li {
+  display: flex;
+  gap: 7px;
+  margin: 3px 0;
+  align-items: flex-start;
+}
+.msg-body p .md-dot {
+  flex: none;
+  color: var(--accent);
+  font-weight: 700;
+  line-height: 1.72;
+}
+.msg-body p .md-dot.md-num { font-variant-numeric: tabular-nums; min-width: 1.2em; }
+.msg-body p .md-lt { flex: 1; min-width: 0; }
+.msg-body p .md-q {
+  display: block;
+  margin: 5px 0;
+  padding-left: 9px;
+  border-left: 2px solid #cfe0e6;
+  color: #5a6a72;
+}
+.msg-body p .md-gap { display: block; height: 7px; }
+.msg-body p .md-hr { display: block; height: 1px; background: var(--line); margin: 9px 0; }
+.msg-body p .md-tablewrap { display: block; overflow-x: auto; margin: 6px 0; }
+.msg-body p .md-table { border-collapse: collapse; font-size: 12.8px; min-width: 60%; }
+.msg-body p .md-table th,
+.msg-body p .md-table td {
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.5;
+}
+.msg-body p .md-table th { background: #eef4f7; font-weight: 600; color: #24424c; }
+.msg-body p .md-a { color: #16776b; text-decoration: underline; text-underline-offset: 2px; }
+
+/* 长回复默认折叠：一眼能扫完，想看细节再展开 */
+.msg-body p.folded {
+  max-height: 320px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 72%, rgba(0, 0, 0, 0.15));
+  mask-image: linear-gradient(#000 72%, rgba(0, 0, 0, 0.15));
+}
+.md-more {
+  margin-top: 6px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+  color: var(--accent-deep, #16776b);
+  background: #fff;
+  border: 1px solid #cfe6e0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.md-more:hover { background: var(--accent-soft, #eaf7f3); }
+
 .msg-body p .codeblock {
   position: relative;
   display: block;
@@ -3322,6 +3391,17 @@ body { text-rendering: optimizeLegibility; }
   0%   { transform: scale(.2) rotate(28deg); opacity: 0; }
   100% { transform: scale(1) rotate(0); opacity: 1; }
 }
+/* 地面弧线：先用 dash 沿路径从左端「描」出来，再做茎叶破土 */
+@keyframes sproutArc {
+  0%   { stroke-dashoffset: 40; opacity: 0; }
+  35%  { opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 1; }
+}
+.home-sprout .sp-arc {
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: sproutArc .55s cubic-bezier(.22,.8,.36,1) .02s both;
+}
 .home-sprout .sp-stem {
   transform-origin: 32px 47px;
   animation: sproutStem .5s cubic-bezier(.22,.8,.36,1) .12s both;
@@ -3335,7 +3415,9 @@ body { text-rendering: optimizeLegibility; }
   animation: sproutLeafR .5s cubic-bezier(.22,.8,.36,1) .62s both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .home-sprout .sp-stem, .home-sprout .sp-leaf-l, .home-sprout .sp-leaf-r { animation: none !important; }
+  .home-sprout .sp-arc, .home-sprout .sp-stem,
+  .home-sprout .sp-leaf-l, .home-sprout .sp-leaf-r { animation: none !important; }
+  .home-sprout .sp-arc { stroke-dashoffset: 0; opacity: 1; }
 }
 
 

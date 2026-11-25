@@ -4,8 +4,82 @@
 """
 import os
 import json
+import math
 import subprocess
 from .base import Tool
+
+
+def _category_keywords():
+    """六类关键词表（与抖音导入共用同一份，避免两套标准打架）。"""
+    try:
+        from ..douyin_import import CATEGORY_KEYWORDS
+    except Exception:
+        try:
+            from douyin_import import CATEGORY_KEYWORDS      # 被当独立脚本加载
+        except Exception:
+            CATEGORY_KEYWORDS = {}
+    pairs = []
+    for cat, words in (CATEGORY_KEYWORDS or {}).items():
+        for w in words:
+            if w:
+                pairs.append((str(w).lower(), cat))
+    pairs.sort(key=lambda x: -len(x[0]))                     # 「猫和老鼠」先于「猫」
+    return pairs
+
+
+def _fold_categories(rows, metrics):
+    """把「碎标签品类」归并成可读的少数几类，并重算熵/多样性。
+
+    背景：抖音采集允许把话题标签兜底写进 category（用户 2026-11-16 要求
+    「尽量不要出现『其他』，视频也是有标签的」）。1800 条能出现 470+ 个品类，
+    其中 400 多个只出现 1 次——图表里就是几百根 0.06% 的细条，品类分布彻底
+    失去意义，熵和多样性也被长尾抬高。
+    做法：① 能对上六类关键词的归回六类；② 其余标签保留有量的头部；
+    ③ 长尾并入「其他」；④ 用归并后的分布覆盖 category_dist 并重算两项指标。
+    """
+    pairs = _category_keywords()
+    watch = [r for r in rows
+             if (r.get("source") or "").strip() not in ("fav", "favorite", "like")]
+    if not watch:
+        return metrics
+
+    def to_cat(row):
+        text = ((row.get("category") or "") + " " + (row.get("title") or "")).lower()
+        for w, cat in pairs:
+            if w in text:
+                return cat
+        lab = (row.get("category") or "").strip().lstrip("#").strip()
+        return lab if lab and len(lab) <= 12 else "其他"
+
+    counts = {}
+    for r in watch:
+        c = to_cat(r)
+        counts[c] = counts.get(c, 0) + 1
+    total = sum(counts.values())
+    if not total:
+        return metrics
+
+    base = {"生活", "知识", "游戏", "娱乐", "科技", "纪录", "其他"}
+    merged = {}
+    for c, n in counts.items():
+        keep = c in base or n >= 15 or (n / total) >= 0.012
+        key = c if keep else "其他"
+        merged[key] = merged.get(key, 0) + n
+
+    dist = {k: round(v / total, 4) for k, v in sorted(merged.items(), key=lambda kv: -kv[1])}
+    metrics["category_dist"] = dist
+    metrics["cat_counts"] = dict(merged)          # 条数版，给 read_records 等工具用
+    metrics["cat_raw_kinds"] = len(counts)         # 归并前的原始标签数（诊断用）
+    entropy = 0.0
+    for p in dist.values():
+        if p > 0:
+            entropy -= p * math.log(p)
+    if len(dist) > 1:
+        entropy /= math.log(float(len(dist)))
+    metrics["entropy"] = round(entropy, 4)
+    metrics["diversity"] = round(1.0 - sum(p * p for p in dist.values()), 4)
+    metrics["cat_kinds"] = len(dist)
+    return metrics
 
 
 class ComputeMetrics(Tool):
@@ -170,6 +244,14 @@ class ComputeMetrics(Tool):
                 if a and cur > best:
                     best = cur
             metrics["streak_best"] = best
+
+            # 【品类归并】引擎按 CSV 的 category 列原样统计，而抖音采集的历史数据
+            # 里这一列大量是话题标签（「迷彩小花」「一人食记」）。不归并的话，
+            # 品类分布会出现几百个 0.06% 的细条，图表无法阅读、熵值虚高。
+            try:
+                metrics = _fold_categories(rows, metrics)
+            except Exception:
+                pass
         except Exception:
             metrics["platforms"] = metrics.get("platforms") or []
             metrics["source_stats"] = []

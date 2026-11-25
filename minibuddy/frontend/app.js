@@ -3775,33 +3775,153 @@
 
   /* ---------- 回复文本渲染 ----------
      AI 会写代码，但以前整段塞在 <p> 里：三反引号照抄、正文字体导致缩进对不齐，
-     根本没法抄。这里把 ``` 代码块单独渲染成等宽块（带复制按钮），
-     行内 `code` 和 **加粗** 也顺带处理。全部走 textContent 赋值，不拼 HTML 字符串，避免注入。 */
-  function appendPlain(frag, text) {
+     根本没法抄。这里把 ``` 代码块单独渲染成等宽块（带复制按钮）。
+     Markdown 只认最常用的一小撮（标题 / 列表 / 引用 / 表格 / 加粗 / 斜体 / 行内代码 / 链接），
+     认完剩下的孤立星号一律清掉——模型偶尔用 `*重点*` 或拿 `*` 当项目符号，
+     不处理就会在正文里冒出一堆莫名其妙的 *，这是用户最直接的观感问题。
+     全部走 textContent / createTextNode，不拼 HTML 字符串，避免注入。 */
+
+  /* 行内：把 **粗** `code` *斜* ~~删~~ [文字](链接) 切成 DOM 片段 */
+  function inlineInto(el, text) {
     if (!text) return;
-    // 先把 **加粗** 和 `行内代码` 切成片段，避免用 innerHTML 拼字符串
-    const span = document.createElement("span");
-    span.className = "txt";
-    const re = /(\*\*[^*]+\*\*|`[^`\n]+`)/g;
+    const re = /(\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\))/g;
     let last = 0;
     let m;
+    const put = (s) => {
+      // 走到这里的都是没被上面规则认领的普通文字：星星月亮一律抹掉
+      const clean = s.replace(/\*/g, "");
+      if (clean) el.appendChild(document.createTextNode(clean));
+    };
     while ((m = re.exec(text)) !== null) {
-      if (m.index > last) span.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m.index > last) put(text.slice(last, m.index));
       const tok = m[0];
-      if (tok.startsWith("**")) {
+      if (tok.startsWith("**") || tok.startsWith("__")) {
         const b = document.createElement("b");
         b.textContent = tok.slice(2, -2);
-        span.appendChild(b);
-      } else {
+        el.appendChild(b);
+      } else if (tok.startsWith("~~")) {
+        const s = document.createElement("s");
+        s.textContent = tok.slice(2, -2);
+        el.appendChild(s);
+      } else if (tok.startsWith("`")) {
         const c = document.createElement("code");
         c.className = "inline";
         c.textContent = tok.slice(1, -1);
-        span.appendChild(c);
+        el.appendChild(c);
+      } else if (tok.startsWith("[")) {
+        const mm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+        const a = document.createElement("a");
+        a.className = "md-a";
+        a.textContent = (mm && mm[1]) || tok;
+        a.href = (mm && mm[2]) || "#";
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        el.appendChild(a);
+      } else {
+        const i = document.createElement("i");
+        i.textContent = tok.slice(1, -1);
+        el.appendChild(i);
       }
       last = m.index + tok.length;
     }
-    if (last < text.length) span.appendChild(document.createTextNode(text.slice(last)));
-    frag.appendChild(span);
+    if (last < text.length) put(text.slice(last));
+  }
+
+  function buildMdTable(rows) {
+    const wrap = document.createElement("span");
+    wrap.className = "md-tablewrap";
+    const tb = document.createElement("table");
+    tb.className = "md-table";
+    let headDone = false;
+    rows.forEach((r, idx) => {
+      if (/^\s*\|[\s:|-]+\|\s*$/.test(r)) { headDone = true; return; }  // |---|:--| 分隔行不显示
+      const cells = r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
+      const tr = document.createElement("tr");
+      cells.forEach((c) => {
+        const cell = document.createElement(idx === 0 && !headDone ? "th" : "td");
+        inlineInto(cell, c.trim());
+        tr.appendChild(cell);
+      });
+      tb.appendChild(tr);
+    });
+    wrap.appendChild(tb);
+    return wrap;
+  }
+
+  /* 块级：按行识别标题 / 列表 / 引用 / 表格 / 分隔线，其余按段落。
+     块元素统一用 span + display:block —— <p> 里塞 div/table 属于非法结构，
+     换个浏览器就可能被拆开，span 最稳。 */
+  function appendPlain(frag, text, streaming) {
+    if (!text) return;
+    if (streaming) text = text.replace(/[*_~`]+$/, "");   // 末尾半截标记先抹掉，别闪星号
+    const lines = text.split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i].replace(/\s+$/, "");
+      if (/^\s*\|.*\|\s*$/.test(line)) {
+        const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(lines[i]); i++; }
+        frag.appendChild(buildMdTable(rows));
+        continue;
+      }
+      if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+        const hr = document.createElement("span"); hr.className = "md-hr"; frag.appendChild(hr); i++; continue;
+      }
+      const h = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+      if (h) {
+        const d = document.createElement("span");
+        d.className = "md-h" + (h[1].length <= 2 ? " md-h1" : "");
+        inlineInto(d, h[2].replace(/\s*#+\s*$/, ""));
+        frag.appendChild(d); i++; continue;
+      }
+      const li = line.match(/^\s*[-*•]\s+(.*)$/);
+      if (li) {
+        const d = document.createElement("span"); d.className = "md-li";
+        const dot = document.createElement("span"); dot.className = "md-dot"; dot.textContent = "•";
+        const s = document.createElement("span"); s.className = "md-lt";
+        inlineInto(s, li[1]);
+        d.appendChild(dot); d.appendChild(s); frag.appendChild(d); i++; continue;
+      }
+      const ol = line.match(/^\s*(\d{1,2})[.)]\s+(.*)$/);
+      if (ol) {
+        const d = document.createElement("span"); d.className = "md-li";
+        const dot = document.createElement("span"); dot.className = "md-dot md-num"; dot.textContent = ol[1] + ".";
+        const s = document.createElement("span"); s.className = "md-lt";
+        inlineInto(s, ol[2]);
+        d.appendChild(dot); d.appendChild(s); frag.appendChild(d); i++; continue;
+      }
+      const q = line.match(/^\s*>\s?(.*)$/);
+      if (q) {
+        const d = document.createElement("span"); d.className = "md-q"; inlineInto(d, q[1]);
+        frag.appendChild(d); i++; continue;
+      }
+      if (!line.trim()) {
+        const g = document.createElement("span"); g.className = "md-gap"; frag.appendChild(g); i++; continue;
+      }
+      const d = document.createElement("span"); d.className = "md-p";
+      inlineInto(d, line);
+      frag.appendChild(d); i++;
+    }
+  }
+
+  /* 太长的回复默认折起来：用户抱怨「看不下去」时，先给他一个能一眼扫完的高度 */
+  function maybeFold(pEl) {
+    const host = pEl.parentElement;
+    if (!host) return;
+    const old = host.querySelector(".md-more");
+    if (old) old.remove();
+    pEl.classList.remove("folded");
+    if (pEl.scrollHeight < 520) return;
+    pEl.classList.add("folded");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "md-more";
+    btn.textContent = "展开全文";
+    btn.addEventListener("click", () => {
+      const folded = pEl.classList.toggle("folded");
+      btn.textContent = folded ? "展开全文" : "收起";
+    });
+    host.insertBefore(btn, pEl.nextSibling);
   }
 
   function renderRich(pEl, raw, streaming) {
@@ -3811,13 +3931,13 @@
     const parts = text.split("```");
     parts.forEach((seg, i) => {
       if (i % 2 === 0) {
-        appendPlain(frag, seg);
+        appendPlain(frag, seg, streaming);
         return;
       }
       const closed = i < parts.length - 1;   // 后面还有 ``` 才算写完
       if (!closed) {
         // 还没收尾：先当普通文本显示，避免代码块边打边跳
-        appendPlain(frag, "```" + seg);
+        appendPlain(frag, "```" + seg, streaming);
         return;
       }
       // 第一行通常是语言标识（python / js …），不显示
@@ -3852,6 +3972,7 @@
       frag.appendChild(caret);
     }
     pEl.replaceChildren(frag);
+    if (!streaming) maybeFold(pEl);
   }
 
   /* 打字机：把流式送来的字先排队，再按固定节奏往气泡里放。
@@ -4053,12 +4174,12 @@
     }
     function replaySprout() {
       // 重播绿芽破土：容器上浮淡入 + 茎顶出 + 两叶依次舒展
-      // 关键：动画挂在内层 .sp-stem/.sp-leaf-l/.sp-leaf-r 上（带 both 会停在终态），
+      // 关键：动画挂在内层 .sp-arc/.sp-stem/.sp-leaf-l/.sp-leaf-r 上（带 both 会停在终态），
       // 必须一并重置，否则点「功能首页」回来只会看到长好的绿芽，不会重新出土。
       const logo = $("homeLogo");
       if (!logo) return;
       const nodes = [logo].concat(
-        Array.prototype.slice.call(logo.querySelectorAll(".sp-stem, .sp-leaf-l, .sp-leaf-r"))
+        Array.prototype.slice.call(logo.querySelectorAll(".sp-arc, .sp-stem, .sp-leaf-l, .sp-leaf-r"))
       );
       nodes.forEach((n) => { n.style.animation = "none"; });
       void logo.offsetWidth;                 // 强制重排：让 none 生效到整棵子树
@@ -4262,6 +4383,24 @@
   setPhase(["intake", "running", "done"].includes(_ph) ? _ph : "intake");
   applyMode();
   updateStartState();
+
+  /* 新对话没数据、但本机根目录还留着上次导入/采集的记录时，明确提示并沿用：
+     否则用户「刚导入几千条，一开新对话就只剩 2 条」，会以为数据丢了（11-25 反馈）。 */
+  if (ONLINE) {
+    fetch(withSid(API + "/api/data-status"), { cache: "no-store" })
+      .then((r) => r.json())
+      .then((s) => {
+        if (dataReady || running) return;
+        const sh = s && s.shared;
+        if (!sh || !sh.has) return;
+        currentSample = sh.sample || "imported";
+        lastImportedLabel = "上次导入的记录";
+        dataReady = true;
+        pushMsg("agent", `检测到你之前导入/采集过 ${sh.rows} 条记录，已自动沿用；想重新采集就点左栏对应的采集按钮。`);
+        updateStartState();
+      })
+      .catch(() => {});
+  }
 
   /* 不再在对话里推送往期报告卡：历史报告统一从左栏的历史会话列表进入，
      刷新后对话首屏保持干净，只有本轮真正新生成的报告才会推产物卡。 */

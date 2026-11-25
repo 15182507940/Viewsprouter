@@ -57,9 +57,17 @@ class ReadRecords(Tool):
             return {"ok": False, "fatal": True,
                     "summary": f"CSV 缺少必需字段 {missing}，需要 9 列：{', '.join(REQUIRED_FIELDS)}",
                     "data": {"missing": missing}, "artifacts": []}
-        cats = {}
-        for r in rows:
-            cats[r["category"]] = cats.get(r["category"], 0) + 1
+        # 品类统计走「归并」口径：抖音采集的 category 列里混着大量话题标签，
+        # 原样统计能出 470+ 个「品类」，既让模型看到一堆噪声，也和报告里的
+        # 品类分布对不上。归并规则与 compute_metrics 共用同一份实现。
+        try:
+            from .compute_metrics import _fold_categories
+            cats = dict(_fold_categories(rows, {}).get("cat_counts") or {})
+        except Exception:
+            cats = {}
+        if not cats:                                  # 归并不可用时退回原始统计
+            for r in rows:
+                cats[r["category"]] = cats.get(r["category"], 0) + 1
         return {
             "ok": True,
             "summary": f"读取 {len(rows)} 条记录，{len(cats)} 个品类，9 字段校验通过{note}",
