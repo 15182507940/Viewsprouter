@@ -23,6 +23,7 @@ python server.py
 | 关闭脱敏摘要 | `VP_PEERS=0` | — | 关掉主页下拉的「谁在测」摘要 |
 
 `config.json` 含管理员口令，**不进 git**（已在 `.gitignore`），但必须随服务端一起发布。
+队友 clone 仓库后没有这个文件，跑一次 `python gen_config.py` 就会生成随机口令与邀请码并打印出来。
 
 ## 接口
 
