@@ -59,14 +59,19 @@ check("云端可达", st["cloud_ok"] is True, st)
 check("初始未登记", st["registered"] is False, st)
 r = c.post("/api/team/register", json={"name": "测试同学甲", "invite": "team-invite"}).get_json()
 check("登记成功", r.get("ok") is True, r)
-check("返回昵称", r.get("name") == "测试同学甲", r)
+# 11-26：昵称自动加 4 位机器区分码（如「测试同学甲6974」），
+# 避免两个同名测试者在名单里分不清——断言前缀而非全等。
+check("返回昵称（带机器码）", str(r.get("name", "")).startswith("测试同学甲")
+      and len(r.get("name", "")) <= 24, r)
 st2 = c.get("/api/team/status").get_json()
-check("登记后状态更新", st2["registered"] is True and st2["name"] == "测试同学甲", st2)
+check("登记后状态更新", st2["registered"] is True
+      and str(st2.get("name", "")).startswith("测试同学甲"), st2)
 
 print("\n[2] 主界面下拉合并云端测试者（只读）")
 u = c.get("/api/users").get_json()
 check("cloud_enabled=true", u.get("cloud_enabled") is True, u)
-check("peers 含刚登记的人", any(p["name"] == "测试同学甲" for p in u.get("peers") or []), u.get("peers"))
+check("peers 含刚登记的人", any(str(p["name"]).startswith("测试同学甲")
+                          for p in u.get("peers") or []), u.get("peers"))
 check("peers 不含敏感字段", all(
     k not in (u.get("peers") or [{}])[0] for k in ("uid", "token", "machine")), u.get("peers"))
 check("本机档案仍在", len(u.get("users") or []) >= 1, u.get("users"))

@@ -26,6 +26,9 @@
           padding:18px 20px;margin-bottom:18px}
   section h2{font-size:16px;margin:0 0 4px}
   section .hint{color:var(--sub);font-size:12px;margin-bottom:12px}
+  section:target>.h2,section:target>h2{outline:2px solid var(--green);outline-offset:5px;border-radius:6px}
+  section.flash>h2{background:var(--green-soft);border-radius:6px}
+  .data-sub{margin-left:14px;border-left:2px solid var(--line);padding-left:16px}
   table{width:100%;border-collapse:collapse}
   th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
   th{color:var(--sub);font-weight:600;font-size:12px;white-space:nowrap}
@@ -90,7 +93,7 @@
     <div id="teamBox"></div>
   </section>
 
-  <section>
+  <section id="usersSection">
     <h2>使用者管理 <span class="muted" id="activeUser"></span></h2>
     <div class="hint">软件是本地单机设计：没有联网账号，这里的「用户」指这台电脑上的使用者档案。切换后新生成的报告与采集数据归到所选使用者名下，彼此隔离；删使用者会连带清掉他名下的数据。改造前的历史数据统一归「本机使用者」。</div>
     <form class="form-row" id="userForm">
@@ -102,7 +105,12 @@
     <div id="userBox"></div>
   </section>
 
-  <section>
+  <section id="dataSection">
+    <h2>本地数据管理 <span class="tag">报告 / 对话 / 缓存 / 日志</span></h2>
+    <div class="hint">这一块只管本机数据：删除报告、删对话采集数据、清缓存、看运行日志。所有操作都落在本机工作区，不联网、不影响团队台账。</div>
+  </section>
+
+  <section class="data-sub">
     <h2>报告档案 <span class="muted" id="reportSize"></span></h2>
     <div class="hint">每份报告含主文件、A4 海报与元数据；删除不可恢复。</div>
     <div id="reportBox"></div>
@@ -136,15 +144,21 @@ function toast(msg){
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400);
 }
+function _authH(){
+  try { const t = localStorage.getItem("vp_admin_token"); return t ? {"X-Admin-Token": t} : {}; }
+  catch(e){ return {}; }
+}
 async function jget(url){
-  const r = await fetch(url);
+  const r = await fetch(url, {headers:_authH()});
   if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
+  if (r.status === 401) { toast("管理员 token 缺失或过期，请重新认证"); throw new Error("unauthorized"); }
   return r.json();
 }
 async function jpost(url, body){
-  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"},
+  const r = await fetch(url, {method:"POST", headers:Object.assign({"Content-Type":"application/json"}, _authH()),
                               body: JSON.stringify(body)});
   if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
+  if (r.status === 401) { toast("管理员 token 缺失或过期，请重新认证"); throw new Error("unauthorized"); }
   return r.json();
 }
 function esc(s){
@@ -306,6 +320,19 @@ async function load(){
     $("logPath").textContent = "· " + (lg.note || lg.path || "");
     $("logBox").textContent = (lg.lines && lg.lines.length) ? lg.lines.join("\n") : "（日志为空）";
   } catch (e) { $("logBox").textContent = "（日志读取失败）"; }
+  focusSection();
+}
+
+/* 左栏三个入口带 hash 直达：#data / #users / #team。
+   管理页仍是同一个页面，只是滚到对应区块并高亮——功能零重复，入口更清晰。 */
+function focusSection(){
+  const id = {data:"dataSection", users:"usersSection", team:"teamSection"}[location.hash.slice(1)];
+  if (!id) return;
+  const box = document.getElementById(id);
+  if (!box) return;
+  box.scrollIntoView({behavior:"smooth", block:"start"});
+  box.classList.add("flash");
+  setTimeout(()=>box.classList.remove("flash"), 2200);
 }
 
 $("userForm").addEventListener("submit", async (ev) => {

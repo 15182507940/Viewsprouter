@@ -6,6 +6,7 @@ no-cache，浏览器一直用缓存的旧页面 —— 用户换了新 exe 也�
 反馈「没改」。这两项就是根因，必须守住。
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -33,7 +34,8 @@ h = r.get_data(as_text=True)
 check("首页 200", r.status_code == 200, r.status_code)
 check("占位符已全部替换", "__BUILD_LABEL__" not in h and "__BUILD_STAMP__" not in h)
 check("顶栏有版本徽标", 'id="buildBadge"' in h)
-check("徽标含「构建」二字与日期", "构建" in h and "11-25" in h,
+# 构建戳按源码 mtime 生成，改代码后日期会变；断言「任意合法日期」而非写死某天
+check("徽标含「构建」二字与日期", "构建" in h and bool(re.search(r"\d{2}-\d{2}", h)),
       [x.strip() for x in h.splitlines() if "构建" in x][:2])
 check("首页 no-store", "no-store" in (r.headers.get("Cache-Control") or ""),
       r.headers.get("Cache-Control"))

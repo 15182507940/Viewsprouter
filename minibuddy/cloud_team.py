@@ -12,6 +12,7 @@
 4. **身份只存本机**：登记得到的 uid/token 存在 WORKSPACE/team_identity.json，
    不进 git、不随 exe 分发（打包脚本不收集 WORKSPACE 运行数据）。
 """
+import hashlib
 import io
 import json
 import os
@@ -77,6 +78,75 @@ def _identity_path(workspace):
     return os.path.join(workspace, _IDENTITY_FILE)
 
 
+# ---------------------------------------------------------------------------
+# 同意状态（11-26）：和 id/token 一起存本机，三态 joined / local / left。
+#   joined = 已同意并在上报；local = 选了「仅本机」，永不联网；
+#   left   = 曾在测但退出了（云端记录保留，停止心跳 → 看板灰点）。
+# 没 consent 字段的老身份按 joined 处理（向后兼容队友旧版）。
+# ---------------------------------------------------------------------------
+def consent(workspace):
+    """返回 'joined' / 'local' / 'left' / ''（未询问）。"""
+    ident = _load_identity(workspace)
+    if not ident:
+        # 本机另有同意标记文件（选「仅本机」时还没有身份）
+        try:
+            with io.open(os.path.join(workspace, "team_consent.json"), encoding="utf-8") as f:
+                return str((json.load(f) or {}).get("state") or "")
+        except Exception:
+            return ""
+    return str(ident.get("consent") or "joined")
+
+
+def set_consent(workspace, state):
+    """写同意状态。仅本机/已退出时写独立文件，不依赖云端身份。"""
+    state = str(state or "")
+    if state not in ("joined", "local", "left"):
+        return False
+    ident = _load_identity(workspace)
+    try:
+        os.makedirs(workspace, exist_ok=True)
+        p = os.path.join(workspace, "team_consent.json")
+        tmp = p + ".tmp"
+        with io.open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"state": state}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+        if ident:
+            ident["consent"] = state
+            _save_identity(workspace, ident)
+        return True
+    except Exception:
+        return False
+
+
+def needs_prompt(workspace):
+    """启动时是否该弹授权框：云端启用 + 还没有任何同意状态。"""
+    return bool(_config()["enabled"] and not consent(workspace))
+
+
+def local_state(workspace):
+    """本机侧状态，不联网（给左栏「加入/退出测试」开关用）。"""
+    cfg = _config()
+    ident = _load_identity(workspace) or {}
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "consent": consent(workspace),
+        "registered": bool(ident),
+        "name": str(ident.get("name") or ""),
+    }
+
+
+def display_name(workspace, base_name):
+    """昵称 + 机器区分码，避免两个「张三」在名单里分不清。
+
+    服务端昵称只收 1-24 位中英文/数字，所以后缀用 4 位十六进制（机器名 hash），
+    不含括号/横线，如「张三7F2A」。总长超 24 就截断昵称部分。
+    """
+    base = str(base_name or "").strip()[:24]
+    tag = hashlib.md5(platform.node().encode("utf-8", "replace")).hexdigest()[:4].upper()
+    room = 24 - len(tag)
+    return (base[:room] + tag) if base else tag
+
+
 def _load_identity(workspace):
     try:
         with io.open(_identity_path(workspace), encoding="utf-8") as f:
@@ -139,6 +209,8 @@ def status(workspace):
     out = {
         "enabled": cfg["enabled"],
         "registered": bool(ident),
+        "consent": consent(workspace),
+        "needs_prompt": needs_prompt(workspace),
         "name": ident.get("name", ""),
         "uid": ident.get("uid", ""),
         "cloud_ok": False,
@@ -169,13 +241,20 @@ def register(workspace, name, invite="", build="", version=""):
     d = _request(_cloud_url("/api/register"), payload)
     if not d or not d.get("ok"):
         return {"ok": False, "msg": "云端不可达或邀请码不正确（本地功能不受影响）"}
-    ident = {"uid": d.get("uid"), "token": d.get("token"), "name": nm}
+    ident = {"uid": d.get("uid"), "token": d.get("token"),
+             "name": nm, "consent": "joined"}
     _save_identity(workspace, ident)
+    set_consent(workspace, "joined")
     return {"ok": True, "uid": ident["uid"], "name": nm}
 
 
 def unregister(workspace):
-    """退出台账：只删本机身份，云端记录保留（由分发者在服务端清理）。"""
+    """退出台账：本机标记 left + 删云端身份/token；云端名单记录保留。
+
+    不再心跳后，看板 last_seen 停在退出时刻，5 分钟后绿点变灰——
+    这就是不改服务端能做到的「已退出标记」，管理员看灰点即可识别。
+    """
+    set_consent(workspace, "left")
     try:
         os.remove(_identity_path(workspace))
     except Exception:

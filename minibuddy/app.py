@@ -580,6 +580,62 @@ def _lock_gate():
     }), 403
 
 
+# 【接口级鉴权 11-26】可选启用：没设 VP_ADMIN_TOKEN 时完全不改变现有行为；
+# 设置后，每个 /api/admin/* 都必须验签（不是靠前端藏按钮）。
+# 独立模块实现，不碰队友原有的 admin 路由函数体。
+@app.before_request
+def _admin_gate():
+    try:
+        import admin_auth as _AA
+    except ImportError:
+        return None
+    if not _AA.enabled():
+        return None
+    path = request.path or ""
+    if not path.startswith("/api/admin/") or path == "/api/admin/auth/token":
+        return None
+    if _AA.verify(_AA.from_request(request)):
+        return None
+    return jsonify({"ok": False, "error": "管理员 token 缺失或已过期",
+                    "auth_required": True}), 401
+
+
+# 【操作审计 11-26】在鉴权之后统一记一条哈希链，不碰队友的路由函数体。
+# 只记「动作类型 + 路径 + 时间 + 操作者」，不记请求体里的敏感内容。
+@app.after_request
+def _audit_admin(resp):
+    path = request.path or ""
+    if path.startswith("/api/admin/") and request.method == "POST":
+        try:
+            import audit_log as _AL
+            _AL.record(WORKSPACE, request.endpoint or path,
+                       detail=f"{request.method} {path}",
+                       actor=_sid((request.get_json(silent=True) or {}).get("session_id")))
+        except Exception:
+            pass
+    return resp
+
+
+@app.route("/api/admin/audit/verify")
+def admin_audit_verify():
+    """校验审计哈希链完整性；返回 ok / count / broken_at。"""
+    import audit_log as _AL
+    return jsonify(dict(_AL.verify(WORKSPACE),
+                        recent=_AL.recent(WORKSPACE, limit=20)))
+
+
+@app.route("/api/admin/auth/token")
+def admin_token():
+    """拿一个 12 小时有效的 token（需先设 VP_ADMIN_TOKEN 并带它来换）。"""
+    import admin_auth as _AA
+    if not _AA.enabled():
+        return jsonify({"ok": False, "error": "未启用管理员鉴权（未设 VP_ADMIN_TOKEN）"})
+    # 换 token 时自己必须先证明知道口令
+    if not _AA.verify(_AA.from_request(request)):
+        return jsonify({"ok": False, "error": "口令不对"}), 401
+    return jsonify({"ok": True, "token": _AA.issue(), "ttl": _AA.TTL})
+
+
 @app.route("/api/ai-status")
 def api_ai_status():
     """只回报有/无，绝不回显 key 的任何内容。"""
@@ -3562,8 +3618,15 @@ def _admin_cache():
 
 
 @app.route("/admin")
+@app.route("/admin-data")
+@app.route("/admin-users")
+@app.route("/admin-team")
 def admin_page():
-    resp = send_from_directory(P.FRONTEND, "admin.html")
+    # 11-26：管理页拆成三个独立页面，各有自己的路由；/admin 保留兼容指向数据页。
+    page = request.path.strip("/") or "admin"
+    name = {"admin": "admin-data", "admin-data": "admin-data",
+            "admin-users": "admin-users", "admin-team": "admin-team"}.get(page, "admin-data")
+    resp = send_from_directory(P.FRONTEND, name + ".html")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     resp.headers["Pragma"] = "no-cache"
     resp.headers["Expires"] = "0"
@@ -3786,11 +3849,37 @@ def team_status():
     return jsonify(cloud_team.status(WORKSPACE))
 
 
+@app.route("/api/team/consent", methods=["GET", "POST"])
+def team_consent():
+    """查看/设置测试同意状态：joined / local / left。
+
+    前端启动弹窗选「仅本机」时 POST local；加入/退出按钮也走这里同步状态。
+    """
+    b = request.get_json(silent=True) or {}
+    if request.method == "POST":
+        state = str(b.get("state") or "")
+        if state == "local":
+            cloud_team.set_consent(WORKSPACE, "local")
+        elif state == "left":
+            cloud_team.unregister(WORKSPACE)
+        out = {"ok": True, "consent": cloud_team.consent(WORKSPACE)}
+        out.update(cloud_team.local_state(WORKSPACE))
+        return jsonify(out)
+    # 左栏开关要显示「测试中 · 昵称」，所以这里带上本机身份名（不联网、不查云端）
+    out = {"ok": True, "needs_prompt": cloud_team.needs_prompt(WORKSPACE)}
+    out.update(cloud_team.local_state(WORKSPACE))
+    return jsonify(out)
+
+
 @app.route("/api/team/register", methods=["POST"])
 def team_register():
     b = request.get_json(silent=True) or {}
+    # 昵称自动加机器区分码（如「张三7F2A」），两个同名同学也能分清；
+    # 邀请码留空 → cloud_team.register 自动用 team_config.json 里的值，测试者不用填。
+    raw_name = str(b.get("name") or "").strip()[:24]
+    name = cloud_team.display_name(WORKSPACE, raw_name)
     d = cloud_team.register(
-        WORKSPACE, str(b.get("name") or ""), str(b.get("invite") or ""),
+        WORKSPACE, name, str(b.get("invite") or ""),
         build=_frontend_stamp(), version="1.3")
     if d.get("ok"):
         cloud_team.beat(WORKSPACE, build=_frontend_stamp(), version="1.3")

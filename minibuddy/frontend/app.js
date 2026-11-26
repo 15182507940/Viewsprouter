@@ -4309,6 +4309,11 @@
         if (go === "desk") return;
         if (go === "skill") { skillPanel.open(); return; }
         if (go === "agents") { closeHome(); agentPanel.open(); return; }
+        // 本地管理页拆成三个独立页面，各自一个路由
+        if (go === "admin-data" || go === "admin-users" || go === "admin-team") {
+          window.open("/" + go, "_blank");
+          return;
+        }
       });
     });
   })();
@@ -4675,9 +4680,7 @@
       const cur = list.find(u => u.uid === currentUid);
       sel.title = "当前使用者：" + (cur ? cur.name : "—") + "（切换后会开启新对话）" +
         (peers.length ? `；云端另有 ${peers.length} 位测试者，仅展示不可切换` : "");
-      // 云端台账启用时才显示「团队登记」入口；未启用时界面与旧版完全一致。
-      const joinBtn = $("teamJoinOpen");
-      if (joinBtn) joinBtn.hidden = !d.cloud_enabled;
+      // 团队登记入口已移到左栏「团队台账」页；工作台只保留使用者下拉。
     } catch (e) { /* 拿不到就保持默认，不挡主流程 */ }
   }
 
@@ -4707,65 +4710,144 @@
     loadUsers();
   })();
 
-  /* 团队测试台账登记弹窗：可选联网功能，云端未启用时入口隐藏，
-     所有请求失败都给一句人话，不弹 alert、不挡主流程。 */
-  (function bindTeamJoin() {
-    const openBtn = $("teamJoinOpen"), mask = $("teamMask");
-    if (!openBtn || !mask) return;
-    const nameEl = $("teamRegName"), inviteEl = $("teamRegInvite"),
-          msgEl = $("teamRegMsg"), goBtn = $("teamRegGo"),
-          exitBtn = $("teamRegExit"), cancelBtn = $("teamRegCancel");
-    const show = (on) => { mask.hidden = !on; if (on) msgEl.textContent = ""; };
-    openBtn.addEventListener("click", async () => {
-      show(true);
+  /* 测试授权弹窗（11-26）：启动检查 + 台账页点「加入测试」共用同一弹窗。
+     选「仅在本机使用」→ POST local，永不联网也不再弹；
+     填昵称点「加入测试反馈」→ 昵称当 ID（后端自动加机器编号），POST register。
+     退出走 /api/team/consent state=left：删本机身份、停心跳，看板绿点变灰。 */
+  (function bindConsent(){
+    const mask = $("consentMask");
+    if (!mask) return;
+    const nameEl = $("consentName"), msgEl = $("consentMsg"),
+          goBtn = $("consentGo"), localBtn = $("consentLocal"),
+          closeBtn = $("consentClose");
+    const IDLE = "加入测试反馈";
+    const say = (text, kind) => {
+      msgEl.textContent = text || "";
+      if (text) msgEl.dataset.kind = kind || "error";
+      else delete msgEl.dataset.kind;
+    };
+    const reset = () => { goBtn.disabled = false; goBtn.textContent = IDLE; };
+    const show = (on) => {
+      mask.hidden = !on;
+      if (on) {
+        say(""); reset();
+        // 打开就把光标放进昵称框，别让人到处找
+        setTimeout(() => { if (!mask.hidden) nameEl.focus(); }, 60);
+      }
+    };
+    window.__vwConsent = show;   // 台账页「加入测试」也调它
+
+    const join = async () => {
+      if (goBtn.disabled) return;
+      const name = nameEl.value.trim();
+      if (!name) { say("先填一个昵称，方便在名单里认出你"); nameEl.focus(); return; }
+      goBtn.disabled = true;
+      goBtn.textContent = "加入中…";
+      say("正在连接云端名单…", "busy");
       try {
-        const r = await fetch(API + "/api/team/status", { cache: "no-store" });
-        const d = await r.json();
-        if (d.registered) {
-          nameEl.value = d.name || "";
-          nameEl.disabled = true;
-          goBtn.hidden = true;
-          exitBtn.hidden = false;
-          msgEl.style.color = "#0B6B5B";
-          msgEl.textContent = "本机已登记为「" + (d.name || "") + "」";
-        } else {
-          nameEl.disabled = false;
-          goBtn.hidden = false;
-          exitBtn.hidden = true;
-          msgEl.style.color = "#B42318";
-        }
-      } catch (e) { msgEl.textContent = "状态读取失败，可稍后重试"; }
+        const d = await fetch(API + "/api/team/register", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ name }),   // 邀请码由后端从配置自动带
+        }).then(r => r.json());
+        if (!d.ok) { say(d.msg || "加入失败，本地功能不受影响"); reset(); return; }
+        nameEl.value = "";
+        show(false);
+        pushMsg("agent", "已加入测试反馈，显示昵称：" + (d.name || name));
+        if (typeof loadUsers === "function") loadUsers();
+        if (window.__vwRailTeamRefresh) window.__vwRailTeamRefresh();
+      } catch (e) {
+        say("云端不可达，稍后再试；本地功能不受影响");
+        reset();
+      }
+    };
+
+    goBtn.addEventListener("click", join);
+    // 回车直接提交，别让人去够按钮
+    nameEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); join(); }
     });
-    cancelBtn.addEventListener("click", () => show(false));
-    mask.addEventListener("click", (e) => { if (e.target === mask) show(false); });
-    goBtn.addEventListener("click", async () => {
-      const name = nameEl.value.trim(), invite = inviteEl.value.trim();
-      if (!name) { msgEl.textContent = "请填昵称"; return; }
-      msgEl.textContent = "登记中…";
+    if (closeBtn) closeBtn.addEventListener("click", () => show(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !mask.hidden) show(false);
+    });
+
+    localBtn.addEventListener("click", async () => {
       try {
-        const r = await fetch(API + "/api/team/register", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, invite }),
+        await fetch(API + "/api/team/consent", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ state: "local" }),
         });
-        const d = await r.json();
-        if (d.ok) {
-          msgEl.style.color = "#0B6B5B";
-          msgEl.textContent = "已登记为「" + d.name + "」，分发者现在能看到你了";
-          nameEl.disabled = true; goBtn.hidden = true; exitBtn.hidden = false;
-          loadUsers();
-        } else {
-          msgEl.style.color = "#B42318";
-          msgEl.textContent = d.msg || "登记失败（本地功能不受影响）";
-        }
-      } catch (e) { msgEl.textContent = "云端不可达，本地功能不受影响"; }
+      } catch (e) {}
+      show(false);
+      if (window.__vwRailTeamRefresh) window.__vwRailTeamRefresh();
     });
-    exitBtn.addEventListener("click", async () => {
-      try { await fetch(API + "/api/team/unregister", { method: "POST" }); } catch (e) {}
-      nameEl.disabled = false; nameEl.value = "";
-      goBtn.hidden = false; exitBtn.hidden = true;
-      msgEl.style.color = "#B42318"; msgEl.textContent = "已退出台账";
-      loadUsers();
+
+    mask.addEventListener("click", (e) => { if (e.target === mask) show(false); });
+
+    // 启动检查：云端启用且没问过 → 弹窗。延迟 1.2s 让首页先出现，别挡第一屏。
+    setTimeout(async () => {
+      try {
+        const d = await fetch(API + "/api/team/consent", {cache:"no-store"}).then(r => r.json());
+        if (d && d.needs_prompt) show(true);
+      } catch (e) { /* 云端不可达不弹窗、不打扰 */ }
+    }, 1200);
+  })();
+
+  /* 左栏「团队台账」上方那个按钮：和旁边几个入口同一套 rail-item 样式，
+     只是点了不跳页——未加入时点开昵称弹窗，在测时点它退出。
+     状态从 /api/team/consent 读（只读本机，不联网）。 */
+  (function bindRailTeam(){
+    const btn = $("railTeamBtn");
+    if (!btn) return;
+    const label = btn.querySelector("span");
+    let state = { enabled: false, consent: "", name: "" };
+
+    const paint = () => {
+      if (!state.enabled) { btn.hidden = true; return; }   // 没配云端 = 纯本地，不显示
+      btn.hidden = false;
+      const joined = state.consent === "joined";
+      if (label) label.textContent = joined ? "退出测试" : "加入测试";
+      btn.title = joined
+        ? "退出测试反馈" + (state.name ? "（当前身份：" + state.name + "）" : "")
+          + "：停止上报，名单上标记为已退出"
+        : "加入测试反馈：只上报昵称/版本/报告数，不上传任何内容";
+    };
+
+    const refresh = async () => {
+      try {
+        const d = await fetch(API + "/api/team/consent", {cache: "no-store"}).then(r => r.json());
+        if (!d || !d.ok) return;
+        state = { enabled: !!d.enabled, consent: d.consent || "", name: d.name || "" };
+        paint();
+      } catch (e) { /* 后端没起来就不显示这个按钮 */ }
+    };
+    window.__vwRailTeamRefresh = refresh;   // 弹窗里加入成功后回调它
+
+    btn.addEventListener("click", async () => {
+      if (state.consent !== "joined") {
+        if (typeof window.__vwConsent === "function") window.__vwConsent(true);
+        return;
+      }
+      const ok = typeof askConfirm === "function"
+        ? await askConfirm("退出后停止上报，管理员名单上会把你标记为已退出。本机报告与数据不受影响。",
+                           {title: "退出测试反馈？", yes: "退出测试", no: "继续参与"})
+        : window.confirm("退出测试反馈？");
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        await fetch(API + "/api/team/consent", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ state: "left" }),
+        }).then(r => r.json());
+        pushMsg("agent", "已退出测试反馈，名单上会标记为已退出。");
+      } catch (e) {
+        pushMsg("agent", "退出失败：云端不可达，稍后再试；本机功能不受影响。");
+      }
+      btn.disabled = false;
+      refresh();
     });
+
+    refresh();
   })();
 
   // 启动时不再自动跑 /api/auto-discover。它会扫描项目目录和「下载」文件夹，

@@ -128,7 +128,12 @@
         <div class="rail-label">能力</div>
         <button type="button" class="rail-item rail-ability-item" data-rail="skill" title="Skill 插件库：查看 / 开关 / 新增技能"><i>🧩</i><span>Skill 插件库</span><em class="rail-new-badge">NEW</em></button>
         <button type="button" class="rail-item rail-ability-item" data-rail="agents" title="多智能体协作：四角色接力"><i>🕸</i><span>多智能体协作</span><em class="rail-new-badge">NEW</em></button>
-        <button type="button" class="rail-item" onclick="window.open('/admin','_blank')" title="本地管理页：报告档案 / 对话数据 / 缓存与日志"><i>🗂</i><span>本地管理页</span></button>
+        <button type="button" class="rail-item" data-rail="admin-data" title="本地数据管理：报告档案 / 对话数据 / 缓存与日志"><i>🗂</i><span>本地数据管理</span></button>
+        <button type="button" class="rail-item" data-rail="admin-users" title="切换使用者：本机档案，数据按人隔离"><i>👤</i><span>切换使用者</span></button>
+        <!-- 测试反馈开关：和上面几个入口同一套 rail-item 样式，只是点了不跳页。
+             文案由 app.js 的 bindRailTeam 按状态改写（加入测试 / 退出测试）。 -->
+        <button type="button" class="rail-item" id="railTeamBtn" hidden><i>🧪</i><span>加入测试</span></button>
+        <button type="button" class="rail-item" data-rail="admin-team" title="团队台账：可选联网，登记测试者"><i>☁</i><span>团队台账</span></button>
       </div>
 
       <!-- 历史会话列表：JS 按 /api/reports 的 mtime 分组填充（今天 / 昨天 / 近7天 / 更早） -->
@@ -318,9 +323,6 @@
             <select id="userSelect" class="ghost-btn"
                     title="当前使用者：切换后新报告与采集数据归到所选使用者名下"
                     style="max-width:150px;padding:4px 8px;font-size:12px;cursor:pointer"></select>
-            <button type="button" class="ghost-btn" id="teamJoinOpen" hidden
-                    title="登记为测试者：分发者就能在团队台账里看到你（只上传元数据）"
-                    style="padding:4px 8px;font-size:12px">☁ 团队登记</button>
             <button type="button" class="ghost-btn" id="newSessionBtn"
                     title="清空本次对话，重新开始（不会删除已生成的报告）">新对话</button>
           </div>
@@ -371,34 +373,56 @@
     </main>
   </div>
 
-  <!-- 团队测试台账登记弹窗（可选联网功能）。云端未启用时入口不显示，界面与旧版一致。 -->
-  <div class="modal-mask" id="teamMask" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="teamTitle"
-         style="max-width:460px">
-      <div class="modal-title" id="teamTitle">登记为团队测试者</div>
-      <div class="modal-body" style="line-height:1.8;font-size:13px">
-        <p>登记后，分发者能在团队台账里看到<b>谁在测、什么版本、出了几份报告、最近是否在线</b>。</p>
-        <div style="background:#EAFBF1;border:1px solid #BDEBD6;border-radius:10px;
-                    padding:10px 12px;color:#0B6B5B;font-size:12px;margin:10px 0">
-          <b>隐私边界</b>：只上传昵称 / 机器名 / 版本 / 报告数量 / 在线时间。
-          <b>不上传</b>观看记录、视频标题、报告正文、对话内容或 API key。
-          服务端字段白名单会整单拒收任何内容类数据。
+  <!-- 测试授权弹窗：首次启动 / 台账页「加入测试」共用。名字即 ID，管理员据此识别。 -->
+  <div class="modal-mask" id="consentMask" hidden>
+    <div class="cm-card" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+      <button type="button" class="cm-x" id="consentClose" aria-label="关闭">×</button>
+
+      <div class="cm-head">
+        <span class="cm-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.2 4.8 6v5.4c0 4.3 3 8 7.2 9.4 4.2-1.4 7.2-5.1 7.2-9.4V6L12 3.2Z"/>
+            <path d="m8.9 12.1 2.1 2.1 4-4.2"/>
+          </svg>
+        </span>
+        <div class="cm-headtxt">
+          <h2 class="cm-title" id="consentTitle">参与测试反馈</h2>
+          <p class="cm-sub">让开发者看到真实使用情况，帮忙定位问题。</p>
         </div>
-        <label style="display:block;margin:8px 0">你的昵称
-          <input id="teamRegName" maxlength="24" placeholder="如：张三"
-                 style="width:100%;padding:7px 9px;border:1px solid #E3EAE6;border-radius:8px;margin-top:4px">
-        </label>
-        <label style="display:block;margin:8px 0">团队邀请码
-          <input id="teamRegInvite" maxlength="60" placeholder="向分发者索取"
-                 style="width:100%;padding:7px 9px;border:1px solid #E3EAE6;border-radius:8px;margin-top:4px">
-        </label>
-        <div id="teamRegMsg" style="color:#B42318;font-size:12px;min-height:16px"></div>
       </div>
-      <div class="modal-actions">
-        <button type="button" class="modal-btn ghost" id="teamRegCancel">取消</button>
-        <button type="button" class="modal-btn ghost" id="teamRegExit" hidden>退出台账</button>
-        <button type="button" class="modal-btn primary" id="teamRegGo">登记</button>
+
+      <div class="cm-up">
+        <div class="cm-label">会随启动自动上报</div>
+        <ul class="cm-list">
+          <li><span class="cm-k">昵称</span><span class="cm-v">你填的名字，自动加编号区分</span></li>
+          <li><span class="cm-k">版本与平台</span><span class="cm-v">软件版本号、系统类型</span></li>
+          <li><span class="cm-k">使用概况</span><span class="cm-v">报告数量、最近在线时间</span></li>
+        </ul>
       </div>
+
+      <div class="cm-safe">
+        <span class="cm-safe-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round">
+            <circle cx="12" cy="12" r="8.4"/><path d="M6.4 17.6 17.6 6.4"/>
+          </svg>
+        </span>
+        <p><b>不会上传</b>观看记录、对话内容、报告正文，一个字节都不传。</p>
+      </div>
+
+      <div class="cm-field">
+        <label class="cm-label" for="consentName">你的昵称</label>
+        <input id="consentName" class="cm-input" maxlength="20" placeholder="如：张三"
+               autocomplete="off" spellcheck="false">
+        <p class="cm-hint">只用来在名单里认出你，同名会自动加编号。</p>
+      </div>
+
+      <div class="cm-msg" id="consentMsg" role="alert"></div>
+
+      <button type="button" class="cm-primary" id="consentGo">加入测试反馈</button>
+      <button type="button" class="cm-link" id="consentLocal">先不用，仅在本机使用</button>
+      <p class="cm-foot">可随时在左栏「团队台账」上方退出，名单会同步标记。</p>
     </div>
   </div>
 
