@@ -1977,14 +1977,71 @@ def _chat_env(data_path, session_id=None):
         "data_path": data_path,
         "session": session_store,      # 跨会话记忆（重启后仍能接上上次聊到哪）
         "last_run": last_run_for(session_id),
+        # 前端没带 report_id 时给对话一份「最近一次检测结果」回落，
+        # 否则新会话/重启后模型只会说「你没有检测数据」。
+        "latest_context": _latest_chat_context(session_id),
     }
 
 
-def _chat_data_path(page_state, session_id=None):
-    """当前可用的观看记录文件：页面状态里的数据源优先，其次用已经就位的那份。
+def _latest_chat_context(session_id=None):
+    """本轮没带 report_id 时，回落到最近一份属于当前使用者的检测结果。
 
-    只在这条会话自己的数据源表里找。跨会话找不到就返回 None ——
-    对话里问「我的数据怎么样」时，模型会说还没有数据，而不是拿别人的记录回答。
+    为什么需要：chat_contexts 以 report_id 为键，前端只有打开报告卡才会带
+    report_id；新会话 / 刷新 / 重启 exe 后它是空的，模型就会被提示词告知
+    「还没做过检测」，于是对着本机存了上百份报告的用户回「你没有检测数据」。
+
+    隔离口径按使用者 uid（没打标记的历史报告归默认档案），不按会话：
+    同一使用者的历史检测本来就该能接着问，不同使用者之间仍互不可见。
+    """
+    try:
+        uid = _session_owner_uid(session_id)
+    except Exception:
+        uid = DEFAULT_UID
+    rows = sorted((r for r, c in chat_contexts.items()
+                   if isinstance(c, dict) and c.get("metrics")), reverse=True)
+    own, same_user = [], []
+    for rid in rows[:60]:
+        try:
+            if _report_owner_uid(rid) != uid:
+                continue
+        except Exception:
+            continue
+        if _report_belongs_to(rid, session_id):
+            own.append(rid)
+        else:
+            same_user.append(rid)
+    pick = own or same_user
+    if pick:
+        return chat_contexts.get(pick[0])
+    # chat_contexts 只存最近几轮的上下文；再兜一层：直接读报告元数据 json
+    # 里的 metrics（每份检测报告都带；文件名即生成时间，倒序即最新）。
+    try:
+        names = [fn for fn in os.listdir(WORKSPACE)
+                 if fn.endswith(".json") and _REPORT_ID_RE.match(fn[:-5])]
+    except OSError:
+        return None
+    for fn in sorted(names, reverse=True)[:30]:
+        rid = fn[:-5]
+        try:
+            if _report_owner_uid(rid) != uid:
+                continue
+            with open(os.path.join(WORKSPACE, fn), encoding="utf-8") as f:
+                d = json.load(f) or {}
+        except Exception:
+            continue
+        m = d.get("metrics")
+        if isinstance(m, dict) and m.get("total"):
+            return {"metrics": m, "psych": "", "resources": [], "plan": [],
+                    "identity": "", "report_id": rid}
+    return None
+
+
+def _chat_data_path(page_state, session_id=None):
+    """当前可用的观看记录文件。
+
+    优先这条会话自己的数据源表；表空时按「会话私有目录 → WORKSPACE 根」补一次，
+    避免新建会话 / 刚重启时对话一开口就说没数据。根目录共享数据只给默认使用者，
+    切到别的使用者后不会串到别人的记录。
     """
     table = samples_for(session_id)
     key = (page_state or {}).get("sample") or ""
@@ -1994,6 +2051,18 @@ def _chat_data_path(page_state, session_id=None):
         p = table.get(k)
         if p and os.path.exists(p):
             return p
+    folder = data_dir_for(session_id)
+    for fname, k in (("imported_records.csv", "imported"),
+                     ("bilibili_records.csv", "bilibili")):
+        p = os.path.join(folder, fname)
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            table[k] = p
+            return p
+    if _session_owner_uid(session_id) == DEFAULT_UID:
+        for fname in ("imported_records.csv", "bilibili_records.csv"):
+            p = os.path.join(WORKSPACE, fname)
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                return p
     return None
 
 

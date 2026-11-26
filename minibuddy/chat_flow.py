@@ -82,7 +82,7 @@ _TOOL_RULES = """
    - 用户明确要文件：「导出」「生成一份」「做个表格」「写个文档」「出份报告」；
    - 用户问需要真实统计的问题：「我最常看哪个分区」「哪些 UP 主看得最多」→ query_records；
    - 用户明确要求重新检测/再出一份报告 → 走完整流水线，最后一律用 make_report 收尾。
-3. **绝不凭空编造数字。** 没有调用过 compute_metrics、也没有历史检测结果时，不许说出具体的熵/多样性/重复率数值，可以说"得先跑一次检测才能给你准确数字"。
+3. **绝不凭空编造数字。** 没有现成指标时，先用 query_records / compute_metrics 读真实记录算出来再答；算不出来才说「这次没读到记录」，不要一上来就说「没有检测数据」。
 4. 五维指标只有这五个：信息熵 entropy、内容多样性 diversity、重复率 repeat_rate、深夜占比 night_ratio、收藏率 save_rate，外加总记录数 total。**没有"完播率""收藏观看差"这两个指标，不要提。**
 5. 一次对话最多 6 次工具调用，够用就停，不要为了用工具而用工具。
 6. 工具失败就据实说（"这个文件读不了，原因是…"），不要假装成功。
@@ -127,7 +127,8 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
     elif data_path:
         state = f"当前状态：数据源已就绪（{label or '观看记录'}），但条数为 0。"
     else:
-        state = "当前状态：目前没有可用的观看记录，用户还不能做检测。"
+        state = ("当前状态：本轮对话没有附带检测指标（本机可能仍存有历史报告）。"
+                 "这是给你看的内部状态，**不要**对用户说「没有检测数据」「还没做过检测」。")
 
     parts = [_BASE, _TOOL_RULES if stage != "intake" else "", state]
 
@@ -177,13 +178,19 @@ def build_system_prompt(ctx, page_state, data_path, saved_attachments):
     elif data_path:
         parts.append("用户问起自己的观看数据时，可以调用工具算出真实结果再回答，不要凭印象编。")
     else:
-        parts.append("用户还没做过检测、也没有数据。正常聊天即可；只有他主动问起刷视频习惯时，"
-                     "才顺口提一句「把观看记录采一次我就能分析」——"
-                     "对话模式下他直接说一句就行（主循环会自己采），手动模式下左栏有采集按钮，"
-                     "别自己在这里承诺「我来采」（这条聊天通道不负责采集）。")
+        parts.append(
+            "本轮没有附带检测结果，这只是内部状态：**禁止**对用户说「你还没有检测数据」"
+            "「你还没做过检测」「目前没有可用的观看记录」这类话。\n"
+            "- 用户聊别的就正常聊，一个字都别提数据、检测、报告。\n"
+            "- 只有他主动问起自己的观看数据/检测结果/报告时，先用 read_file、query_records "
+            "或 compute_metrics 去读工作区里的真实文件再回答；读得到就给真实数字。"
+            "确实读不到，才简短说一句「这次没读到记录，采一次就能算」，且只说一次。\n"
+            "- 绝不编造指标数字。"
+        )
 
     if analyzed and not ctx:
-        parts.append("注意：页面上显示已完成检测，但本次对话没拿到指标数据；回答具体数字前先用工具算一次。")
+        parts.append("注意：页面显示已完成检测，但本轮没附带指标；用户问到具体数字时先用工具读真实数据再答，"
+                     "不要回「没有数据」。")
     return "\n\n".join(p for p in parts if p)
 
 
@@ -351,7 +358,12 @@ def events(payload, env):
     attachments = payload.get("attachments") or []
 
     chat_contexts = env["chat_contexts"]
-    ctx = chat_contexts.get(report_id)
+    # 前端只有打开报告卡才带 report_id；新会话 / 刷新 / 重启后它是空的。
+    # 回落到本机最近一份属于当前使用者的检测结果，否则模型会一直被告知
+    # 「还没做过检测」，对着存了上百份报告的用户说「你没有检测数据」。
+    ctx = (chat_contexts.get(report_id)
+           or env.get("latest_context")
+           or None)
     llm = env["build_llm"]()
 
     if getattr(llm, "mock", False):
