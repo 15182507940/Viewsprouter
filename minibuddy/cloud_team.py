@@ -214,7 +214,7 @@ def status(workspace):
         "name": ident.get("name", ""),
         "uid": ident.get("uid", ""),
         "cloud_ok": False,
-        "privacy": "仅上传昵称/机器名/版本/报告数/在线时间；不上传任何观看记录与报告内容",
+        "privacy": "仅上传昵称/机器名/版本/报告数/最近启动时间；不上传任何观看记录与报告内容",
     }
     if not cfg["enabled"]:
         return out

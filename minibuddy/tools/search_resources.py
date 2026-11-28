@@ -361,10 +361,15 @@ class SearchResources(Tool):
         #   ② 过一遍与 B 站同口径的垃圾词 / tag 堆砌 / 时长 / 点赞门槛
         #   ③ 挂回它自己的那个关键词栏，和 B 站条目并列、标抖音徽标
         # 挂不上就丢掉，宁缺毋滥，绝不为了「有抖音」硬塞内容。
+        # MOCK 模式（跑测试）绝不能拉浏览器：会弹出抖音窗口，而且无头环境里
+        # 会一直等设备响应，整个测试卡几分钟。这里直接跳过，只出 B 站资源。
+        _mock = hunt_mod._mock_mode()
         dy_diag = {"tried": 0, "got": 0, "raw": 0, "attached": 0,
-                   "dropped": 0, "enabled": ENABLE_DOUYIN,
-                   "browser": "", "reason": "" if ENABLE_DOUYIN else "抖音采集已关闭"}
-        if ENABLE_DOUYIN:
+                   "dropped": 0, "enabled": ENABLE_DOUYIN and not _mock,
+                   "browser": "",
+                   "reason": "" if ENABLE_DOUYIN and not _mock
+                   else ("MOCK 模式不拉抖音浏览器" if _mock else "抖音采集已关闭")}
+        if ENABLE_DOUYIN and not _mock:
             try:
                 from . import douyin_search as _DS
                 # 和资源池用同一批词，每大类取一个，最多 6 个摊在不同类目里。

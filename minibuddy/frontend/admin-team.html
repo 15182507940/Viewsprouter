@@ -91,7 +91,7 @@
     <h2>团队测试台账 <span class="tag" id="teamTag">可选 · 联网</span></h2>
     <div class="hint">
       把软件分发给同学测试时，对方登记后你就能在这里看到<b>谁在测、什么版本、出了几份报告、最近什么时候在线</b>。
-      <b>隐私边界：云端只收昵称 / 机器名 / 版本 / 报告数 / 在线时间</b>，服务端字段白名单会整单拒收观看记录、视频标题、报告正文与 API key。
+      <b>隐私边界：云端只收昵称 / 机器名 / 版本 / 报告数 / 最近启动时间</b>，服务端字段白名单会整单拒收观看记录、视频标题、报告正文与 API key。
       未配置云端或断网时本功能静默关闭，本地检测完全不受影响。管理员口令只在本次请求里使用，不保存、不随包。
     </div>
     <div id="teamSelf"></div>
@@ -171,7 +171,7 @@ function renderTeam(d){
   // 加入/退出不放在本页：开关统一在左栏「团队台账」上方，这里只说清当前状态。
   if (state === "joined" && t.registered) {
     $("teamSelf").innerHTML = `<div class="privacy">当前身份：<b>${esc(t.name)}</b>　<code>${esc(t.uid)}</code></div>
-      <div class="hint" style="margin-top:8px">退出开关在左栏「团队台账」上方。退出后停止上报，看板上你的绿点
+      <div class="hint" style="margin-top:8px">退出开关在左栏「团队台账」上方。退出后不再上报，看板上你的绿点
       会在 5 分钟内变灰；云端历史记录保留。</div>`;
   } else if (state === "left") {
     $("teamSelf").innerHTML = `<div class="privacy">你已退出测试，当前不上报任何数据。</div>
@@ -199,7 +199,7 @@ async function loadTeamRoster(){
       <td>${esc(x.platform || "—")}</td><td>${x.reports} 份</td>
       <td>${esc(when(x.first_seen))}</td><td>${esc(when(x.last_seen))}</td></tr>`).join("");
     $("teamBox").innerHTML = rows
-      ? `<div class="hint">共 ${d.count} 位测试者 · 绿点=在测（5 分钟内）· 灰点=已退出或长时间未在线</div>
+      ? `<div class="hint">共 ${d.count} 位测试者 · 绿点=最近 5 分钟内启动过 · 灰点=已退出或超过 5 分钟没启动</div>
          <table><tr><th>测试者</th><th>机器</th><th>版本</th><th>系统</th><th>报告</th><th>首次登记</th><th>最近在线</th></tr>${rows}</table>`
       : `<div class="empty">还没有测试者登记。</div>`;
   } catch (e) { $("teamBox").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`; }

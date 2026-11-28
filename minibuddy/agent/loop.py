@@ -324,7 +324,11 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
             except Exception as e:
                 result = {"ok": False, "summary": str(e), "data": {}, "artifacts": []}
 
-            if not result.get("ok") and not result.get("fatal") and retry < MAX_RETRY:
+            # MOCK 模式的步骤是固定脚本；失败时再问一次模型会吃掉下一步，
+            # 导致后续 make_chart 被跳过 / make_report 重复，测试时好时坏。
+            # 真模型照旧回灌错误重试，mock 下直接停下让断言看到真实问题。
+            if (not result.get("ok") and not result.get("fatal")
+                    and retry < MAX_RETRY and not getattr(llm, "mock", False)):
                 retried = retry + 1
                 _emit_retry(tc["name"], tc["args"],
                             result.get("summary", "未知错误"), retried, "failed")
