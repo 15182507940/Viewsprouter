@@ -1065,7 +1065,10 @@
     if (agentMode) setDrawer(true, rid);
     if (rid && window.__vwPush && !window.__vwPopNav) window.__vwPush("report", rid);
   }
-  function closeDrawer() {
+  function closeDrawer(opts) {
+    // 【用户要求】浏览器返回/前进（popstate）只是切视图，绝不能把用户开着的报告收起。
+    // 只有明确点「收起」或「新对话」才真正关闭；silent 是 popstate 专用的「别动抽屉」。
+    if (opts && opts.silent) return;
     if (agentMode) setDrawer(false);
     if (window.__vwPush && !window.__vwPopNav) window.__vwPush("work");
   }
@@ -4372,14 +4375,16 @@
         } else if (v === "agents") {
           if (typeof window.__vwAgentsOpen === "function") window.__vwAgentsOpen();
         } else if (v === "home") {
-          if (typeof closeDrawer === "function") closeDrawer();   // 从报告直接回首页也收起抽屉
+          // 回首页不收报告：用户开着的那份要一直留着（silent 只切视图、不动抽屉）
+          if (typeof closeDrawer === "function") closeDrawer({ silent: true });
           if (typeof window.__vwOpenHome === "function") window.__vwOpenHome();
         } else if (v === "report") {
           if (typeof window.__vwCloseHome === "function") window.__vwCloseHome();
           if (st.rid && typeof openDrawer === "function") openDrawer(st.rid);
         } else {  // work
           if (typeof window.__vwCloseHome === "function") window.__vwCloseHome();
-          if (typeof closeDrawer === "function") closeDrawer();
+          // 【用户要求】问了几句话后回到工作台，不再把开着的报告关掉。
+          if (typeof closeDrawer === "function") closeDrawer({ silent: true });
         }
       } finally {
         // 让本轮的 setTimeout（如 closeHome 的 300ms 淡出）跑完前保持抑制，下一帧再放开

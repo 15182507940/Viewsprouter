@@ -81,6 +81,20 @@ def _num(x, default=0):
         return default
 
 
+def _share_pct(x):
+    """占比显示：大于 0 但不足 1% 时写「<1%」，不要写成刺眼的「0%」。
+
+    真实数据里 1459 条 / 1257 位作者时，单个作者只占 0.1%，
+    用 {:.0f} 会印成「郑州欢迎你 0%」——看着像算错了，其实是四舍五入吞掉了小数。
+    """
+    x = _num(x)
+    if x <= 0:
+        return "0%"
+    if x < 0.01:
+        return "&lt;1%"
+    return f"{x*100:.0f}%"
+
+
 # ---------------------------------------------------------------- 模型给的清单
 # 模型对「动作清单」有两种给法：字符串数组，或 [{"action": …, "why": …}]。
 # 中文字段名也见过。两种都得认，否则渲染层会把字典原样打出来。
@@ -275,23 +289,30 @@ def author_bars(ev):
     if ratio < 1:
         parts.append(f'<rect x="{4+292*ratio:.1f}" y="10" width="{292*(1-ratio):.1f}" '
                      'height="17" rx="4" fill="var(--line)"/>')
-    parts.append(f'<text x="4" y="41" font-size="10" fill="var(--muted-2)">前 3 位 {ratio*100:.0f}%</text>')
+    parts.append(f'<text x="4" y="41" font-size="10" fill="var(--muted-2)">前 3 位 {_share_pct(ratio)}</text>')
     parts.append(f'<text x="296" y="41" font-size="10" fill="var(--muted-2)" '
-                 f'text-anchor="end">其他人 {(1-ratio)*100:.0f}%</text>')
+                 f'text-anchor="end">其他人 {_share_pct(1-ratio)}</text>')
     for i, a in enumerate(authors[:3]):
         name = _e(str(a[0])[:8])
         r = _num(a[2]) if len(a) > 2 else 0
         y = 58 + i * 21
         parts.append(f'<text x="4" y="{y+9}" font-size="10" fill="var(--body)">{name}</text>')
-        parts.append(f'<rect x="96" y="{y}" width="{180*min(r,1):.1f}" height="11" rx="3" '
+        parts.append(f'<rect x="96" y="{y}" width="{max(2,180*min(r,1)):.1f}" height="11" rx="3" '
                      'fill="var(--green)" opacity=".75"/>')
         parts.append(f'<text x="296" y="{y+10}" font-size="10" font-weight="700" '
-                     f'fill="var(--muted)" text-anchor="end">{r*100:.0f}%</text>')
+                     f'fill="var(--muted)" text-anchor="end">{_share_pct(r)}</text>')
     parts.append('</svg>')
-    cap = (f'前 3 位创作者供了你 {ratio*100:.0f}% 的观看，'
-           f'你一共看过 {n_authors} 位。'
-           + ("换一个人试一次，比换整个品类容易得多，效果也最直接。"
-              if ratio >= 0.6 else "供血的人不算少，宽度值得保住。"))
+    # 前 3 位加起来都不到 5% 时，「集中度」这个词就用错了——这是极度分散，
+    # 直接说清楚，比印一行「前 3 位 1%」再让用户自己猜靠谱得多。
+    if ratio < 0.05 and n_authors >= 20:
+        cap = (f'你看过 {n_authors} 位创作者，前 3 位加起来还不到 5%'
+               f'——没有人能代表你的口味，你是在一片一片地逛。'
+               '这种时候「固定看某几个人」不是问题，问题是没有一条能走深的主线。')
+    else:
+        cap = (f'前 3 位创作者供了你 {_share_pct(ratio)} 的观看，'
+               f'你一共看过 {n_authors} 位。'
+               + ("换一个人试一次，比换整个品类容易得多，效果也最直接。"
+                  if ratio >= 0.6 else "供血的人不算少，宽度值得保住。"))
     return _svg("".join(parts)), cap
 
 
