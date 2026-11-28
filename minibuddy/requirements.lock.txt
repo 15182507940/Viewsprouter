@@ -1,0 +1,9 @@
+# 冻结依赖版本 —— v1.4 发布基线
+# 由 Python 3.14 环境实测生成（flask 3.1.3 / openai 3.35.1 / requests 2.34.2 / python-dotenv 1.2.4）
+# 换机器复现时优先用本文件：py -3.14 -m pip install -r requirements.lock.txt
+# requirements.txt 保留宽松 >= 约束，供后续升级参考。
+
+flask==3.1.3
+openai==3.35.1
+python-dotenv==1.2.4
+requests==2.34.2
