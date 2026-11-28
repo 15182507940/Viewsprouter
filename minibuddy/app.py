@@ -4021,7 +4021,21 @@ _BOOT_SRC_MTIME = _newest_source_mtime()
 
 
 def _frontend_stamp():
-    """frontend/ 下所有文件的最新修改时间，作为静态资源版本戳。"""
+    """静态资源版本戳 = 打包时间，不是启动时间。
+
+    单文件版每次启动会把 frontend/ 解压到临时目录，所有文件 mtime 被重置成
+    **启动那一刻**——旧实现取 frontend/ 最新 mtime，于是徽标和 /api/build-info
+    每次打开都变成当前时间，根本没法自证「我打开的是哪一版」（用户反复因此
+    以为改动没生效）。冻结包改用 exe 自身 mtime：那是打包落盘的固定时间。
+    源码直跑仍用 frontend/ 文件 mtime，保持开发时改前端自动刷缓存的行为。
+    """
+    if getattr(sys, "frozen", False):
+        try:
+            exe_mtime = os.path.getmtime(sys.executable)
+            if exe_mtime > 0:
+                return time.strftime("%Y%m%d%H%M%S", time.localtime(exe_mtime))
+        except Exception:
+            pass
     d = P.FRONTEND
     newest = 0.0
     try:

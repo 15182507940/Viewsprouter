@@ -72,6 +72,31 @@ check("锁死态普通接口仍 403", r5.status_code == 403, r5.status_code)
 A.ai_ready = _orig_ready
 A.MOCK_MODE = True
 
+print("\n[4] 冻结包构建戳 = exe 落盘时间，不随启动/解压变化")
+import time as _t
+_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "app.py"), encoding="utf-8").read()
+check("冻结分支取 sys.executable 的 mtime",
+      "getattr(sys, \"frozen\", False)" in _src
+      and "os.path.getmtime(sys.executable)" in _src)
+# 模拟冻结态：把 exe mtime 钉死成 2026-11-19 11:19:07，
+# 反复调用 _frontend_stamp 都必须返回同一值（旧实现会取当前时间）。
+_stamp_src = _src.split("def _frontend_stamp():", 1)[1].split("\ndef ", 1)[0]
+_exe_ts = _t.mktime(_t.strptime("2026-11-19 11:19:07", "%Y-%m-%d %H:%M:%S"))
+_ns = {"sys": type("S", (), {"frozen": True, "executable": "fake.exe"})(),
+       "os": type("O", (), {"path": type("P", (), {
+           "getmtime": staticmethod(lambda p: _exe_ts),
+           "join": staticmethod(lambda *a: "/".join(a)),
+           "listdir": staticmethod(lambda d: []),
+       })})(),
+       "time": _t, "P": type("PP", (), {"FRONTEND": "/none"})()}
+exec("def _frontend_stamp():" + _stamp_src, _ns)
+s1 = _ns["_frontend_stamp"]()
+s2 = _ns["_frontend_stamp"]()
+check("冻结态构建戳稳定不随调用变化", s1 == s2, (s1, s2))
+check("冻结态构建戳 = exe 落盘时间而非当前时间",
+      s1 == _t.strftime("%Y%m%d%H%M%S", _t.localtime(_exe_ts)), s1)
+
 print("\n结果：%d 通过 / %d 失败" % (PASS[0], len(FAIL)))
 if FAIL:
     for x in FAIL:
