@@ -2627,7 +2627,7 @@
     if (!agentMode) el.timeline.innerHTML = "";
     // 追问不生成新报告，别把右栏现有报告清成「分析进行中」，也别禁用下载按钮
     if (!isFollowup) {
-      el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>分析进行中，报告即将生成…</p></div>`;
+      el.reportArea.innerHTML = `<div class="report-empty"><div class="empty-line"></div><p>${agentMode ? "处理中…" : "分析进行中，报告即将生成…"}</p></div>`;
       el.downloadBtn.disabled = true;
       if (el.downloadWordBtn) el.downloadWordBtn.disabled = true;
       [el.expandReportBtn, el.openReportBtn].forEach((b) => { if (b) b.disabled = true; });

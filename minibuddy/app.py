@@ -1663,9 +1663,10 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
         nonlocal report_id
         if result.get("ok"):
             d = result.get("data", {})
-            # 追问场景：answer_user 的答案就是给用户的回复，直接推成对话气泡。
-            # 普通检测里这一步不会发生（检测走的是 make_report → 产物卡）。
-            if followup and tool_name == "answer_user":
+            # answer_user 的答案就是给用户的回复，一律推成对话气泡。
+            # 以前只在 followup（追问报告）时推：于是模型明明决定"直接回答你"，
+            # 用户却只看到「检测完成」——话答了但人看不见。闲聊/问概念同样要走这里。
+            if tool_name == "answer_user":
                 answer = str(result.get("summary") or d.get("answer") or "")
                 q.put(("agent", {"message": answer}))
             if tool_name == "compute_metrics":
@@ -1734,8 +1735,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
             q.put(("done", {"summary": summary, "steps": steps,
                             "chat_answer": True, "artifacts": arts}))
         else:
-            # 对话类任务（answer_user）没有报告，也正常完成：前端只展示文字结果
-            q.put(("done", {"summary": summary, "steps": steps, "artifacts": arts}))
+            # 对话类任务（answer_user）没有报告：按「已回答」收尾。
+            # 不能走通用的「检测完成」分支——那会弹「报告已生成」、把状态置成 analyzed，
+            # 明明只是答了一句话，界面却像刚做完一次检测。
+            q.put(("done", {"summary": summary, "steps": steps,
+                            "chat_answer": True, "artifacts": arts}))
         lr["task"] = base_task
         lr["summary"] = (summary or "")[:300]
         # session.json 里那条 last_run 只写 default 通道：它没有会话概念，

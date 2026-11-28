@@ -20,9 +20,13 @@ except ImportError:                    # 以 minibuddy.agent 包形式导入时
 MAX_STEPS = 10
 MAX_RETRY = 2
 MAX_NUDGE = 2   # 模型没调工具就收尾时，最多催它 2 次
-MAX_REPORT_NUDGE = 2   # 「没出报告就想结束」最多拉回来 2 次
+MAX_REPORT_NUDGE = 1   # 用户明确要报告、模型却想用一句话打发时，最多拉回 1 次
 
-# 用户明确表示不要报告时，才允许只用文字结束。除此之外一律默认出报告。
+# 【意图优先】只有用户这一句明确表达了「要检测/要报告」，才强制交付报告。
+# 旧逻辑反过来：除非明说「不要报告」，否则一律出报告——于是用户说句「你好」也会被
+# 拉去采集数据、跑完整流水线、生成一份八竿子打不着的报告。那不是智能，是照流程执行。
+REPORT_INTENT = ("检测", "分析", "报告", "破茧", "换一批", "换一组",
+                 "重新生成", "再出一份", "再来一份", "重做", "出一份", "生成一份")
 REPORT_OPT_OUT = ("不要报告", "别出报告", "不用报告", "别生成报告", "不要生成报告",
                   "不用生成报告", "不想看报告", "只想聊", "就聊两句", "不用分析", "别分析")
 
@@ -34,13 +38,11 @@ REVIEW_NUDGE = (
 )
 
 REPORT_NUDGE = (
-    "这一轮用户要的是一份检测报告，报告还没生成。请继续调用下一个工具，"
-    "按「（没有数据先 collect_bilibili / collect_douyin → ）读记录 → 算指标 → 心理画像 → 联网找破壁资源 → 雷达图 → make_report」把流水线走完，"
-    "最后用 finish 收尾。只有数据真的不可用（采集失败/读不到记录/缺字段/引擎缺失）才允许只用文字回答。"
-    "注意：报告里必须有「回应你的问题」内容——调 make_report 时把任务文本里"
-    "「用户在会话里明确提出的问题/要求」原样作为 asks 参数传入（列表），别丢。"
-    "例外：如果用户这一句只是打招呼、问概念、或追问上一份报告里的某个结论，"
-    "并没有要求重新分析，那就不要出报告，直接调用 answer_user 回答即可。"
+    "用户明确要的是一份检测报告，但报告还没生成。请继续调用工具把流水线走完："
+    "（没有数据先 collect_bilibili / collect_douyin → ）读记录 → 算指标 → 心理画像 → "
+    "联网找破壁资源 → 雷达图 → make_report，最后 finish 收尾。"
+    "只有数据真的不可用（采集失败/读不到记录/缺字段/引擎缺失）才允许只用文字说明原因。"
+    "调 make_report 时把用户在会话里明确提出的问题/要求原样作为 asks 参数传入（列表），别丢。"
 )
 
 SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能体。用户会给你身份描述和一句任务。
@@ -58,14 +60,15 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
 - ask_user：缺少关键信息时向用户追问（是/否式）
 - finish：文件类任务全部完成时调用
 
-决策规则：
+决策规则（★ 先听懂用户这句话要什么，再决定干什么）：
 1. 需要产出文件的任务（报告/图表/文档）：调用相应工具完成；调用顺序由你自己根据上下文判断，没有固定顺序。
-2. **需要检测/分析时，默认交付物是一份 HTML 检测报告**。用户表达了「分析一下 / 看看我的茧房 /
-   出报告 / 破茧 / 换一批资源」等意图，或任务里带了数据文件时，必须把流水线走完并调用 make_report。
-3. 下面三种情况允许只用 answer_user 结束、不出报告：
-   ① 用户明确说过不要报告；② 用户只是打招呼、问概念、或追问上一份报告里的某个结论，
-   没有要求重新分析——这时直接基于上下文回答，不要为了答一句话重跑整条流水线；
-   ③ 数据不可用（读不到记录、缺字段、引擎缺失）。
+2. **只有在用户明确要检测/分析/出报告/破茧/换资源，或任务带了数据文件时，才交付 HTML 检测报告**。
+   这类任务把流水线走完并调用 make_report。除此之外不要凭空造一份报告出来。
+3. 下面这些情况**直接调用 answer_user 用文字回答，一步工具都不用调**：
+   ① 打招呼、寒暄、道谢；② 问概念、问功能怎么用；③ 追问上一份报告里的某个结论，
+   没有要求重新分析；④ 跟信息茧房无关的闲聊、学习、编程、生活问题；⑤ 用户明说不要报告。
+   对这类话重跑整条流水线、或者只为了"交付点什么"去采集数据，都是答非所问。
+   数据不可用（读不到记录、缺字段、引擎缺失）时也用 answer_user 据实说明。
 4. 工具参数优先从对话里的 [工具 xxx 返回] 提取；metrics 参数要传完整的 dict；
    search_resources 会返回 resources（破壁素材）、plan（动作清单）与 pool/hot/fresh；
    调 make_report 时 resources 和 plan **都要传**——「破壁方案」和「回应你的问题」
@@ -263,8 +266,14 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
         except Exception:
             pass
 
-    # 追问时关掉「必须出报告」：报告已存在，再出一份是答非所问。
-    wants_report = (not followup) and not any(k in blob for k in REPORT_OPT_OUT)
+    # 【意图判定】只看用户这一句原话，不看 identity（自述里可能碰巧有"分析"二字）。
+    # 空 task 只出现在手动模式点「开始检测」——那本来就是要报告；对话模式每句都带原话。
+    _task_text = str(task or "").strip()
+    wants_report = (not followup) and (
+        not _task_text
+        or (any(k in _task_text for k in REPORT_INTENT)
+            and not any(k in _task_text for k in REPORT_OPT_OUT))
+    )
 
     for step in range(MAX_STEPS):
         # 【思考】带着上下文调模型，决定下一步
@@ -273,7 +282,7 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
 
         tc = decision.get("tool_call")
         if not tc or tc["name"] == "finish":
-            # ① 还没出报告就想收尾：拉回来继续（默认必须交付报告）
+            # ① 用户明确要报告、但还没出就想收尾：拉回来继续。闲聊不在这里被拦。
             if wants_report and not report_done and report_nudges < MAX_REPORT_NUDGE \
                     and step < MAX_STEPS - 2:
                 report_nudges += 1
@@ -406,8 +415,8 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
                 # 评审只是加分项，绝不能让它把整次检测拖挂
                 print(f"[评审员] 自审跳过：{type(e).__name__}: {e}")
 
-        # 【终止·对话类】answer_user 是终端工具 —— 但「还没出报告」时不许直接结束，
-        # 否则用户说句「你好」就被判定成「不需要报告」，右边一份报告都没有。
+        # 【终止·对话类】answer_user 是终端工具。用户没明确要报告时，这就是合法结束：
+        # 他说「你好」、问概念、追问结论，本来就该得到一句话回答，而不是一份报告。
         if tc["name"] == "answer_user" and result and result.get("ok"):
             if wants_report and not report_done and report_nudges < MAX_REPORT_NUDGE \
                     and step < MAX_STEPS - 2:

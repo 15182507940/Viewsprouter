@@ -341,8 +341,9 @@ check("报告改为文件卡 + 可收放抽屉，不再自动撑开右栏",
 check("对话模式下不自动清场（追问改稿还有数据）",
       "ONLINE && !agentMode" in _js2)
 check("手动模式可回退（?mode=classic）", '"classic"' in _js2)
-check("主循环已松绑强制流水线（闲聊不再必须出报告）",
-      "并没有要求重新分析" in _loop2)
+check("主循环按用户意图决定是否出报告（闲聊不再必须出报告）",
+      "REPORT_INTENT" in _loop2 and "wants_report = (not followup)" in _loop2
+      and "一律默认出报告" not in _loop2)
 check("改造后仍不触碰 Agent 框架红线",
       not any(b in _loop2.lower() for b in ("langchain", "langgraph", "autogen", "crewai")))
 

@@ -44,7 +44,10 @@ const doc = {
 };
 global.document = doc;
 
+/* 渲染器后来拆成四个函数，测试必须把依赖一起抽进去，否则 appendPlain 里
+   调 inlineInto 会 ReferenceError（历史上漏抽导致自检长期报假失败）。 */
 const code = extract("appendPlain") + "\n" + extract("renderRich")
+  + "\n" + extract("inlineInto") + "\n" + extract("maybeFold")
   + "\nreturn { appendPlain, renderRich };";
 const { renderRich } = new Function("document", code)(doc);
 
