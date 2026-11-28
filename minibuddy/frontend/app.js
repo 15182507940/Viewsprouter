@@ -2568,20 +2568,24 @@
         if (!recovering || lastReportId === fresh.rid) return;
         if (agentMode) {
           lastReportId = fresh.rid;
-          pushCard("artifact", {
-            rid: fresh.rid, title: "信息茧房检测报告",
-            subtitle: "已自动接回 · 点击预览",
-            word_url: "/api/report/" + fresh.rid + ".docx",
-          });
-          const h = $("drawerHandle"); if (h) h.hidden = false;
+          openDrawer(fresh.rid);   // 接回的报告同样自动打开
         } else {
           showReport(fresh.rid);
         }
         loadReportHistory(fresh.rid);
         cprogDone("检测完成", "报告已生成，已自动接回显示");
         pushMsg("agent", agentMode
-          ? "上次的检测已经跑完，报告卡已贴回对话，点开就能在右侧看。"
+          ? "上次的检测已经跑完，报告已自动打开，卡片贴在对话最下面。"
           : "上次的检测已经跑完，报告已自动接回显示。");
+        // 产物卡最后贴，保证排在对话流最下面
+        if (agentMode) {
+          pushCard("artifact", {
+            rid: fresh.rid, title: "信息茧房检测报告",
+            subtitle: "已自动接回 · 点击查看",
+            word_url: "/api/report/" + fresh.rid + ".docx",
+          });
+          const h = $("drawerHandle"); if (h) h.hidden = true;
+        }
         analyzed = true;
         if (el.sendBtn) el.sendBtn.disabled = false;
         setRunning(false);
@@ -2740,6 +2744,8 @@
     const es = new EventSource(API + "/api/stream/" + task_id);
     let stepCount = 0, t0 = performance.now();
     let lastArtifactRid = "";
+    // 产物卡留到 done 事件、这一轮所有对话文字都推完后再贴，保证它永远排在对话流最下面。
+    let pendingArtifact = null;
 
     es.addEventListener("step_end", (ev) => {
       const d = JSON.parse(ev.data);
@@ -2785,18 +2791,17 @@
       if (d.steps && d.steps.length) pushCard("plan", d);
     });
 
-    /* 产物卡：make_report 成功即推，但绝不自动撑开右栏——由用户点开才预览 */
+    /* 报告一落盘就自己打开右栏；产物卡本身留到 done 事件最后再贴，
+       这样它一定排在这轮所有对话文字的最下面，不会被「检测完成」等消息挤到中间。 */
     es.addEventListener("artifact", (ev) => {
       let d = {};
       try { d = JSON.parse(ev.data); } catch (e) { return; }
       if (!d.rid) return;
       lastArtifactRid = d.rid;
       lastReportId = d.rid;
-      pushCard("artifact", d);
-      const h = $("drawerHandle");
-      if (h && agentMode) h.hidden = false;
-      // 破茧进度：和上一份报告对照的一句话。放产物卡之后、右栏不自动展开。
-      // 前端只负责显示后端算好的句子，不在这里算数，避免和报告里的数字对不上。
+      pendingArtifact = d;
+      openDrawer(d.rid);   // 报告生成后自动打开，不用用户再点产物卡
+      // 破茧进度：和上一份报告对照的一句话。前端只负责显示后端算好的句子，不在这里算数。
       if (agentMode && d.progress && d.progress.state) {
         const talk = {
           baseline: "这是你的第一份基线，下次检测后能看到茧房前后对照。",
@@ -2912,16 +2917,18 @@
       if (d.report_id) {
         loadReportHistory(d.report_id);   // 顺手刷新「历史报告」下拉，方便和上一份对比
         if (agentMode) {
-          // 产物卡由 artifact 事件负责；老后端没推事件时补一张，保证一定有东西可点
-          if (lastArtifactRid !== d.report_id) {
-            lastReportId = d.report_id;
-            pushCard("artifact", {
+          // 老后端没推 artifact 事件时补一张，并同样自动打开右栏
+          if (!pendingArtifact || pendingArtifact.rid !== d.report_id) {
+            pendingArtifact = {
               rid: d.report_id, title: "信息茧房检测报告",
               subtitle: "7 节 · 点击预览",
               word_url: "/api/report/" + d.report_id + ".docx",
-            });
-            const h = $("drawerHandle"); if (h) h.hidden = false;
+            };
+            openDrawer(d.report_id);
           }
+          // 【产物卡放最后】所有对话文字都推完后再贴卡，保证它是这一轮最后一张。
+          pushCard("artifact", pendingArtifact);
+          const h = $("drawerHandle"); if (h) h.hidden = true;
         } else {
           showReport(d.report_id);
         }
