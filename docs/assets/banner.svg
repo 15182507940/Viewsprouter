@@ -1,70 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Viewsprouter 信息茧房体检 Agent">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-label="Viewsprouter 信息茧房体检 Agent">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1020"/>
-      <stop offset="55%" stop-color="#121a36"/>
-      <stop offset="100%" stop-color="#0d2a2e"/>
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#101d2c"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#6ee7b7"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
-    </linearGradient>
-    <linearGradient id="cocoon" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#6ee7b7" stop-opacity=".9"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity=".25"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity=".45"/>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#5eead4"/>
       <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-    </radialGradient>
-    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="10"/>
-    </filter>
+    </linearGradient>
   </defs>
 
-  <rect width="1200" height="300" fill="url(#bg)"/>
-  <!-- 网格 -->
-  <g stroke="#1e293b" stroke-width="1" opacity=".55">
-    <path d="M0 60H1200M0 120H1200M0 180H1200M0 240H1200"/>
-    <path d="M80 0V300M200 0V300M320 0V300M440 0V300M560 0V300M680 0V300M800 0V300M920 0V300M1040 0V300M1160 0V300"/>
+  <rect width="1200" height="280" rx="18" fill="url(#bg)"/>
+
+  <!-- 右侧：一枚克制的破茧符号 -->
+  <g transform="translate(1010 140)" fill="none">
+    <circle r="88" stroke="#1e3344" stroke-width="1"/>
+    <ellipse rx="80" ry="30" stroke="#5eead4" stroke-width="1.2" opacity=".75"/>
+    <ellipse rx="80" ry="30" transform="rotate(60)" stroke="#5eead4" stroke-width="1.2" opacity=".5"/>
+    <ellipse rx="80" ry="30" transform="rotate(120)" stroke="#38bdf8" stroke-width="1.2" opacity=".35"/>
+    <circle r="9" fill="#5eead4" stroke="none"/>
   </g>
 
-  <!-- 右侧破茧图形 -->
-  <g transform="translate(960 150)">
-    <circle r="120" fill="url(#glow)" filter="url(#soft)"/>
-    <g fill="none" stroke="url(#accent)" stroke-width="2" opacity=".85">
-      <ellipse rx="92" ry="52" transform="rotate(0)"/>
-      <ellipse rx="92" ry="52" transform="rotate(40)"/>
-      <ellipse rx="92" ry="52" transform="rotate(80)"/>
-      <ellipse rx="92" ry="52" transform="rotate(120)"/>
-      <ellipse rx="92" ry="52" transform="rotate(160)"/>
-    </g>
-    <circle r="34" fill="#0b1020" stroke="url(#cocoon)" stroke-width="3"/>
-    <path d="M0 14 C -4 4, -18 -2, -6 -14 C -2 -19, 4 -19, 6 -14 C 18 -2, 4 4, 0 14 Z" fill="url(#accent)"/>
-    <path d="M0 12 V-6 M0 0 C -8 -4, -12 -8, -14 -12 M0 2 C 8 -2, 12 -6, 14 -10" stroke="#0b1020" stroke-width="1.6" fill="none" stroke-linecap="round"/>
-    <circle cx="74" cy="-58" r="4" fill="#6ee7b7"/>
-    <circle cx="-78" cy="42" r="3" fill="#38bdf8"/>
-    <circle cx="62" cy="70" r="3" fill="#6ee7b7"/>
-    <circle cx="-60" cy="-70" r="3" fill="#38bdf8"/>
-  </g>
-
-  <!-- 文字 -->
-  <text x="70" y="120" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="58" font-weight="800" fill="#f8fafc">Viewsprouter</text>
-  <rect x="72" y="142" width="62" height="4" rx="2" fill="url(#accent)"/>
-  <text x="70" y="190" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="25" fill="#cbd5e1">一个会自己拆任务、调工具的信息茧房体检 Agent</text>
-  <text x="70" y="228" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="17" fill="#94a3b8">说一句话 → 自主规划 → 调用工具 → 产出可离线打开的 HTML 体检报告</text>
-
-  <!-- 标签 -->
-  <g font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="14">
-    <rect x="70" y="252" width="92" height="28" rx="14" fill="#132238" stroke="#1e3a5f"/>
-    <text x="116" y="270" fill="#7dd3fc" text-anchor="middle">Python 3.14</text>
-    <rect x="172" y="252" width="62" height="28" rx="14" fill="#132238" stroke="#1e3a5f"/>
-    <text x="203" y="270" fill="#7dd3fc" text-anchor="middle">Flask</text>
-    <rect x="244" y="252" width="82" height="28" rx="14" fill="#132238" stroke="#1e3a5f"/>
-    <text x="285" y="270" fill="#7dd3fc" text-anchor="middle">SSE</text>
-    <rect x="336" y="252" width="98" height="28" rx="14" fill="#132238" stroke="#1e3a5f"/>
-    <text x="385" y="270" fill="#7dd3fc" text-anchor="middle">C++ Engine</text>
-    <rect x="444" y="252" width="118" height="28" rx="14" fill="#132238" stroke="#1e3a5f"/>
-    <text x="503" y="270" fill="#7dd3fc" text-anchor="middle">Local-first</text>
-  </g>
+  <!-- 左侧：标题与一句话 -->
+  <text x="72" y="88" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" letter-spacing="4" fill="#5eead4">MINIWORKBUDDY  /  2026</text>
+  <text x="72" y="152" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="58" font-weight="700" letter-spacing="1" fill="#f8fafc">Viewsprouter</text>
+  <rect x="72" y="178" width="148" height="2" rx="1" fill="url(#rule)"/>
+  <text x="72" y="220" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="21" fill="#94a3b8">说一句话，Agent 自己拆任务、调工具，产出一份可离线打开的体检报告</text>
 </svg>
