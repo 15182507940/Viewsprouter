@@ -40,6 +40,12 @@ EXCLUDE_PREFIXES = (
     "_exe_build/out", "_exe_build/work", "_exe_build/dist", "_exe_build/.venv",
     "minibuddy/workspace/",   # 运行时数据/缓存/种子库，属"数据集"
 )
+# 作业收集材料不是项目文件：即使将来被误加入 git，也不进提交包
+EXCLUDE_NAMES = {
+    "docs/大作业任务书-MiniWorkBuddy.md",
+    "大作业任务书-MiniWorkBuddy.md",
+    "作业要求.png",
+}
 # samples/ 只排除 CSV 数据文件，保留 gen_samples.py（它是源码，评委可用它重建演示数据）
 EXCLUDE_DATA_SUFFIXES = (".csv",)
 EXCLUDE_SUFFIXES = (
@@ -58,6 +64,8 @@ def tracked_files():
 
 def should_exclude(rel: str, no_engine: bool) -> bool:
     parts = Path(rel).parts
+    if rel in EXCLUDE_NAMES or rel.startswith("作业收集通知"):
+        return True
     if any(p in EXCLUDE_PARTS for p in parts):
         return True
     if rel.startswith(EXCLUDE_PREFIXES):
