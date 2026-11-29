@@ -6,21 +6,13 @@
 
 给它观看记录，Agent 自己拆任务、调工具，把结果写成一份可离线打开的体检报告与一条破茧路线。
 
+![Viewsprouter 如何工作](docs/assets/how-it-works.svg)
+
 [开始使用](#开始使用)　·　[运行说明](README-运行说明.md)　·　[版本变更](CHANGELOG.md)
 
 </div>
 
 ---
-
-## 它做什么
-
-**理解你。** 从你的真实记录出发，不靠问卷。
-
-**看见茧。** 五个维度，算出你被什么困住。
-
-**走出去。** 一条可点开的路线，连到真实创作者。
-
-`观看记录 → Agent 自主规划 → 五维体检 → 破茧路线`
 
 ## 开始使用
 
@@ -37,7 +29,7 @@ Python 3.14 · Flask / SSE · 自研 Agent 主循环 · 41 项测试通过
 
 ## 团队
 
-[@lunarping](https://github.com/lunarping) · [@15182507940](https://github.com/15182507940)
+<div align="center">[@lunarping](https://github.com/lunarping) · [@15182507940](https://github.com/15182507940)</div>
 
 ## 文档
 
