@@ -296,15 +296,20 @@ def main():
 
     # 打包成功后立刻同步到副本根目录并校验，确保用户双击的位置就是最新版。
     # 同步失败会让整个打包以非零码退出，不会被当成成功。
-    try:
-        import sync_root
-        rc = sync_root.sync_all(verbose=True)
-        if rc:
-            print("      ⚠️ 同步到根目录失败（见上），本次产物仅在 out 里，用户点到的仍是旧版！")
-            return rc
-    except Exception as e:
-        print("      ⚠️ 同步模块调用失败：", e)
-        return 4
+    # 干净构建（build.py 设 VP_BUILD_CLEAN=1）下没有「副本根目录」，跳过同步，
+    # 产物保留在 _exe_build/out/ 内即为交付物。
+    if os.environ.get("VP_BUILD_CLEAN") != "1":
+        try:
+            import sync_root
+            rc = sync_root.sync_all(verbose=True)
+            if rc:
+                print("      ⚠️ 同步到根目录失败（见上），本次产物仅在 out 里，用户点到的仍是旧版！")
+                return rc
+        except Exception as e:
+            print("      ⚠️ 同步模块调用失败：", e)
+            return 4
+    else:
+        print("      [干净构建] 已跳过同步到副本根目录，产物保留在 out/ 内")
 
     # 同步成功后重建「对话区 UI 预览」页，确保用户眼前那页永远跟真实 CSS 同步。
     try:

@@ -35,6 +35,8 @@ _exe_build/out*/
 _exe_build/work*/
 _exe_build/dist/
 _exe_build/*.log
+# 构建信息含本机时间戳与路径，随产物交付、不进仓库
+_exe_build/BUILD-INFO.txt
 *.exe
 *.zip
 *.7z
