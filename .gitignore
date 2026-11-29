@@ -65,8 +65,11 @@ cloud_server/*.db
 # 分发前的 team_config 备份（只是本机留底，不进仓库）
 team_config.cloud.example.json
 
-# ===== 作业材料：只在本机，不进项目仓库 / 提交包 =====
+# ===== 作业材料：只在本机/提交包，不进项目仓库 =====
 docs/大作业任务书-MiniWorkBuddy.md
 大作业任务书-MiniWorkBuddy.md
 作业要求.png
 作业收集通知*.png
+docs/技术报告.md
+docs/技术报告*.md
+01_Viewsprouter.zip

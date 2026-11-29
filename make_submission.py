@@ -46,6 +46,8 @@ EXCLUDE_NAMES = {
     "大作业任务书-MiniWorkBuddy.md",
     "作业要求.png",
 }
+# 这些本地材料不进 GitHub，但必须进提交包
+LOCAL_EXTRA_FILES = ("docs/技术报告.md",)
 # samples/ 只排除 CSV 数据文件，保留 gen_samples.py（它是源码，评委可用它重建演示数据）
 EXCLUDE_DATA_SUFFIXES = (".csv",)
 EXCLUDE_SUFFIXES = (
@@ -97,8 +99,17 @@ def main():
     for rel in tracked_files():
         (excluded if should_exclude(rel, args.no_engine) else included).append(rel)
 
+    # 本地交付材料：不进 git，但按作业要求进提交包
+    added_local = []
+    for rel in LOCAL_EXTRA_FILES:
+        if rel not in included and (ROOT / rel).is_file():
+            included.append(rel)
+            added_local.append(rel)
+    if added_local:
+        print("额外纳入本地材料:", ", ".join(added_local))
+
     # 必交项检查（任务书第八条）
-    required = ["README-运行说明.md", "requirements", "main.cpp", "loop.py"]
+    required = ["README-运行说明.md", "requirements", "main.cpp", "loop.py", "docs/技术报告.md"]
     missing = [k for k in required if not any(k in f for f in included)]
     if missing:
         print(f"[!] 警告：以下任务书要求的文件可能缺失：{missing}")
