@@ -3,11 +3,28 @@
 本文件记录仓库各发布 tag 的变更。版本标签与 git tag 一一对应，可用
 `git show <tag>` 查看该版本的完整提交。
 
-当前代码基线：**v1.6**（`c79ef8d`）。
-当前分发产物由 **v1.5**（`e54c406`）构建，v1.6 的改动只涉及测试与检查脚本、不进入 exe，
-因此产物功能与 v1.6 源码一致。产物溯源见 `_exe_build/BUILD-INFO.txt`。
+当前代码基线：**v1.9**（`59bfe3c`）。
+正式分发形态：**单文件 exe**（23 MB，`_exe_build/dist/Viewsprouter-单文件版.exe`），由 v1.9 源码构建，桌面副本为 `Viewsprouter.exe`。
+目录版产物仍保留在 `_exe_build/out/Viewsprouter/`（42 MB / 145 文件），供开发调试与回滚使用，不再作为对外分发形态。产物溯源见 `_exe_build/BUILD-INFO.txt`。
 
 ---
+
+## v1.9 — 2026-11-29 · 消除启动黑框
+
+- 根因：启动时为检测并结束旧实例，同步调用 `netstat` / `tasklist` / `taskkill` 三个控制台命令，每次闪三个黑框；这三个命令阻塞执行，也是"启动慢"的同一来源。
+- 修复：新增 `_CREATE_NO_WINDOW`（Windows 下 `0x08000000`），给 5 处子进程调用统一加 `creationflags`——启动时的端口探测/进程确认/结束旧实例、建桌面快捷方式、以及检测时调用 C++ 引擎。非 Windows 平台该值为 0，安全兼容。
+- 实测：修复版 exe 启动 1.93 秒就绪、主页面 HTTP 200、数据可读、进程正常退出；桌面已替换为修复版。
+
+## v1.8 — 2026-11-29 · 回滚预案
+
+- 新增 `ROLLBACK.md`：覆盖两条回退路径——exe 分发包回退（关程序→保留当前版→拷入旧版→验证 key 和报告→记录）、源码回退（`git stash` + `git checkout -b rollback-v1.x`，不用 `git reset --hard`）。
+- 关键事实：key 在 `%APPDATA%\Viewsprouter\key.env`、报告与采集数据在 `%LOCALAPPDATA%\Viewsprouter\workspace\`，均在包目录外，回退 exe 不丢用户数据；`build_exe.py` 每次打包自动归档旧版为 `out-prev-<时间戳>`。
+- 实测：临时目录模拟回退 5 项全过；场景 B 用 `git archive` 只读验证可行。
+
+## v1.7 — 2026-11-29 · 发布打包
+
+- 新增 `CHANGELOG.md`（本文件），覆盖 v1.0~v1.6 的真实变更；早期 v1.0~v1.3 为补录标签、无独立记录，如实写明。
+- 新增 `_exe_build/gen_checksums.py`（纯标准库）：`gen` 生成产物目录 `SHA256SUMS.txt`，`verify` 检测缺失/改动/新增；负面测试（改一个文件）能准确报出并退出码 1。
 
 ## v1.6 — 2026-11-29 · 质量门禁
 
@@ -57,24 +74,24 @@
 
 ---
 
-## 分发包内容（实际产物）
+## 分发包内容（正式分发形态：单文件 exe）
 
-产物目录：`_exe_build/out/Viewsprouter/`（约 42 MB / 145 文件），整体复制或压缩分发，**不要只拿 exe**。
+只发**一个文件**：`Viewsprouter.exe`（约 23 MB，单文件版打包产物）。新用户放到桌面双击即可，无需解压、无需找文件夹、不依赖任何外部目录。
 
-| 文件 | 作用 |
-|---|---|
-| `Viewsprouter.exe` | 主程序，双击启动，自动打开 `127.0.0.1:8000` |
-| `_internal/` | Python 运行时、依赖、前端页面、C++ 指标引擎与种子数据；删了 exe 打不开 |
-| `START-HERE.txt` | 给使用者的启动、钥匙、功能与隐私说明 |
-| `查看日志.bat` | 打开 `%LOCALAPPDATA%\Viewsprouter\exe\logs\backend.log` |
-| `SHA256SUMS.txt` | 校验和，用 `_exe_build/gen_checksums.py verify` 验证产物完整性 |
+| 形态 | 位置 | 用途 |
+|---|---|---|
+| 单文件 exe（对外分发） | `_exe_build/dist/Viewsprouter-单文件版.exe` | 正式分发，23 MB，双击即开 |
+| 目录版（开发/回滚） | `_exe_build/out/Viewsprouter/`（42 MB / 145 文件） | 调试与回滚，不再对外发 |
+| 源说明书 | `START-HERE.txt`（仓库根目录） | 给使用者的启动、钥匙、隐私与清理说明 |
 
 说明：
 
 - 本程序**不带任何 API key**。首次打开按锁死弹窗填自己的 DeepSeek key，保存在 `%APPDATA%\Viewsprouter\key.env`，不随分发包外传。
-- 源码目录的 `README-运行说明.md` 面向开发者/答辩，不进分发包；使用者看 `START-HERE.txt`。
-- 未签名 exe 首次运行可能被 Windows SmartScreen 拦一次，点「更多信息」→「仍要运行」。
-- 重新构建：`py -3.14 build.py`（需联网装依赖）；详见 `build.py` 顶部说明。
+- 未签名 exe 首次运行可能被 Windows SmartScreen 拦一次，点「更多信息」→「仍要运行」。这不是故障。
+- 用户数据（key、报告、采集数据）全部在 `%APPDATA%` / `%LOCALAPPDATA%`，不在 exe 旁边；换版本、删 exe 都不丢数据。
+- 启动后没有黑窗口是正常的——程序静默运行，日志在 `%LOCALAPPDATA%\Viewsprouter\exe\logs\backend.log`。
+- 源码目录的 `README-运行说明.md` 面向开发者/答辩，不随分发；使用者说明看 `START-HERE.txt`。
+- 重新构建单文件版：`_exe_build\.venv\Scripts\python.exe _exe_build/build_onefile.py`（需现成的 venv 与 Python 3.14）；目录版用 `py -3.14 build.py`。详见各自脚本顶部说明。
 
 ## 校验产物
 
