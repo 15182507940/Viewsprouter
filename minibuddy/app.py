@@ -31,6 +31,12 @@ import cloud_team              # 团队测试台账（可选联网功能，默�
 
 HERE = P.HERE
 
+# Windows 下隐藏子进程的控制台窗口。启动时会调 netstat/tasklist/taskkill
+# 探测并结束旧实例，不加这个标志每个命令都会闪一个黑框，很影响观感；
+# 它们又是同步阻塞的，弹框和「启动慢」其实是同一个原因。
+# 非 Windows 平台 creationflags=0 会被忽略，安全。
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
 # 本进程起来的时间（epoch 秒）。/api/ping 会报出去：启动器据此判断
 # 「已经在跑的这份是不是我刚刚起的」，以及要不要因为「改了代码」重启。
 _BOOT_TS = time.time()
@@ -4063,7 +4069,8 @@ def _kill_old_instance(port):
 
     pids = set()
     try:
-        out = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10)
+        out = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10,
+                             creationflags=_CREATE_NO_WINDOW)
         for line in out.stdout.decode("utf-8", "ignore").splitlines():
             if "LISTENING" not in line or ":%d" % port not in line:
                 continue
@@ -4077,12 +4084,14 @@ def _kill_old_instance(port):
     for pid in pids:
         try:
             info = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
-                                  capture_output=True, timeout=10)
+                                  capture_output=True, timeout=10,
+                                  creationflags=_CREATE_NO_WINDOW)
             name = info.stdout.decode("utf-8", "ignore").lower()
             if "python" not in name and not (P.FROZEN and "viewsprouter" in name):
                 continue   # 不是本程序，别动
             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           creationflags=_CREATE_NO_WINDOW)
             killed.append(pid)
         except Exception:
             continue
@@ -4264,7 +4273,8 @@ def _make_shortcut():
           "$s.Save()").format(lnk=lnk.replace("'", "''"), tp=target.replace("'", "''"),
                               wd=base.replace("'", "''"), ic=icon.replace("'", "''"))
     subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                    "-Command", ps], check=True, timeout=30, capture_output=True)
+                    "-Command", ps], check=True, timeout=30, capture_output=True,
+                   creationflags=_CREATE_NO_WINDOW)
     _save_record(lnk, target)
     print(f"[快捷方式] 已创建/更新 → {lnk}")
     return lnk

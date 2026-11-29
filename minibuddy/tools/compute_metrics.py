@@ -149,6 +149,7 @@ class ComputeMetrics(Tool):
                 r = subprocess.run(
                     [self.engine_path], stdin=f, capture_output=True,
                     text=True, encoding="utf-8", timeout=10,
+                    creationflags=0x08000000 if os.name == "nt" else 0,  # 隐藏黑框
                 )
         except subprocess.TimeoutExpired:
             return {"ok": False, "summary": "引擎执行超时(10s)", "data": {}, "artifacts": []}
