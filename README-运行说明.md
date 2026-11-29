@@ -17,7 +17,7 @@
 
 ## 一、三步跑起来
 
-1. **装 Python**（3.9 以上，[python.org](https://www.python.org/downloads/)），安装时**勾选 Add Python to PATH**。
+1. **装 Python 3.14**（[python.org](https://www.python.org/downloads/)，与本项目实测环境和 `minibuddy/requirements.lock.txt` 一致），安装时**勾选 Add Python to PATH**。更低版本也能启动源码，但依赖锁定清单是在 3.14 下验证的。
 2. 双击 **`启动.vbs`**（全程无黑框，页面自动弹出）。首次会自动装依赖（约 1 分钟，期间没动静是正常的）。想看运行日志就用 `启动.bat`（调试备用，有黑窗口）。
 3. 想从桌面一键打开：点左侧栏最下方 **「🖥 添加桌面快捷方式」**，桌面上就会出现带嫩芽图标的快捷方式。
    不弹窗、不打扰。工程文件夹**改过名或移动过**之后，这里会变成「修复桌面快捷方式」，点一下指到新位置。
@@ -158,7 +158,7 @@ python doctor.py
 ## 六、常见问题
 
 **Q：对方双击 `启动.bat` 报「关键依赖缺失」？**
-A：多半是 `pip` 和 `python` 不是同一个解释器。手动执行 `python -m pip install -r minibuddy\requirements.txt` 再启动。
+A：多半是 `pip` 和 `python` 不是同一个解释器。用 Python 3.14 时执行 `py -3.14 -m pip install -r minibuddy\requirements.lock.txt`（依赖版本已冻结，复现优先用这一份）；`requirements.txt` 保留宽松 `>=` 约束，供后续升级参考。
 
 **Q：说了一句话，却没有出报告？**
 A：默认是对话模式，界面上**没有「开始检测」按钮**。先确认两件事：
@@ -334,6 +334,6 @@ Viewsprouter/
 
 本仓库历史中的 `demo/.workbuddy/memory/` 是 2026 年 10 月下旬的**开发过程笔记**，记录当时的调研与方案讨论，不是产品代码。笔记里提到的 `DouyinDataReview` 是第三方开源 Electron 工具，仅用于了解抖音导出数据的字段格式；**最终产品没有集成它，也没有复制它的代码或把它列入依赖**。
 
-产品源码为自研：规划—执行主循环、工具链、C++ 统计引擎、Flask 后端与前端都在本仓库内；`minibuddy/requirements.txt` 只有 flask / openai / python-dotenv / requests 四项，未使用 LangChain、AutoGen、CrewAI 等编排框架。
+产品源码为自研：规划—执行主循环、工具链、C++ 统计引擎、Flask 后端与前端都在本仓库内；`minibuddy/requirements.txt` 与 `minibuddy/requirements.lock.txt` 只涉及 flask / openai / python-dotenv / requests 四项，未使用 LangChain、AutoGen、CrewAI 等编排框架。
 
 历史中 `新增工具/` 目录下的采集样例数据与第三方工具文件**未纳入本仓库**，仓库内只保留对上述调研过程的文字记录。密钥、本机绝对路径与个人观看数据同样不在仓库中。
