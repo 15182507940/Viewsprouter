@@ -1,29 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-label="Viewsprouter 信息茧房体检 Agent">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Viewsprouter：把观看记录变成信息茧房体检报告与破茧路线的本地 Agent">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1220"/>
-      <stop offset="100%" stop-color="#101d2c"/>
+      <stop offset="0%" stop-color="#eef7f4"/>
+      <stop offset="100%" stop-color="#fbfcfe"/>
     </linearGradient>
-    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#5eead4"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0f8f7e" stop-opacity=".13"/>
+      <stop offset="100%" stop-color="#0f8f7e" stop-opacity="0"/>
+    </radialGradient>
   </defs>
 
-  <rect width="1200" height="280" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="300" rx="18" fill="url(#bg)" stroke="#dbe8e4" stroke-width="1"/>
 
-  <!-- 右侧：一枚克制的破茧符号 -->
-  <g transform="translate(1010 140)" fill="none">
-    <circle r="88" stroke="#1e3344" stroke-width="1"/>
-    <ellipse rx="80" ry="30" stroke="#5eead4" stroke-width="1.2" opacity=".75"/>
-    <ellipse rx="80" ry="30" transform="rotate(60)" stroke="#5eead4" stroke-width="1.2" opacity=".5"/>
-    <ellipse rx="80" ry="30" transform="rotate(120)" stroke="#38bdf8" stroke-width="1.2" opacity=".35"/>
-    <circle r="9" fill="#5eead4" stroke="none"/>
+  <!-- 项目 Logo：与 assets/icon/icon-N17.ico 同构，青绿圆角方 + 白芽 + 黄基线 -->
+  <g transform="translate(64 78)">
+    <rect width="104" height="104" rx="26" fill="#0f8f7e"/>
+    <path d="M52 78 V50" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+    <path d="M52 52 C52 34 40 24 32 22 C30 40 40 51 52 52 Z" fill="#ffffff"/>
+    <path d="M54 60 C56 46 67 39 78 37 C80 51 69 60 54 60 Z" fill="#bfe3d8"/>
+    <rect x="32" y="78" width="40" height="4.5" rx="2.25" fill="#f5c451"/>
   </g>
 
-  <!-- 左侧：标题与一句话 -->
-  <text x="72" y="88" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="13" letter-spacing="4" fill="#5eead4">MINIWORKBUDDY  /  2026</text>
-  <text x="72" y="152" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="58" font-weight="700" letter-spacing="1" fill="#f8fafc">Viewsprouter</text>
-  <rect x="72" y="178" width="148" height="2" rx="1" fill="url(#rule)"/>
-  <text x="72" y="220" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="21" fill="#94a3b8">说一句话，Agent 自己拆任务、调工具，产出一份可离线打开的体检报告</text>
+  <!-- 文案 -->
+  <text x="192" y="84" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" letter-spacing="3" fill="#0f8f7e">MINIWORKBUDDY  ·  本地优先的 Agent</text>
+  <text x="192" y="142" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="54" font-weight="700" fill="#1a2230">Viewsprouter</text>
+  <text x="192" y="184" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="22" fill="#2b3648">把你的观看记录，变成一份看得懂的信息茧房体检报告。</text>
+  <text x="192" y="216" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" fill="#5b6474">一句话发起 → Agent 自己拆任务、调工具 → 五维体检 + 破茧路线，告诉你困在哪、下一步看什么。</text>
+
+  <!-- 流程暗示：记录 → 体检 → 破茧，黄色光点缓慢流动 -->
+  <g font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" text-anchor="middle" fill="#7b8797">
+    <line x1="192" y1="248" x2="512" y2="248" stroke="#d7e5e1" stroke-width="1.5"/>
+    <circle cx="192" cy="248" r="4" fill="#0f8f7e"/>
+    <circle cx="352" cy="248" r="4" fill="#0f8f7e"/>
+    <circle cx="512" cy="248" r="4" fill="#0f8f7e"/>
+    <circle cx="192" cy="248" r="4" fill="#f5c451">
+      <animate attributeName="cx" values="192;352;512;352;192" dur="9s" repeatCount="indefinite"/>
+    </circle>
+    <text x="192" y="272">记录</text>
+    <text x="352" y="272">体检</text>
+    <text x="512" y="272">破茧</text>
+  </g>
+
+  <!-- 右侧：缓慢旋转的破茧轨道，呼应项目主题色 -->
+  <g transform="translate(1020 150)">
+    <circle r="100" fill="url(#halo)"/>
+    <circle r="92" fill="none" stroke="#d7e5e1" stroke-width="1"/>
+    <circle r="66" fill="none" stroke="#b9d9d2" stroke-width="1" stroke-dasharray="2 8"/>
+
+    <g>
+      <ellipse rx="78" ry="30" fill="none" stroke="#0f8f7e" stroke-width="1.4" opacity=".65"/>
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="26s" repeatCount="indefinite"/>
+    </g>
+    <g>
+      <g transform="rotate(60)"><ellipse rx="78" ry="30" fill="none" stroke="#6d5ce7" stroke-width="1.2" opacity=".45"/></g>
+      <animateTransform attributeName="transform" type="rotate" from="360" to="0" dur="34s" repeatCount="indefinite"/>
+    </g>
+
+    <circle r="14" fill="#0f8f7e"/>
+    <circle r="22" fill="none" stroke="#0f8f7e" stroke-width="1" opacity=".25">
+      <animate attributeName="r" values="18;28;18" dur="4s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values=".35;.05;.35" dur="4s" repeatCount="indefinite"/>
+    </circle>
+
+    <g>
+      <circle cx="78" cy="0" r="4" fill="#f5c451"/>
+      <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="12s" repeatCount="indefinite"/>
+    </g>
+  </g>
 </svg>
