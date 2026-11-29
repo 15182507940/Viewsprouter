@@ -40,7 +40,7 @@ def _config_dir():
 
 
 def _config():
-    """云端地址与邀请码。优先级：环境变量 > 随包 team_config.json > 未启用。"""
+    """云端地址与邀请码。优先级：环境变量 > 本机 team_config.json > 未启用。仓库只带 team_config.example.json 示例。"""
     url = (os.environ.get("VP_CLOUD_URL") or "").strip().rstrip("/")
     invite = (os.environ.get("VP_INVITE_CODE") or "").strip()
     sharecode = (os.environ.get("VP_SHARECODE") or "").strip()

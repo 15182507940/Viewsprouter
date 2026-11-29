@@ -73,3 +73,6 @@ docs/大作业任务书-MiniWorkBuddy.md
 docs/技术报告.md
 docs/技术报告*.md
 01_Viewsprouter.zip
+
+# 云端台账真配置：只在本机，不进仓库 / 提交包
+minibuddy/team_config.json
