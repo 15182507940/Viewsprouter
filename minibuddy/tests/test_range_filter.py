@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, _MB)
 import douyin_live as dl
@@ -28,7 +29,9 @@ if not shutil.which("node"):
     print("跳过：本机没有 node（这个测试用 node 跑页面脚本）")
     sys.exit(0)
 
-NOW = 1792908072                 # 秒级时间戳，量级与真实采集一致
+# 用真实时钟而非写死时间戳：被测的补时间逻辑用 Date.now()，
+# 写死值会随时间推移和真实时钟越差越远，变成定时炸弹（2026-11-29 修）。
+NOW = int(time.time())
 CUT = NOW - 30 * 86400           # 「近 30 天」的截止点
 fails = []
 
@@ -85,16 +88,18 @@ r = run_page(state("history"), {
     "has_more": 1, "max_cursor": (CUT - 10 * 86400) * 1000})
 check("只留 1 条", r and r["kept"] == 1, r)
 
-print("2) 点赞：没有点赞时间，按视频发布时间筛——全页都太老 → 整页不收并停")
-r = run_page(state("liked", page=3), {
+print("2) 点赞：没有点赞时间，按游标补时间——全页都太老 → 整页不收并停")
+# 实现用毫秒游标补点赞时间（绝不拿 create_time 冒充），测试要按同一口径构造：
+# 给合法的毫秒游标，且上一页游标与本页游标都早于 CUT，补出的时间自然全不收。
+r = run_page(state("liked", page=3, cursor=(CUT - 10 * 86400) * 1000), {
     "aweme_list": [item("3", create_time=CUT - 86400),
                    item("4", create_time=CUT - 30 * 86400)],
-    "has_more": 1, "max_cursor": 1000})
+    "has_more": 1, "max_cursor": (CUT - 20 * 86400) * 1000})
 check("整页不收", r and r["kept"] == 0, r)
 check("停止原因是 cutoff", r and r["stop"] == "cutoff", r and r["stop"])
 
-print("3) 点赞：视频发布时间在范围内 → 照常收、继续翻")
-r = run_page(state("liked"), {
+print("3) 点赞：游标时间在范围内 → 照常收、继续翻")
+r = run_page(state("liked", cursor=(NOW + 3600) * 1000), {
     "aweme_list": [item("5", create_time=NOW - 3600),
                    item("6", create_time=NOW - 2 * 86400)],
     "has_more": 1, "max_cursor": (NOW - 86400) * 1000})
@@ -116,7 +121,8 @@ check("不会因时间提前停", r and r["stop"] != "cutoff", r and r["stop"])
 
 
 print("6) 历史：接口不给逐条时间 → 用翻页游标补出观看时间（全部历史时）")
-r = run_page(state("history", cutoff=0), {
+# 显式给上一页游标，补时间完全由游标区间决定，不再依赖真实 Date.now()
+r = run_page(state("history", cursor=NOW * 1000, cutoff=0), {
     "aweme_list": [item("a", create_time=1600000000), item("b", create_time=1600000000),
                    item("c", create_time=1600000000)],
     "has_more": 1, "max_cursor": (NOW - 10 * 86400) * 1000})
@@ -127,7 +133,7 @@ check("时间递减（新的在前）", len(ts) == 3 and ts[0] > ts[1] > ts[2], 
 check("最新那条在最近几天内、且早于当前时刻", bool(ts) and NOW - 3 * 86400 < ts[0] < NOW, ts[:1])
 
 print("7) 补了时间之后，浏览记录也能被「近 3 天」筛掉")
-r = run_page(state("history", cutoff=NOW - 3 * 86400), {
+r = run_page(state("history", cursor=NOW * 1000, cutoff=NOW - 3 * 86400), {
     "aweme_list": [item("a", create_time=1600000000), item("b", create_time=1600000000),
                    item("c", create_time=1600000000)],
     "has_more": 1, "max_cursor": (NOW - 10 * 86400) * 1000})
