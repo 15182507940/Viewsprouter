@@ -76,3 +76,12 @@ docs/技术报告*.md
 
 # 云端台账真配置：只在本机，不进仓库 / 提交包
 minibuddy/team_config.json
+# ===== 手机端 APK 工程：本机工具链与构建产物不进仓库 =====
+_android_build/
+mobile/.gradle/
+mobile/build/
+mobile/app/build/
+mobile/local.properties
+mobile/.idea/
+mobile/.cxx/
+mobile/app/src/main/python/__pycache__/

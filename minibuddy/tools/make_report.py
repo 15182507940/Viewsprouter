@@ -678,14 +678,15 @@ class MakeReport(Tool):
                 else:
                     a_bits = ["答案已并入「破壁方案」与「茧型诊断」两节，往下看对应条目。"]
             lead = f"（来源：你检测前的原话）" if i == 0 else ""
-            a_html = (f'<div class="qa-a">{"".join(f"<p style=\'margin:0 0 4px\'>{x}</p>" for x in a_bits)}</div>'
-                      if a_bits else "")
+            _qa_items = "".join(f"<p style='margin:0 0 4px'>{x}</p>" for x in a_bits)
+            a_html = f'<div class="qa-a">{_qa_items}</div>' if a_bits else ""
+            _lead_div = f'<div class="qa-from">{lead}</div>' if lead else ""
             items.append(
                 f'<div class="qa"><div class="qa-n">{i + 1}</div><div class="qa-body">'
                 f'<div class="qa-q">{_esc(q)}</div>'
                 f'{a_html}'
                 f'{extra}'
-                f'{f"<div class=\'qa-from\'>{lead}</div>" if lead else ""}'
+                f'{_lead_div}'
                 f"</div></div>")
 
         head = ('<div class="insight" style="border-left:3px solid var(--teal)">'
@@ -1856,14 +1857,13 @@ class MakeReport(Tool):
         .fresh-h .ico{color:var(--teal)}
         .fresh-lead{font-size:12.5px;color:var(--muted);line-height:1.75;margin:7px 0 10px}
         .fresh-list{display:flex;flex-direction:column;gap:5px}
-        .fresh-li{display:flex;align-items:baseline;gap:9px;padding:7px 10px;text-decoration:none;
-          border:1px solid var(--line-soft);border-radius:8px;background:var(--card)}
+        .fresh-li{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 9px;padding:7px 10px;
+          text-decoration:none;border:1px solid var(--line-soft);border-radius:8px;background:var(--card)}
         .fresh-li:hover{border-color:var(--teal);background:#ecfdf5}
         .fresh-age{flex:none;min-width:62px;font-size:11px;font-weight:700;color:var(--teal);
           font-variant-numeric:tabular-nums}
-        .fresh-t{flex:1;min-width:0;color:var(--ink);font-size:12.5px;overflow:hidden;
-          text-overflow:ellipsis;white-space:nowrap}
-        .fresh-m{flex:none;color:var(--faint);font-size:10.5px;white-space:nowrap}
+        .fresh-t{flex:1;min-width:0;color:var(--ink);font-size:12.5px;overflow-wrap:anywhere}
+        .fresh-m{flex:1 1 100%;color:var(--faint);font-size:10.5px;overflow-wrap:anywhere}
         .fresh-note{font-size:11px;color:var(--faint);line-height:1.7;margin:10px 0 0;
           border-top:1px dashed var(--line);padding-top:8px}
         /* ── P0：窄栏响应式。右栏可自由拖窄，报告必须跟着单列，不能横向溢出 ── */
@@ -2005,7 +2005,7 @@ class MakeReport(Tool):
         meta["poster_file"] = f"{rid}-poster.html" if rid else ""
 
         return f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><title>信息茧房检测报告</title><style>{style}</style></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>信息茧房检测报告</title><style>{style}</style></head>
 <body><div class="sheet">
 {hero_html}
 {_cocoon_line(ev)}
