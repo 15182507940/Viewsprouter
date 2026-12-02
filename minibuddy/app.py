@@ -1505,6 +1505,25 @@ def _extract_asks(dialog):
     return picked
 
 
+def _explicit_collect_platform(text):
+    """用户是否明确点名了某个平台要「采集/重新采」。
+
+    只认「采集抖音 / 抖音采集 / 读取B站记录」这类明确动作，
+    不把「多给点抖音的资源」这种普通提及误判成重新采集。
+    """
+    t = str(text or "")
+    low = t.lower()
+    if not any(v in t for v in ("采集", "收集", "抓取", "抓", "读取")):
+        return ""
+    dy = ("抖音" in t) or ("douyin" in low)
+    bili = ("b站" in low) or ("哔哩哔哩" in t) or ("bilibili" in low)
+    if dy and not bili:
+        return "douyin"
+    if bili and not dy:
+        return "bilibili"
+    return ""
+
+
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
               session_id="default", report_id="", uid=""):
     """后台线程：跑主循环，事件推入 queue。
@@ -1518,6 +1537,8 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     session_id：对话模式下的一条会话 id。历史消息从这里读出并注入主循环，
           不再只靠前端每轮重传；报告产出也登记成这条会话里的产物卡。
     """
+    user_part = (user_task or "").strip() or "分析我的观看记录"
+    force_platform = _explicit_collect_platform(user_part)
     # 对话模式下允许「还没数据」就开跑：模型先用 collect_bilibili 自己采一次。
     # 手动模式仍然由界面在提交前拦（dataReady 门），所以这条兜底不会走到这里。
     # 【会话隔离】只认这条会话自己的数据源。新对话是新的 session_id，
@@ -1539,6 +1560,11 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
                 path = _cand
                 break
     need_collect = not (path and os.path.exists(path))
+    if force_platform:
+        # 「抖音采集」/「重新采集B站」是明确动作：即使本机已有别的平台数据，
+        # 也不能拿旧数据凑数，必须重新采用户点名的那个平台。
+        need_collect = True
+        path = ""
     # 【范围】按用户选择裁剪数据，并把裁剪说明写进任务文本
     range_note = ""
     if not need_collect and days and days > 0:
@@ -1569,17 +1595,19 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
 
     # 任务文本必须带上真实数据文件路径：否则模型读记录时只能自己编路径，
     # 编成 workspace/watch_history.csv 这种就会「文件不存在」直接失败。
-    user_part = (user_task or "").strip() or "分析我的观看记录"
     if need_collect:
         # 两个平台同一形状：用户点名抖音就采抖音，否则采 B站；
         # 工具返回的 path / count / span 字段一致，后续流水线不用分叉。
-        want_douyin = "抖音" in user_part or "douyin" in user_part.lower()
+        want_douyin = (force_platform == "douyin") if force_platform else (
+            "抖音" in user_part or "douyin" in user_part.lower())
         tool_name = "collect_douyin" if want_douyin else "collect_bilibili"
         plat_name = "抖音" if want_douyin else "B站"
         days_hint = (f"用户只看最近 {days} 天：{tool_name} 的 days 传 {days}。"
                      if days and days > 0 else f"{tool_name} 的 days 传 0（全部历史，样本更全）。")
+        status_line = (f"用户明确要求重新采集{plat_name}记录；本机旧数据不作为本次依据，必须先采集。"
+                       if force_platform else "数据状态：本机还没有观看记录，需要你先采集。")
         base_task = (
-            "数据状态：本机还没有观看记录，需要你先采集。\n"
+            status_line + "\n"
             f"第一步请调用 {tool_name} 采集 {plat_name}记录——{days_hint}"
             "它返回的 path 就是数据文件，之后调 read_records / compute_metrics 时用它，"
             "不要问用户要文件、也不要说「请先去采集/点按钮」——采集由你完成。\n"

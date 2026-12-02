@@ -2478,11 +2478,28 @@
 
   /* 把检测前对话里用户说过的话压成任务原话，交给主循环自行理解 */
   /* 对话模式：一句话直接进主循环，不再先「了解你」问诊、再另起一个任务 */
+  /* 「抖音采集 / 采集B站」是明确动作：即使本机已有别的平台数据，也要重新采指定平台。
+     普通提到平台名（如「多给点抖音的资源」）不算，避免把追问误判成重新采集。 */
+  const COLLECT_INTENT = /(采集|收集|抓取|抓|读取)(?:一下|一次|一遍)?\s*(抖音|douyin|b站|哔哩哔哩|bilibili)|(抖音|douyin|b站|哔哩哔哩|bilibili)\s*(采集|收集|抓取|抓|读取)/i;
+  function collectTargetOf(text) {
+    const m = String(text || "").match(COLLECT_INTENT);
+    if (!m) return "";
+    return /抖音|douyin/i.test(m[0]) ? "douyin" : "bilibili";
+  }
+
   async function agentSend(text) {
     pushMsg("user", text);
     agentHistory.push({ role: "user", content: text });
     currentTaskText = text;
     if (running) { pushMsg("agent", AGENT_TALK.busy); return; }
+    const forcePlatform = collectTargetOf(text);
+    if (forcePlatform) {
+      // 不让上一轮的平台/数据状态继续冒充这一轮的数据源
+      currentSample = forcePlatform;
+      dataReady = false;
+      lastImportedLabel = "";
+      [el.biliBtn, el.douyinBtn].forEach(function (b) { if (b) b.classList.remove("active"); });
+    }
     if (!dataReady) {
       // 以前这里直接 return，把话说成「我先等你采一次」再挂一张按钮卡——
       // 结果是模型压根没收到这句话，用户还得自己手点。
@@ -2662,7 +2679,11 @@
     } else {
       cprogShow("正在执行任务", "任务已提交，等第一步结果…");
     }
-    const SRC_LABEL = { bilibili: "哔哩哔哩（已采集）", imported: lastImportedLabel || "导入的记录" };
+    const SRC_LABEL = {
+      bilibili: "哔哩哔哩（已采集）",
+      douyin: "抖音（已采集）",
+      imported: lastImportedLabel || "导入的记录",
+    };
     // 追问不再弹「开始分析/准备检测」那套话——后端会推一句「我来看一下那份报告」。
     if (!isFollowup) {
       const srcTxt = dataReady
@@ -2756,12 +2777,12 @@
       const [name, desc] = TOOL_NAMES[d.tool] || [d.tool, ""];
       /* 采集步骤的特殊处理：这一步成功后本机就有数据了，页面状态必须跟着变，
          否则「开始检测」还灰着、cprog 也以为没数据；失败则挂一张手动兜底卡。 */
-      if (d.tool === "collect_bilibili") {
+      if (d.tool === "collect_bilibili" || d.tool === "collect_douyin") {
         stopMirror();
         cprogActions({});          // 采集结束，收起「取消采集」
         if (d.ok) {
           dataReady = true;
-          currentSample = "bilibili";
+          currentSample = d.tool === "collect_douyin" ? "douyin" : "bilibili";
           pendingAgentTask = "";     // 自动采集已经成功并接着跑了，别让后续手动采集再触发一遍续跑
           updateStartState();
         } else if (agentMode) {
