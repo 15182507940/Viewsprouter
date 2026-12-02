@@ -1615,7 +1615,7 @@
   const biliMask = $("biliMask"), biliRangeGrid = $("biliRangeGrid");
   const biliGoLive = $("biliGoLive"), biliCancel = $("biliCancel");
   const biliGoDy = $("biliGoDy");
-  let biliDays = 7;         // 弹窗里当前选中的范围（7 天≈平台能给到的上限）
+  let biliDays = 0;         // 弹窗里当前选中的范围（0 = 全部历史）
   let rangeSource = "bili"; // 当前弹窗为谁服务："bili" | "dy"
 
   function biliDaysLabel() {
@@ -1633,10 +1633,10 @@
     biliGoLive.hidden = isDy;
     biliGoDy.hidden = !isDy;
     biliMask.hidden = false;
-    // 每次打开都回到推荐档位，避免上次的选择被忽略
-    biliDays = 7;
+    // 每次打开都回到默认档（全部历史），避免上次的选择被忽略
+    biliDays = 0;
     biliRangeGrid.querySelectorAll(".range-row").forEach(c =>
-      c.classList.toggle("active", c.dataset.days === "7"));
+      c.classList.toggle("active", c.dataset.days === "0"));
     syncRangeNow(false);
     // 弹窗刚取消 hidden 时还量不到高度，等一帧再把推荐档滚到正中间
     setTimeout(function () {
@@ -1653,10 +1653,10 @@
   const RANGE_HINT = {
     1: "只看最近一天",
     3: "最近三天",
-    7: "推荐",
+    7: "近 7 天",
     30: "最近一个月",
     90: "最近三个月",
-    0: "全部历史",
+    0: "默认 · 不按时间裁剪",
   };
 
   function rangeTitle() {

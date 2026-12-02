@@ -247,7 +247,7 @@ def _fetch_section(client, session, biz, cutoff, max_pages, page_base, got_base,
     return rows, diag, len(diag), truncated
 
 
-def collect(browser_id=None, days=7, max_pages=MAX_PAGES, on_page=None, keep_tab=False):
+def collect(browser_id=None, days=0, max_pages=MAX_PAGES, on_page=None, keep_tab=False):
     """采集 B站 观看记录。
 
     返回 (history_rows, error, info)。error 非空时 info 里带 need_login / need_debug 之类的标记，

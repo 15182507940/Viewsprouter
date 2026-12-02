@@ -461,23 +461,23 @@
     <div class="modal bili-modal" role="dialog" aria-modal="true" aria-labelledby="biliTitle">
       <div class="modal-title" id="biliTitle">采集 B站观看记录</div>
       <div class="modal-body bili-modal-body">
-        <p class="bili-lead" id="biliLead">先选择要采集<b>多长时间内</b>的记录——范围越小采集越快，历史很多时建议选近 30 天。</p>
+        <p class="bili-lead" id="biliLead">先选择要采集<b>多长时间内</b>的记录——默认全部历史；如果你的记录特别多，也可以选近 30 天加快采集。</p>
         <p class="bili-limit" id="biliLimit"></p>
         <!-- 竖向滚轮：中间一格是当前选择，上下两格按距离缩小淡出，
              滑到底会被刻度吸住（scroll-snap）。上方大字跟着滚轮一起变。 -->
         <div class="range-pick">
           <div class="range-now" aria-live="polite">
-            <b id="rangeNowValue">近 7 天</b>
-            <em id="rangeNowHint">推荐 · 正好是平台能给到的量</em>
+            <b id="rangeNowValue">全部历史</b>
+            <em id="rangeNowHint">默认 · 不按时间裁剪</em>
           </div>
           <div class="range-wheel-wrap">
             <div class="range-wheel" id="biliRangeGrid" role="listbox" aria-label="选择采集时间范围">
               <button type="button" class="range-row" data-days="1" role="option">近 1 天</button>
               <button type="button" class="range-row" data-days="3" role="option">近 3 天</button>
-              <button type="button" class="range-row active" data-days="7" role="option">近 7 天</button>
+              <button type="button" class="range-row" data-days="7" role="option">近 7 天</button>
               <button type="button" class="range-row" data-days="30" role="option">近 30 天</button>
               <button type="button" class="range-row" data-days="90" role="option">近 90 天</button>
-              <button type="button" class="range-row" data-days="0" role="option">全部历史</button>
+              <button type="button" class="range-row active" data-days="0" role="option">全部历史</button>
             </div>
           </div>
           <p class="range-tip">上下滚动切换，也可以直接点一格</p>
