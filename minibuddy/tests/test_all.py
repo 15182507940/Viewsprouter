@@ -11,11 +11,23 @@ _sys.path.insert(0, _MB)
 _os.chdir(_MB)
 # --------------------------------------------------------------
 
-import glob, os, shutil, subprocess, sys, tempfile
+import atexit, glob, os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 ENV = {**os.environ, "MOCK_MODE": "true", "PYTHONIOENCODING": "utf-8"}
+
+# app.py 的 MOCK_MODE 必须同时有 .devmode 标记才生效（防止发布包被绕过）。
+# 测试入口自己临时建一个，跑完删掉；这样换台机器 clone 下来也能离线跑全量测试。
+_DEV_MARK = os.path.join(os.path.dirname(HERE), ".devmode")
+_CREATED_DEV_MARK = False
+if not os.path.isfile(_DEV_MARK):
+    try:
+        open(_DEV_MARK, "w", encoding="utf-8").close()
+        _CREATED_DEV_MARK = True
+        atexit.register(lambda: os.path.isfile(_DEV_MARK) and os.remove(_DEV_MARK))
+    except OSError:
+        pass
 
 # 自动发现：新增测试文件不需要再改这里（test_all 自己不能跑自己）
 py_tests = sorted(os.path.basename(p) for p in glob.glob(os.path.join(HERE, "test_*.py"))

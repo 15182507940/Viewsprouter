@@ -252,11 +252,33 @@ def _write_json(path, data):
         pass
 
 
+def _file_sig(path):
+    """文件指纹：mtime + 大小。磁盘缓存被改写后自动失效，不用手动清内存。"""
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+# 种子缓存 1MB + 本机缓存 1.8MB，search_wide 一轮要查几十次。
+# 旧实现每次 _cache_get 都重新 json.load 两遍 → 全量测试里光解析就卡几分钟。
+# 这里按文件指纹缓存合并结果；_cache_put 写盘后指纹变化，下一拍自然重载。
+_CACHE_MEM = {"sig": None, "data": None}
+_FANS_FILE_MEM = {"sig": None, "data": None}
+
+
 def _cache_load():
     """读的时候把种子和本机缓存合并：本机的优先（更新）。"""
-    data = _read_json(_seed_path())
-    data.update(_read_json(_cache_path()))
-    return data
+    sig = (_file_sig(_seed_path()), _file_sig(_cache_path()))
+    with _LOCK:
+        if _CACHE_MEM["sig"] == sig and _CACHE_MEM["data"] is not None:
+            return _CACHE_MEM["data"]
+        data = _read_json(_seed_path()) or {}
+        data.update(_read_json(_cache_path()) or {})
+        _CACHE_MEM["sig"] = sig
+        _CACHE_MEM["data"] = data
+        return data
 
 
 def _cache_get(key, allow_stale=False):
@@ -331,9 +353,15 @@ _FANS_MEM = {}
 
 
 def _fans_load():
-    data = _read_json(_seed_fans_path())
-    data.update(_read_json(_fans_path()))
-    return data
+    sig = (_file_sig(_seed_fans_path()), _file_sig(_fans_path()))
+    with _LOCK:
+        if _FANS_FILE_MEM["sig"] == sig and _FANS_FILE_MEM["data"] is not None:
+            return _FANS_FILE_MEM["data"]
+        data = _read_json(_seed_fans_path()) or {}
+        data.update(_read_json(_fans_path()) or {})
+        _FANS_FILE_MEM["sig"] = sig
+        _FANS_FILE_MEM["data"] = data
+        return data
 
 
 def fans(mid):

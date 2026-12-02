@@ -29,6 +29,11 @@ os.environ["APPDATA"] = _TMPDIR
 
 import app as A
 
+# 全量测试入口会临时创建 .devmode 让其它用例离线跑；激活流程本身要验证
+# 「真实验证 → 才落盘」这条路径，所以这里显式把本模块的 MOCK 开关关掉。
+# 末尾第 6 节再单独 patch 成 True，验证 MOCK 提示分支。
+A.MOCK_MODE = False
+
 KEY_PATH = A.KEY_FILE
 assert _TMPDIR in KEY_PATH, f"隔离失败：KEY_FILE={KEY_PATH}"
 
