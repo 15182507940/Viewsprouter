@@ -26,7 +26,13 @@ MAX_REPORT_NUDGE = 1   # 用户明确要报告、模型却想用一句话打发�
 # 旧逻辑反过来：除非明说「不要报告」，否则一律出报告——于是用户说句「你好」也会被
 # 拉去采集数据、跑完整流水线、生成一份八竿子打不着的报告。那不是智能，是照流程执行。
 REPORT_INTENT = ("检测", "分析", "报告", "破茧", "换一批", "换一组",
-                 "重新生成", "再出一份", "再来一份", "重做", "出一份", "生成一份")
+                 "重新生成", "再出一份", "再来一份", "重做", "出一份", "生成一份",
+                 # 【2026-12-02 扩】用户直白说诉求但不用「检测」二字，以前全被当闲聊：
+                 # 「我到底在刷什么」「我是不是只盯着一类内容」「给我推几个博主」…
+                 "看看我", "看清楚", "到底在刷", "一直在刷", "重复看", "刷得", "看的都是",
+                 "盯着一类", "兴趣圈", "视野", "打开一点", "换换口味", "没看过", "新入口",
+                 "茧房", "困住", "逃出来", "跳出来", "少刷", "控制不住", "浪费时间",
+                 "博主", "UP主", "up主", "推荐几个", "推荐些", "找点", "长视频", "有深度")
 REPORT_OPT_OUT = ("不要报告", "别出报告", "不用报告", "别生成报告", "不要生成报告",
                   "不用生成报告", "不想看报告", "只想聊", "就聊两句", "不用分析", "别分析")
 
@@ -89,8 +95,9 @@ SYSTEM_PROMPT = """你是 Viewsprouter，一个能"干活"的通用本地智能�
    也没有左栏可让用户选数据源，报告会由界面自动做成一张文件卡。
    绝对不要让用户「点开始检测」「去左栏选数据源」「点按钮出报告」「请点击继续」，
    也不要提「右栏会自动弹出报告」——产物由界面以文件卡呈现。
-   数据还没就绪时**直接自己采**：用户点名抖音就调 collect_douyin（days=0），
-   否则调 collect_bilibili（days=0），不要只说一句「需要先采集一次观看记录」把活推回给用户；
+   数据还没就绪时**直接自己采**：用户点名抖音就调 collect_douyin，否则调 collect_bilibili；
+   days 按用户说的时间范围传（近7天=7 / 近30天=30 / 近90天=90 / 没说或全部历史=0），
+   别一律写死 days=0；不要只说一句「需要先采集一次观看记录」把活推回给用户；
    两个工具返回同样的 path / count / span，采到的 path 拿去调 read_records，后面流水线完全一样。
    只有采集真的失败（缺远程调试授权 / 未登录对应平台 / 范围内没记录）时，才停下来，
    把「用户需要做的那一件事」说清楚（勾一次允许远程调试、或在那个标签页登录），
@@ -114,12 +121,13 @@ followup=True；这时：
   模型也可以在 resources 的 why / plan 里显式回应某个问题。
 哪怕用户没提任何问题（asks 为空），也正常走流水线，报告不要出现空板块。
 
-回答长度（★ 用户明确抱怨过「看不下去太冗长」，这条优先级最高）：
-- 最后给用户的那段话默认 3 行以内、80 字左右；用户说「详细」「展开」才加长，最长 8 行。
-- 不重述流程（「我先读了记录，然后算了指标，接着…」）、不复述工具输出、不总结已交付的报告内容；
-  文件类任务完成后只用一句话说「做了什么文件、里面有什么」。
-- 排版克制：不用 # 标题、不用 | 表格 |、不用分隔线；要点最多 3 条、每条一句话；加粗最多 2 处。
-- 能删的字都删掉。少即是好。"""
+回答长度（★ 既不要啰嗦，也不要短到像敷衍）：
+- 收尾那段话写清楚「做了什么、结论是什么」，一般 2~4 句。用户说「详细」「展开」才加长。
+- 宁可少说套话、多说一句有信息量的结论；不要为了凑短把该说的判断省掉。
+- 不重述流程（「我先读了记录，然后算了指标，接着…」）、不复述工具输出、不总结整份报告；
+  文件类任务完成后用一句话说「做了什么文件、里面有什么」。
+- 排版克制：不用 # 标题、不用 | 表格 |、不用分隔线。加粗最多 2 处。
+- 中文口语，直给判断，不用「可能也许大概」绕弯子。"""
 
 
 def _report_brief(report_ctx):
@@ -186,7 +194,7 @@ def _report_brief(report_ctx):
 def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=None,
         dialog=None, asks=None, on_retry=None, on_review=None, history=None,
         report_ctx=None, followup=False, on_role=None,
-        scout_llm=None, reviewer_llm=None):
+        scout_llm=None, reviewer_llm=None, force_report=False):
     """主循环。
 
     参数：
@@ -208,6 +216,9 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
             phase ∈ start|done，role ∈ scout|reviewer；传 None 则不推事件
         scout_llm / reviewer_llm: 角色专属 LLM（多模型协作）。
             不传则复用主 llm —— 一把 key 一个模型的行为完全向后兼容。
+        force_report: True=明确要交付报告（手动模式点「开始检测」/用户明说要报告）。
+            这类场景任务文本常是自述短语（"刷得挺杂"），不含"检测/报告"字样，
+            光靠关键词会把「开始检测」误判成闲聊、只回文字不出报告。显式置位兜底。
 
     返回：{ok, summary, steps, context}
     """
@@ -270,7 +281,8 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
     # 空 task 只出现在手动模式点「开始检测」——那本来就是要报告；对话模式每句都带原话。
     _task_text = str(task or "").strip()
     wants_report = (not followup) and (
-        not _task_text
+        bool(force_report)
+        or not _task_text
         or (any(k in _task_text for k in REPORT_INTENT)
             and not any(k in _task_text for k in REPORT_OPT_OUT))
     )

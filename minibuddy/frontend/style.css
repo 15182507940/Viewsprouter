@@ -3688,3 +3688,66 @@ body { text-rendering: optimizeLegibility; }
 /* 左栏里的 rail-item 有的会按状态隐藏（如「加入/退出测试」），
    作者样式里的 display:flex 会盖掉 UA 的 [hidden]，这里补一条。 */
 .rail-item[hidden] { display: none; }
+
+/* ---------- 对话式「平台 + 范围」选择卡（ac-scope）----------
+   用户说出检测诉求后在对话流里内嵌，像 WorkBuddy 的交互卡：
+   平台/范围分段按钮，选中态用主色填充，一眼看出当前选了什么。 */
+.chat-log .agent-card.ac-scope{border-left:3px solid var(--accent)}
+.chat-log .ac-scope-row{align-items:center;gap:7px;margin-top:9px}
+.chat-log .ac-scope-label{
+  flex:0 0 34px;font-size:11.5px;color:var(--muted);font-weight:600;
+}
+.chat-log .ac-btn.ac-seg{
+  padding:5px 10px;border-radius:99em;font-size:11.5px;
+  transition:all .16s ease;
+}
+.chat-log .ac-btn.ac-seg.on{
+  background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;
+  box-shadow:0 2px 8px -2px rgba(15,143,126,.4);
+}
+.chat-log .ac-btn.ac-go{
+  background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;
+  padding:7px 15px;margin-top:12px;
+}
+.chat-log .ac-btn.ac-go:hover{background:#0b7d6f;color:#fff}
+.chat-log .ac-btn.ac-go[disabled]{opacity:.6;cursor:default}
+
+/* ---------- 快捷问题区：平台指向（查 B站 / 查 抖音）---------- */
+.quick-platbar{
+  display:flex;align-items:center;gap:7px;flex:0 0 100%;
+  padding-bottom:2px;
+}
+.quick-plat-label{font-size:11px;color:var(--faint);margin-right:2px}
+.quick-plat-btn{
+  border:1px solid var(--line-strong);background:#fff;color:var(--muted);
+  border-radius:99em;padding:3px 11px;font-size:11.5px;cursor:pointer;
+  font-family:inherit;transition:all .16s ease;
+}
+.quick-plat-btn.on{
+  background:var(--accent-soft);border-color:var(--accent);
+  color:var(--accent);font-weight:600;
+}
+.quick-plat-tag{
+  display:inline-block;font-size:10px;font-weight:700;letter-spacing:.2px;
+  color:var(--accent);background:var(--accent-soft);
+  border-radius:4px;padding:1px 5px;margin-right:6px;
+  vertical-align:1px;
+}
+
+/* ---------- 一句话已开跑后的轻量状态条 ----------
+   不做前置门槛：默认就按解析出的范围执行，这里只告诉用户用了什么参数，
+   想改再点「改范围 / 平台」展开完整选择卡。 */
+.chat-log .agent-card.ac-scope-inline{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:10px;padding:7px 11px;border-left:2px solid var(--accent);
+  background:var(--accent-soft);border-radius:8px;
+}
+.chat-log .ac-inline-scope{
+  font-size:11.5px;color:var(--accent);font-weight:600;letter-spacing:.1px;
+}
+.chat-log .ac-inline-acts{margin:0}
+.chat-log .ac-btn.ac-inline-edit{
+  padding:3px 9px;border-radius:99em;font-size:11px;
+  background:transparent;border-color:var(--accent);color:var(--accent);
+}
+.chat-log .ac-btn.ac-inline-edit:hover{background:var(--accent);color:#fff}

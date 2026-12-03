@@ -1509,7 +1509,7 @@ class MakeReport(Tool):
         .self-note ul{margin:6px 0 0;padding-left:16px}
         .self-note li{font-size:12.5px;color:var(--muted);line-height:1.7}
         .qa{margin:12px 0;display:flex;gap:10px;align-items:flex-start}
-        .qa-n{flex:none;width:22px;height:22px;border-radius:50%;background:var(--teal);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:2px}
+        .qa-n{flex:none;width:22px;height:22px;border-radius:50%;background:var(--teal-ink);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:2px}
         .qa-body{flex:1;min-width:0}
         .qa-q{font-size:13.5px;font-weight:700;color:var(--ink);line-height:1.5;margin-bottom:6px}
         .qa-a{font-size:13px;color:var(--body);line-height:1.75;padding:9px 12px;background:#f6f8fb;border-left:3px solid var(--teal);border-radius:0 8px 8px 0}
@@ -1518,10 +1518,10 @@ class MakeReport(Tool):
         .tech-note{margin:14px 0 4px;padding:8px 12px;background:var(--surface);border:1px solid var(--line-soft);border-radius:8px}
         .tech-note b{font-size:11px;color:var(--faint);font-weight:600}
         .tech-note ul{margin:5px 0 0;padding-left:16px}
-        .tech-note li{font-size:11px;color:#9aa4b2;line-height:1.6}
+        .tech-note li{font-size:11px;color:#64748b;line-height:1.6}
         .insight{background:var(--ink);color:var(--on-dark);border-radius:10px;padding:14px 16px;font-size:14.5px;line-height:1.85}
         /* 资源池导语：认出你看了什么，并说明「熟词门牌 / 陌生内容」 */
-        .res-anchor{font-size:12px;color:var(--teal);line-height:1.7;margin:9px 0 0;font-weight:600}
+        .res-anchor{font-size:12px;color:var(--teal-ink);line-height:1.7;margin:9px 0 0;font-weight:600}
         /* 关键词分类分支：8 大类树干 → 关键词标签 → 方向/博主 */
         .br-lead{font-size:12.5px;color:var(--muted);line-height:1.8;margin:14px 0 10px}
         .br-tree{margin:0 0 18px;border-left:2px solid #dceae5;padding-left:0}
@@ -1543,7 +1543,7 @@ class MakeReport(Tool):
         .br-tag.kw{border-color:#d7e6e2;background:#f6fbf9;color:#0f766e;font-weight:600}
         .br-tag.new{border-style:dashed;text-decoration:none;cursor:pointer;transition:background .15s,border-color .15s}
         .br-tag.new:hover{background:#eaf7f3;border-color:#a7d8cc;color:#0f766e}
-        .br-tag.new i{font-style:normal;opacity:.7;margin-left:4px;font-size:10.5px;color:var(--teal)}
+        .br-tag.new i{font-style:normal;opacity:.7;margin-left:4px;font-size:10.5px;color:var(--teal-ink)}
         .br-node{position:relative;margin:0 0 9px;padding-left:14px;border-left:2px solid #d9e9e4}
         /* 关键词节点就是资源池里的一张 card：给它个面，3D 倾斜才看得出来。
            类名由页尾动效脚本统一挂 .fx，没挂上（减少动态效果）也不影响版面。 */
@@ -1554,20 +1554,20 @@ class MakeReport(Tool):
         .br-node::before{content:"";position:absolute;left:-2px;top:11px;width:10px;height:1px;background:#c9ded7}
         .br-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--ink)}
         .br-h b{font-size:13px}
-        .br-arrow{font-size:11.5px;color:var(--teal)}
+        .br-arrow{font-size:11.5px;color:var(--teal-ink)}
         .br-rows{margin-top:5px}
         .br-rows .pool-li{padding:5px 0}
         /* 空枝样式已废弃：树枝只画真有内容的关键词节点。
            抖音站内入口保留，与 B 站用的是同一批关键词。 */
         .src-doors{display:inline-flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-        .src-door{font-size:11px;color:var(--teal);text-decoration:none;border:1px dashed var(--line);
+        .src-door{font-size:11px;color:var(--teal-ink);text-decoration:none;border:1px dashed var(--line);
                   padding:2px 8px;border-radius:99em;background:var(--card)}
         .src-door:hover{border-color:#a7d8cc;background:#eaf7f3}
         .res-flat-h{font-size:13px;color:var(--ink);margin:18px 0 8px}
-        .tag{display:inline-block;background:#10b98133;color:var(--mint);font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
+        .tag{display:inline-block;background:#e8f5f0;color:#0f766e;font-size:11.5px;padding:1px 8px;border-radius:99em;margin-right:6px}
         ul.plan{list-style:none;padding:0;margin:0}
         ul.plan li{padding:9px 0 9px 26px;border-bottom:1px solid #f1f5f9;font-size:14.5px;line-height:1.65;position:relative}
-        ul.plan li .step{position:absolute;left:0;top:11px;width:17px;height:17px;border-radius:50%;background:#e6f4ef;color:var(--teal);font-size:11px;font-weight:700;text-align:center;line-height:17px}
+        ul.plan li .step{position:absolute;left:0;top:11px;width:17px;height:17px;border-radius:50%;background:#e6f4ef;color:var(--teal-ink);font-size:11px;font-weight:700;text-align:center;line-height:17px}
         /* 「做什么」是主句，「为什么」是同一条的依据：主句彩色不动，依据降一级灰。
            两句都不加粗、不加引号，避免一条动作被排成三行大字。 */
         ul.plan li .plan-t{font-size:14.5px;line-height:1.65;color:var(--ink)}
@@ -1579,10 +1579,10 @@ class MakeReport(Tool):
         .cl-lead b{color:var(--amber-ink);font-size:17px;font-variant-numeric:tabular-nums;padding:0 2px}
         .cl-card{border:1px solid var(--line-soft);border-radius:11px;padding:13px 15px 12px;margin-bottom:10px;background:var(--surface-2)}
         .cl-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-        .cl-no{flex:none;width:18px;height:18px;border-radius:50%;background:var(--teal);color:var(--card);font-size:11px;font-weight:700;text-align:center;line-height:18px}
+        .cl-no{flex:none;width:18px;height:18px;border-radius:50%;background:var(--teal-ink);color:#fff;font-size:11px;font-weight:700;text-align:center;line-height:18px}
         .cl-name{font-size:15.5px;color:var(--ink)}
-        .cl-n{font-size:12.5px;color:var(--teal);font-weight:700;font-variant-numeric:tabular-nums}
-        .cl-d{font-size:11.5px;color:#8a94a3}
+        .cl-n{font-size:12.5px;color:var(--teal-ink);font-weight:700;font-variant-numeric:tabular-nums}
+        .cl-d{font-size:11.5px;color:#64748b}
         .cl-t{list-style:none;margin:8px 0 0;padding:0}
         .cl-t li{font-size:13px;color:var(--body);line-height:1.75;padding:2px 0 2px 11px;position:relative}
         .cl-t li::before{content:"";position:absolute;left:0;top:12px;width:4px;height:4px;border-radius:50%;background:#cbd5e1}
@@ -1595,13 +1595,13 @@ class MakeReport(Tool):
         .slot-h{font-size:12px;color:var(--muted-2);margin-bottom:6px}
         .sl-row{display:flex;align-items:baseline;gap:10px;font-size:13px;color:var(--body);padding:3px 0;font-variant-numeric:tabular-nums}
         .sl-name{min-width:92px;color:var(--ink)}
-        .sl-n{min-width:52px;font-weight:700;color:var(--teal)}
+        .sl-n{min-width:52px;font-weight:700;color:var(--teal-ink)}
         .sl-c{color:var(--muted-2)}
         /* 簇卡详情页：卡上 3 条认方向，点开看全部（纯 CSS :target，不依赖脚本） */
         a.cl-card{display:block;text-decoration:none;color:inherit}
         .cl-card.cl-open{cursor:pointer;transition:border-color .18s,box-shadow .18s}
         .cl-card.cl-open:hover{border-color:var(--teal);box-shadow:0 6px 18px rgba(15,143,126,.10)}
-        .cl-more{margin-top:9px;font-size:11.5px;color:var(--teal);font-weight:600;letter-spacing:.3px}
+        .cl-more{margin-top:9px;font-size:11.5px;color:var(--teal-ink);font-weight:600;letter-spacing:.3px}
         .cl-modal{display:none;position:fixed;inset:0;z-index:60;
           align-items:center;justify-content:center;padding:18px}
         .cl-modal:target{display:flex}
@@ -1628,36 +1628,36 @@ class MakeReport(Tool):
         /* 开头那一句：整份报告只有这一句必须让人停下来 */
         .cocoon-line{margin:2px 0 18px;padding:15px 18px;border-radius:12px;
           background:linear-gradient(135deg,var(--ink),var(--ink-2));color:var(--on-dark)}
-        .cl-cap{font-size:11px;letter-spacing:.6px;color:var(--faint);margin-bottom:6px}
+        .cl-cap{font-size:11px;letter-spacing:.6px;color:var(--faint-dark);margin-bottom:6px}
         .cl-big{font-size:16.5px;line-height:1.6;color:#f1f5f9;font-weight:600}
         .cl-big b{color:var(--mint);font-variant-numeric:tabular-nums}
-        .cl-sub{margin-top:7px;font-size:12px;color:var(--faint);line-height:1.7}
+        .cl-sub{margin-top:7px;font-size:12px;color:var(--faint-dark);line-height:1.7}
         /* 旧内容层样式（cat_samples 仍在 Word 与前端里用） */
         .ev-lead{font-size:13px;color:var(--muted);margin:2px 0 10px}
         .ev-row{display:flex;align-items:baseline;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line-soft);font-size:13.5px}
         .ev-cat{font-weight:700;color:var(--ink);min-width:52px}
-        .ev-pct{font-variant-numeric:tabular-nums;color:var(--teal);font-weight:700;min-width:42px}
+        .ev-pct{font-variant-numeric:tabular-nums;color:var(--teal-ink);font-weight:700;min-width:42px}
         .ev-t{color:var(--muted);line-height:1.45}
         .ev-list{margin:12px 0 4px;padding-left:18px}
         .ev-list li{font-size:13.5px;color:var(--body);line-height:1.9}
         .ev-kw-label{font-size:12px;color:var(--muted-2);margin:14px 0 6px}
         .chips{display:flex;flex-wrap:wrap;gap:6px}
-        .chip{font-size:12px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:3px 10px}
+        .chip{font-size:12px;color:var(--teal-ink);background:#e8f5f0;border-radius:99em;padding:3px 10px}
         /* 茧型卡 */
         .cocoon{background:var(--ink);border-radius:12px;padding:18px 20px 6px;color:var(--on-dark)}
-        .cocoon-type{font-size:13px;color:var(--faint);margin-bottom:4px}
+        .cocoon-type{font-size:13px;color:var(--faint-dark);margin-bottom:4px}
         .cocoon-type b{display:inline-block;font-size:21px;color:var(--mint);letter-spacing:.5px;margin-left:2px}
         .diag-row{padding:12px 0;border-top:1px solid var(--ink-2)}
-        .diag-k{font-size:11.5px;color:var(--faint);margin-bottom:4px}
+        .diag-k{font-size:11.5px;color:var(--faint-dark);margin-bottom:4px}
         .diag-v{font-size:14.5px;line-height:1.85;color:var(--on-dark)}
         /* 检查点与方法 */
         .check{margin-top:14px;padding:12px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px}
         .check b{font-size:12px;color:#92400e}
         .check p{margin:4px 0 0;font-size:14px;color:#78350f;line-height:1.7}
         .method{margin-top:14px;padding:14px 16px;background:#f6f9f7;border:1px solid var(--line-soft);border-radius:10px}
-        .method-h{font-size:12.5px;color:var(--teal);font-weight:700;margin-bottom:8px}
+        .method-h{font-size:12.5px;color:var(--teal-ink);font-weight:700;margin-bottom:8px}
         .method-i{display:flex;gap:8px;font-size:14px;color:var(--body-strong);line-height:1.75;padding:4px 0}
-        .method-i span{flex:none;width:16px;height:16px;border-radius:50%;background:var(--teal);color:var(--card);font-size:10.5px;text-align:center;line-height:16px;margin-top:5px}
+        .method-i span{flex:none;width:16px;height:16px;border-radius:50%;background:var(--teal-ink);color:#fff;font-size:10.5px;text-align:center;line-height:16px;margin-top:5px}
         .favbox{margin-top:14px;padding:16px 18px;background:#fdfaf4;border:1px solid #ecdfc9;border-radius:10px}
         .fav-h{font-size:12.5px;color:#996a12;font-weight:700;margin-bottom:8px}
         .fav-lead{font-size:13px;color:var(--body);line-height:1.75;margin:0 0 8px}
@@ -1670,7 +1670,7 @@ class MakeReport(Tool):
            所有前景色都按浅底写，避免深色主题下看不清。 */
         .bm{margin:14px 0 18px;padding:14px 16px;border:1px solid var(--line-soft);
             border-left:3px solid var(--teal);border-radius:0 10px 10px 0;background:var(--surface-2)}
-        .bm-cap{font-size:12px;font-weight:700;color:var(--teal);letter-spacing:.04em;margin-bottom:10px}
+        .bm-cap{font-size:12px;font-weight:700;color:var(--teal-ink);letter-spacing:.04em;margin-bottom:10px}
         .bm-nums{display:flex;gap:22px;flex-wrap:wrap;margin-bottom:12px}
         .bm-num{display:flex;flex-direction:column;gap:2px}
         .bm-num b{font-size:19px;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.1}
@@ -1683,7 +1683,7 @@ class MakeReport(Tool):
         .bm-n{flex:none;width:82px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
         .bm-blank{flex:none;width:82px;text-align:right;color:#b45309;font-weight:600}
         .bm-line{font-size:12.5px;color:var(--ink);line-height:1.8;margin:10px 0 0}
-        .bm-line b,.bm-tail b{color:var(--teal)}
+        .bm-line b,.bm-tail b{color:var(--teal-ink)}
         .bm-tail{font-size:11.5px;color:var(--muted);line-height:1.7;margin:6px 0 0}
         .bm-foot{font-size:10.5px;color:var(--faint);line-height:1.65;margin:9px 0 0;
                  padding-top:8px;border-top:1px dashed var(--line-soft)}
@@ -1708,11 +1708,11 @@ class MakeReport(Tool):
                  border-radius:99em;white-space:nowrap}
         .z-badge.z-outside{background:#ffedd5;color:#9a3412;border:1px solid #fed7aa}
         .z-badge.z-edge{background:#dbeafe;color:#1d4ed8;border:1px solid #bfdbfe}
-        .z-badge.z-inside{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
-        .z-badge.z-unknown{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
+        .z-badge.z-inside{background:#f1f5f9;color:#526071;border:1px solid #e2e8f0}
+        .z-badge.z-unknown{background:#f1f5f9;color:#526071;border:1px solid #e2e8f0}
         .br-tag.z-outside{background:#ffedd5;color:#9a3412;border-color:#fed7aa}
         .br-tag.z-edge{background:#dbeafe;color:#1d4ed8;border-color:#bfdbfe}
-        .br-tag.z-inside{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+        .br-tag.z-inside{background:#f1f5f9;color:#526071;border-color:#e2e8f0}
         .br-why{font-size:10.5px;color:var(--muted);line-height:1.65;margin:2px 0 6px}
         .br-cold{color:#b45309;font-weight:600}
         .br-warm{color:var(--muted)}
@@ -1730,25 +1730,25 @@ class MakeReport(Tool):
                  background:var(--surface-2);border-radius:0 8px 8px 0;
                  font-size:12px;color:var(--body-strong);line-height:1.75}
         .res-src b{color:var(--ink)}
-        .res-src-b{font-size:10.5px;font-weight:700;color:var(--teal);letter-spacing:.06em;margin-right:8px}
+        .res-src-b{font-size:10.5px;font-weight:700;color:var(--teal-ink);letter-spacing:.06em;margin-right:8px}
         .res-src-sub{display:block;margin-top:4px;font-size:11px;color:var(--muted);line-height:1.7}
         .res-src-slim{margin:-4px 0 12px;font-size:11px;color:var(--muted);line-height:1.7}
         .res-card{border:1px solid var(--line-soft);border-radius:10px;padding:13px 15px;background:var(--surface-2)}
         .res-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-        .res-tag{font-size:11px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:2px 9px}
+        .res-tag{font-size:11px;color:var(--teal-ink);background:#e8f5f0;border-radius:99em;padding:2px 9px}
         .res-who{font-size:15.5px;color:var(--ink)}
-        .res-fans{font-size:11px;color:var(--teal);background:#e8f5f0;border-radius:99em;padding:1px 8px}
-        .res-space{font-size:11.5px;color:var(--teal);text-decoration:none;border-bottom:1px dashed #9fd6c7}
+        .res-fans{font-size:11px;color:var(--teal-ink);background:#e8f5f0;border-radius:99em;padding:1px 8px}
+        .res-space{font-size:11.5px;color:var(--teal-ink);text-decoration:none;border-bottom:1px dashed #9fd6c7}
         .res-plat{font-size:11px;color:var(--faint)}
         .res-why{font-size:12.5px;color:var(--muted);line-height:1.7;margin:8px 0 0}
         .res-v{display:block;text-decoration:none;background:var(--card);border:1px solid var(--line-soft);border-radius:8px;padding:9px 11px;margin-top:9px}
         .res-v:hover{border-color:var(--teal)}
         .res-vt{display:block;font-size:13.5px;color:var(--ink);line-height:1.5;padding-right:44px}
-        .res-meta{display:block;font-size:11.5px;color:var(--teal);margin-top:4px;font-variant-numeric:tabular-nums}
+        .res-meta{display:block;font-size:11.5px;color:var(--teal-ink);margin-top:4px;font-variant-numeric:tabular-nums}
         .res-open{float:right;font-size:11px;color:var(--faint)}
         .res-note{font-size:11.5px;color:var(--muted-2);margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-soft);line-height:1.75}
         .res-alt{font-size:12px;color:var(--muted);line-height:1.95;margin:14px 0 0}
-        .res-alt-a{color:var(--teal);text-decoration:none;border-bottom:1px dashed #9fd6c7}
+        .res-alt-a{color:var(--teal-ink);text-decoration:none;border-bottom:1px dashed #9fd6c7}
         /* 资源池：按词分栏的紧凑列表，一眼扫得完 */
         .pool-g{margin-bottom:15px}
         /* ── 卡片动效：3D 倾斜透视 + 松手 spring 回正 ──
@@ -1766,14 +1766,14 @@ class MakeReport(Tool):
           border-bottom:1px dashed #f1f5f9;font-size:12.5px}
         .pool-who{color:var(--ink);font-weight:600;text-decoration:none;flex:none;min-width:96px;max-width:130px;
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .pool-who:hover{color:var(--teal)}
-        .pool-m{color:var(--teal);font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
+        .pool-who:hover{color:var(--teal-ink)}
+        .pool-m{color:var(--teal-ink);font-size:10.5px;flex:none;font-variant-numeric:tabular-nums}
         /* 资源反馈：两个小按钮，不抢标题视觉；离线打开报告时自动隐藏 */
         .fb{display:inline-flex;gap:3px;flex:none;margin-left:auto}
         .fb button{font:inherit;font-size:10px;line-height:1;color:var(--muted,#7a8699);
           background:#fff;border:1px solid var(--line,#e5e7eb);border-radius:9px;
           padding:3px 6px;cursor:pointer}
-        .fb button:hover{border-color:var(--teal);color:var(--teal)}
+        .fb button:hover{border-color:var(--teal);color:var(--teal-ink)}
         .fb button.on{background:var(--teal,#0d9488);border-color:var(--teal);color:#fff}
         .pool-li.fb-down{opacity:.5}
         .seed-tag{font-size:9.5px;line-height:1.5;padding:0 5px;border-radius:4px;
@@ -1795,14 +1795,14 @@ class MakeReport(Tool):
            连同 .dy-h / .dy-pool 版面一起废弃，不再把不同词的结果混在一起。 */
         .pool-t{color:var(--muted);text-decoration:none;font-size:12px;overflow:hidden;
           text-overflow:ellipsis;white-space:nowrap}
-        .pool-t:hover{color:var(--teal)}
+        .pool-t:hover{color:var(--teal-ink)}
         /* 当下热点：全站热门榜，横排标签，一眼扫完 */
         .hot{display:flex;flex-direction:column;gap:6px}
         .hot-li{display:flex;align-items:baseline;gap:9px;padding:7px 10px;text-decoration:none;
           border:1px solid #f1f5f9;border-radius:8px;background:var(--surface);transition:background .15s}
         .hot-li:hover{background:#ecfdf5}
         .hot-rank{flex:none;min-width:20px;text-align:center;font-weight:800;font-size:13px;
-          color:var(--teal);font-variant-numeric:tabular-nums}
+          color:var(--teal-ink);font-variant-numeric:tabular-nums}
         .hot-t{color:var(--ink);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         .hot-m{flex:none;color:var(--faint);font-size:10.5px;font-variant-numeric:tabular-nums}
         .hot-rel{border-color:#0f8f7e55;background:#ecfdf5}
@@ -1810,7 +1810,7 @@ class MakeReport(Tool):
         .hot-break{border-color:#0f8f7e55;background:#ecfdf5}
         .hot-break .hot-t{color:#065f46;font-weight:600}
         .hot-seen{background:var(--surface)}
-        .hot-why{flex:none;color:var(--teal);font-size:10.5px;max-width:150px;
+        .hot-why{flex:none;color:var(--teal-ink);font-size:10.5px;max-width:150px;
           overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
         /* ── P0：Hero 头部 / 线性图标 / 报告头操作 ── */
         .ico{vertical-align:-2px;flex:none;display:inline-block}
@@ -1841,26 +1841,26 @@ class MakeReport(Tool):
         .viz-card{border:1px solid var(--line);border-radius:var(--r);background:var(--surface-2);
           padding:11px 12px;break-inside:avoid;page-break-inside:avoid}
         .viz-h{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--ink)}
-        .viz-h .ico{color:var(--teal)}
+        .viz-h .ico{color:var(--teal-ink)}
         .viz-svg{margin:6px 0 4px}
         .viz-cap{font-size:11.5px;line-height:1.7;color:var(--body);overflow-wrap:anywhere}
         .viz-src{font-size:10px;color:var(--faint);margin-top:6px;border-top:1px dashed var(--line);padding-top:5px}
         /* ── 时效性：近半年上新块 ── */
         .res-age{font-size:10px;border-radius:99em;padding:1px 7px;font-weight:600}
-        .res-age.new{background:#e8f5f0;color:var(--teal)}
+        .res-age.new{background:#e8f5f0;color:var(--teal-ink)}
         .res-age.old{background:var(--surface);color:var(--faint);border:1px solid var(--line)}
         .res-time{margin-top:6px;font-size:12px;color:var(--muted-2);background:var(--surface);
           border-radius:8px;padding:8px 11px;line-height:1.7}
         .fresh-box{margin:18px 0 4px;padding:14px 16px;border:1px solid var(--line);
           border-left:3px solid var(--teal);border-radius:var(--r);background:var(--surface-2)}
         .fresh-h{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:var(--ink)}
-        .fresh-h .ico{color:var(--teal)}
+        .fresh-h .ico{color:var(--teal-ink)}
         .fresh-lead{font-size:12.5px;color:var(--muted);line-height:1.75;margin:7px 0 10px}
         .fresh-list{display:flex;flex-direction:column;gap:5px}
         .fresh-li{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 9px;padding:7px 10px;
           text-decoration:none;border:1px solid var(--line-soft);border-radius:8px;background:var(--card)}
         .fresh-li:hover{border-color:var(--teal);background:#ecfdf5}
-        .fresh-age{flex:none;min-width:62px;font-size:11px;font-weight:700;color:var(--teal);
+        .fresh-age{flex:none;min-width:62px;font-size:11px;font-weight:700;color:var(--teal-ink);
           font-variant-numeric:tabular-nums}
         .fresh-t{flex:1;min-width:0;color:var(--ink);font-size:12.5px;overflow-wrap:anywhere}
         .fresh-m{flex:1 1 100%;color:var(--faint);font-size:10.5px;overflow-wrap:anywhere}
@@ -1925,7 +1925,9 @@ class MakeReport(Tool):
         .sheet>.hero,.hero{border-radius:var(--r-xl);box-shadow:var(--shadow-3);
                            padding:var(--sp-6) var(--sp-6)}
         .hero-kicker{font-size:var(--fs-label);letter-spacing:1.4px;text-transform:uppercase}
-        .hero h1{font-size:var(--fs-hero);line-height:var(--lh-tight);letter-spacing:-.01em}
+        /* 封面是深色渐变底，标题必须继承浅色；否则被上面的 h1{color:var(--ink)}
+           覆盖成近黑字压深蓝底，完全看不见（用户实测反馈）。 */
+        .hero h1{color:var(--on-dark-2);font-size:var(--fs-hero);line-height:var(--lh-tight);letter-spacing:-.01em}
         .hero-fact{font-size:var(--fs-lead)}
         .hero-score{font-size:52px;letter-spacing:-.02em;text-shadow:0 2px 12px rgba(110,231,183,.25)}
         /* ③ 主次分明：英雄区(核心结论)最重，"其他说明/技术注"保持克制 */
@@ -2018,8 +2020,8 @@ class MakeReport(Tool):
 <h4>二、你的五个健康分</h4>
 <table>{rows}</table>
 <p style="font-size:12.5px;color:var(--muted);margin-top:8px">品类分布：{_esc(dist_str)}</p>
-<p style="font-size:12.5px;color:var(--muted);margin-top:4px">结论：<b style="color:{"var(--green)" if is_good else "var(--amber)"}">{grade}</b>（{score} 分 / 100）</p>
-<p style="font-size:12.5px;color:{"var(--amber)" if worst < 0.35 else "var(--muted)"};margin-top:4px">最拖后腿的一项：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　先补这一项' if worst < 0.35 else ''}</p>
+<p style="font-size:12.5px;color:var(--muted);margin-top:4px">结论：<b style="color:{"var(--green)" if is_good else "var(--amber-ink)"}">{grade}</b>（{score} 分 / 100）</p>
+<p style="font-size:12.5px;color:{"var(--amber-ink)" if worst < 0.35 else "var(--muted)"};margin-top:4px">最拖后腿的一项：<b>{DIMS[worst_i]} {round(worst*100)}%</b>{'　先补这一项' if worst < 0.35 else ''}</p>
 <p class="src">{_esc(src_line)}</p>
 {viz_html}
 
@@ -2080,7 +2082,7 @@ def _dialog_map_html(lines, asks=None, hits=None, plan=None, pool=None):
             f'<div style="display:flex;gap:10px;padding:6px 0;'
             f'border-bottom:1px solid rgba(120,130,150,.12)">'
             f'<span style="flex:0 0 20px;height:20px;border-radius:50%;'
-            f'background:var(--teal);color:#fff;font-size:11px;line-height:20px;'
+            f'background:var(--teal-ink);color:#fff;font-size:11px;line-height:20px;'
             f'text-align:center;font-weight:700">{i}</span>'
             f'<div style="flex:1;min-width:0">'
             f'<div style="font-size:12.5px;color:var(--ink)">{_esc(line)}</div>'

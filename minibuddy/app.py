@@ -921,6 +921,8 @@ def api_key_info():
                            or ("自定义服务商" if llm_provider() == "custom" else "未知")),
         "base_url": llm_base_url(),
         "model": llm_model(),
+        "role_models": dict(zip(
+            ("detect", "chat", "aux", "scout", "reviewer"), role_models())),
     })
 
 
@@ -1124,7 +1126,7 @@ def build_llm(model=None):
 
 
 # ---------------------------------------------------------------------------
-# 多模型协作：一把 key，三个角色各用各的模型。
+# 多模型协作：一把 key，多个角色各用各的模型。
 # 实测（2026-11-18）DeepSeek 官方 key 可用 ID：
 #   deepseek-chat（非推理，快） / deepseek-flash / deepseek-v4-pro / deepseek-reasoner
 # 分工理由：
@@ -1136,6 +1138,41 @@ def build_llm(model=None):
 # ---------------------------------------------------------------------------
 ROLE_SCOUT_MODEL = (os.getenv("ROLE_SCOUT_MODEL") or "deepseek-flash").strip()
 ROLE_REVIEWER_MODEL = (os.getenv("ROLE_REVIEWER_MODEL") or "deepseek-v4-pro").strip()
+# 【2026-12-02 超时根因】主循环用 v4-pro 做决策/回答（聪明），但 search_resources
+# 等工具内部还要连着调 4~6 次排序/热点/方案，v4-pro 长提示词会 40s 超时。
+# 这些「工具内部二次加工」统一走 flash（实测 0.7s），不再拖挂整条流水线。
+AUX_LLM_MODEL = (os.getenv("AUX_LLM_MODEL") or "deepseek-flash").strip()
+# 主循环分两种：检测/出报告走快而稳的 chat（最多 10 步工具调用，用推理模型会超时），
+# 纯聊天/报告追问走 v4-pro（回答更聪明，但只调一两次）。这样「检测不出来」和
+# 「答案不够聪明」不会互相拖累。可用环境变量覆盖。
+DETECT_LLM_MODEL = (os.getenv("DETECT_LLM_MODEL") or "deepseek-chat").strip()
+CHAT_LLM_MODEL = (os.getenv("CHAT_LLM_MODEL") or "deepseek-v4-pro").strip()
+
+
+def role_models():
+    """按当前服务商解析各角色模型（检测 / 对话 / 辅助 / 侦察 / 评审）。
+
+    第三方网关（北邮 myai.bupt.edu.cn 等）的 key 通常有模型白名单：实测该校 key
+    只允许 deepseek-v4-flash、qwen3.8-27b 等，代码却去调 deepseek-chat → 403
+    key_model_access_denied。这类服务商一律使用用户激活时选定的模型，
+    五个角色共用，避免任何跨模型调用；只有官方 DeepSeek 才启用上面的分流。
+    """
+    configured = (llm_model() or "").strip() or "deepseek-chat"
+    base = (llm_base_url() or "").lower()
+    if "api.deepseek.com" not in base:
+        # 北邮网关的 deepseek-v4-flash 是推理模型：实测主循环 10 分钟才到第 3 步，
+        # 做辅助模型时单次画像/资源排序又要 100~240s，整条流水线拖到超时。
+        # qwen3.8-27b 同在 key 白名单、非推理、工具调用已实测可用，
+        # 这类网关五个角色统一用它，白名单外的模型一律不碰（避免 403）。
+        stable = "qwen3.8-27b" if configured in ("deepseek-v4-flash", "qwen3.8-27b") else configured
+        return stable, stable, stable, stable, stable
+    return (
+        (os.getenv("DETECT_LLM_MODEL") or "deepseek-chat").strip() or configured,
+        (os.getenv("CHAT_LLM_MODEL") or "deepseek-v4-pro").strip() or configured,
+        (os.getenv("AUX_LLM_MODEL") or "deepseek-flash").strip() or configured,
+        (os.getenv("ROLE_SCOUT_MODEL") or "deepseek-flash").strip() or configured,
+        (os.getenv("ROLE_REVIEWER_MODEL") or "deepseek-v4-pro").strip() or configured,
+    )
 
 
 def build_role_llm(role_model, fallback):
@@ -1525,7 +1562,7 @@ def _explicit_collect_platform(text):
 
 
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
-              session_id="default", report_id="", uid=""):
+              session_id="default", report_id="", uid="", force_report=False):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
@@ -1583,10 +1620,35 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
             range_note = note or f"最近 {days} 天（全部 {total} 条都在范围内）"
             if note:
                 q.put(("agent", {"message": f"按你选的范围筛选：{note}。"}))
-    llm = build_llm()
+    # 每次任务重新解析模型：用户可能在界面上换了 key / 服务商 / 模型，
+    # 不需要重启也能生效。第三方网关统一用激活时选定的模型，避开白名单 403。
+    (DETECT_LLM_MODEL, CHAT_LLM_MODEL, AUX_LLM_MODEL,
+     ROLE_SCOUT_MODEL, ROLE_REVIEWER_MODEL) = role_models()
+    main_model = CHAT_LLM_MODEL if not force_report else DETECT_LLM_MODEL
+    llm = build_llm(model=main_model)
+    print(f"[模型] 主循环={main_model}（{'检测' if force_report else '对话'}）辅助={AUX_LLM_MODEL}")
+    # 工具内部二次加工（资源排序/热点判断/破茧方案/画像）走快模型，主循环仍用强模型。
+    # 建不出来就退回主模型，绝不因为辅助模型挂了而让整次检测失败。
+    try:
+        aux_llm = build_llm(model=AUX_LLM_MODEL)
+    except Exception as e:
+        print(f"[模型] 辅助模型 {AUX_LLM_MODEL} 初始化失败，退回主模型：{type(e).__name__}: {e}")
+        aux_llm = llm
+    # 【提速】工具内部二次加工（资源排序/热点/方案/画像）都有规则兜底，
+    # 不值得为一次排序干等。第三方网关上一次检测实测有 4 次加工（画像/排序/方案×2）
+    # 各自撞满 30s 才降级，光等超时就 2 分钟。压到 12s、不重试：慢网关模型多半
+    # 来不及回，早点走规则，报告内容照样完整（规则版是设计好的正式兜底）。
+    # 主循环仍保留 240s；官方 DeepSeek key 不受影响。
+    if aux_llm is not llm and "api.deepseek.com" not in (llm_base_url() or "").lower():
+        aux_llm.timeout = min(aux_llm.timeout, 12.0)
+        try:
+            aux_llm.client.max_retries = 0
+        except Exception:
+            pass
+        print("[模型] 第三方网关：辅助加工 12s 超时即走规则，避免干等拖慢检测")
     # box 让采集回调在「工具装配完之后」还能把新数据路径回灌给读数据的工具
     box = {"tools": {}}
-    tools = build_tools(llm, default_path=path,
+    tools = build_tools(aux_llm, default_path=path,
                         collector=_make_agent_collector(box, session_id),
                         douyin_collector=_make_agent_douyin_collector(box, session_id),
                         session_id=session_id)
@@ -1666,9 +1728,22 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
     else:
         task_text = base_task
 
+    # 【慢网关快速通道判定】第三方网关上，主循环 10 步每步一次 LLM 决策会慢到
+    # 10 分钟；检测报告的流水线是确定的，不必逐步问模型。只在四条件同时满足时启用：
+    # ① 第三方网关（非官方 DeepSeek）② 明确要报告 ③ 数据已就绪 ④ 非报告追问。
+    # 闲聊/追问/需先采集仍走原主循环，保持模型自由决策。
+    _is_third_party = "api.deepseek.com" not in (llm_base_url() or "").lower()
+    _fast_track = (_is_third_party and bool(force_report)
+                   and not need_collect and not followup)
+
     # 【规划】先调 planner 生成步骤概览，作为第一条步骤推给前端（仅展示，不锁定执行顺序）
+    # 快速通道下 planner 也要一次 LLM 调用（慢网关上几十秒），直接用固定概览跳过。
     try:
-        overview = plan(llm, task_text, identity_full)
+        if _fast_track:
+            overview = ["读取记录", "计算五维指标", "心理画像推断",
+                        "破壁资源检索", "生成雷达图", "组装报告"]
+        else:
+            overview = plan(llm, task_text, identity_full)
         q.put(("step_end", {
             "index": -1, "tool": "planner",
             "args": _brief_args({"task": base_task}),
@@ -1783,27 +1858,36 @@ def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
             LAST_RUN["summary"] = (summary or "")[:300]
         session_store.save(chat_contexts, LAST_RUN)
 
-    try:
-        result =         loop_run(
-            task=task_text, identity=identity_full,
-            llm=llm, executor=exe, on_step=on_step, on_done=on_done,
-            dialog=dialog, asks=asks, history=session_history,
-            report_ctx=report_ctx, followup=followup,
-            on_confirm=lambda msg: _ask_confirm(
-                msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
-            ),
-            on_retry=lambda step, tool, args, msg, attempt, phase: q.put(("retry", {
-                "index": step, "tool": tool, "args": _brief_args(args),
-                "message": msg, "attempt": attempt, "phase": phase,
-            })),
-            on_review=lambda verdict: q.put(("review", verdict)),
-            on_role=lambda role, phase, payload: q.put(("role", {
-                "role": role, "phase": phase, **payload,
-            })),
-            # 多模型协作：一把 key、三个模型。造不出来会自动退回主 llm（见 build_role_llm）。
-            scout_llm=build_role_llm(ROLE_SCOUT_MODEL, llm),
-            reviewer_llm=build_role_llm(ROLE_REVIEWER_MODEL, llm),
+    def _confirm(msg):
+        return _ask_confirm(
+            msg, notify=lambda cid, m: q.put(("confirm", {"id": cid, "message": m}))
         )
+
+    try:
+        if _fast_track:
+            print("[提速] 慢网关快速通道：固定 6 步出报告，跳过逐次 LLM 决策")
+            result = _run_fast_track(path, identity_full, tools, exe,
+                                     on_step, on_done, _confirm, asks, dialog, task_id)
+        else:
+            result = loop_run(
+                task=task_text, identity=identity_full,
+                llm=llm, executor=exe, on_step=on_step, on_done=on_done,
+                dialog=dialog, asks=asks, history=session_history,
+                report_ctx=report_ctx, followup=followup,
+                on_confirm=_confirm,
+                on_retry=lambda step, tool, args, msg, attempt, phase: q.put(("retry", {
+                    "index": step, "tool": tool, "args": _brief_args(args),
+                    "message": msg, "attempt": attempt, "phase": phase,
+                })),
+                on_review=lambda verdict: q.put(("review", verdict)),
+                on_role=lambda role, phase, payload: q.put(("role", {
+                    "role": role, "phase": phase, **payload,
+                })),
+                # 多模型协作：一把 key、三个模型。造不出来会自动退回主 llm（见 build_role_llm）。
+                scout_llm=build_role_llm(ROLE_SCOUT_MODEL, llm),
+                reviewer_llm=build_role_llm(ROLE_REVIEWER_MODEL, llm),
+                force_report=force_report,
+            )
         # 致命错误（数据不可用/步数用尽）→ 当作失败；对话类任务正常结束
         if result.get("fatal"):
             q.put(("failed", {"message": result.get("summary") or "任务未完成"}))
@@ -1908,6 +1992,70 @@ def _run_mock_sequential(path, identity, tools, q, task_id="mock", asks=None, di
     q.put(("done", {"summary": "MOCK 模式完成", "steps": len(steps), "report_id": report_id}))
 
 
+def _run_fast_track(path, identity, tools, exe, on_step, on_done, on_confirm,
+                    asks, dialog, task_id):
+    """慢速第三方网关（如学校/北邮 API）检测专用快速通道。
+
+    背景：主循环固定跑 10 步、每步都让主模型决策一次，慢网关上每步 100~200s，
+    整份报告要 10 分钟。检测报告的流水线本身是确定的（读记录→算指标→画像→
+    资源→雷达图→报告），不需要逐步问模型「下一步做什么」。
+
+    这条通道固定顺序执行 6 步，跳过 planner 和 10 次决策，但：
+      - 仍走 Executor.run，保留 dialog/asks/pool/hot/fresh 等确定性兜底；
+      - 工具内部的 aux_llm 加工仍有 30s 超时降级（quality 与速度平衡）；
+      - on_step / on_done 完全复用 run_agent 的闭包 —— 产物卡、会话归属、
+        chat_contexts、done 事件行为与主循环一致，前端无需任何改动。
+
+    只在「明确要报告 + 数据已就绪 + 非追问 + 第三方网关」时启用；
+    闲聊/追问/需先采集的场景仍走原主循环，保持模型自由决策。
+    """
+    import time as _t
+    metrics = {}
+    psych = ""
+    resources, plan, method = [], [], []
+    check = ""
+    pipeline = ["read_records", "compute_metrics", "profile_psych",
+                "search_resources", "make_chart", "make_report"]
+    for i, name in enumerate(pipeline):
+        if name == "read_records":
+            args = {"path": path}
+        elif name == "compute_metrics":
+            args = {"path": path}
+        elif name == "profile_psych":
+            args = {"metrics": metrics, "identity": identity, "path": path}
+        elif name == "search_resources":
+            args = {"metrics": metrics, "identity": identity, "path": path}
+        elif name == "make_chart":
+            args = {"metrics": metrics}
+        else:  # make_report
+            # Executor 会自动补 dialog/asks/pool/hot/fresh/question_hits；
+            # 这里只补它不持有的画像/资源/方案字段（与主循环 make_report 参数一致）。
+            args = {"metrics": metrics, "psych": psych, "resources": resources,
+                    "plan": plan, "check": check, "method": method,
+                    "identity": identity, "path": path, "task_id": task_id}
+        t0 = _t.time()
+        result = exe.run(name, args, on_confirm=on_confirm)
+        duration_ms = int((_t.time() - t0) * 1000)
+        if result.get("ok"):
+            d = result.get("data") or {}
+            if name == "compute_metrics":
+                metrics = d
+            elif name == "profile_psych":
+                psych = d.get("psych", "")
+            elif name == "search_resources":
+                resources = d.get("resources") or []
+                plan = d.get("plan") or []
+                check = d.get("check", "")
+                method = d.get("method") or []
+        on_step(i, name, args, result, duration_ms)
+        if result.get("fatal"):
+            return {"ok": False, "fatal": True,
+                    "summary": result.get("summary") or "数据不可用，任务终止",
+                    "steps": i + 1, "context": []}
+    on_done("检测报告已生成", len(pipeline))
+    return {"ok": True, "summary": "检测报告已生成", "steps": len(pipeline), "context": []}
+
+
 @app.route("/api/task", methods=["POST"])
 def create_task():
     data = request.get_json(force=True)
@@ -1953,6 +2101,10 @@ def create_task():
     # 【报告追问】前端带上当前报告的 rid：后端据此取出那份报告的真实内容注入主循环，
     # 让用户「问我这份报告」能被答上来，而不是被当成新检测重跑一遍。
     report_id = str(data.get("report_id") or "")
+    # 【强制出报告】手动模式点「开始检测」、或用户明确要报告时置位。
+    # 这类任务文本常是自述短语，不含"检测/报告"关键词，不显式置位会被主循环
+    # 当闲聊用一句话打发 —— 用户看到的就是「切手动挡只出文字、没有报告」。
+    force_report = bool(data.get("force_report"))
     # 【使用者归属】前端下拉选中的 uid；没带（老前端 / 脚本直调）就用当前 active。
     with _USERS_LOCK:
         _ud = _load_users()
@@ -1966,7 +2118,8 @@ def create_task():
         pass
     threading.Thread(target=run_agent,
                      args=(task_id, task, identity, sample, q, days,
-                           data.get("dialog") or [], sid, report_id, _uid), daemon=True).start()
+                           data.get("dialog") or [], sid, report_id, _uid, force_report),
+                     daemon=True).start()
     return jsonify({"task_id": task_id})
 
 

@@ -27,11 +27,27 @@ class LLM:
                 OpenAI = _openai_class()
             except ImportError:
                 raise RuntimeError("openai 包未安装，请 pip install openai 或启用 MOCK_MODE")
+            # 推理/增强模型（v4-pro、reasoner）长提示词会超过 40s；普通模型保持 40s
+            # 快速失败。第三方网关（北邮等）链路更长、排队更久，统一放宽到 240s，
+            # 否则长提示词会在 90s 处直接把整次检测打断。可用 LLM_TIMEOUT 覆盖。
+            resolved_base = (base_url or os.getenv("LLM_BASE_URL")
+                             or os.getenv("DEEPSEEK_BASE_URL")
+                             or "https://api.deepseek.com").rstrip("/")
+            third_party = "api.deepseek.com" not in resolved_base
+            if third_party:
+                default_timeout = 240.0
+            else:
+                default_timeout = 90.0 if ("v4" in self.model or "reasoner" in self.model) else 40.0
+            try:
+                timeout = float(os.getenv("LLM_TIMEOUT") or default_timeout)
+            except (TypeError, ValueError):
+                timeout = default_timeout
+            self.timeout = timeout
             self.client = OpenAI(
                 api_key=api_key or os.getenv("DEEPSEEK_API_KEY"),
-                base_url=base_url or os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-                timeout=40.0,   # 关键：SDK 默认 600 秒，模型慢/网络挂起时会无限卡住
-                max_retries=1,  # 关键：SDK 默认自动重试 2 次，429 限流时会反复退避等待
+                base_url=resolved_base,
+                timeout=timeout,  # SDK 默认 600 秒，模型慢/网络挂起时会无限卡住
+                max_retries=1,    # SDK 默认自动重试 2 次，429 限流时会反复退避等待
             )
         self._mock_steps = iter([])
 
@@ -39,8 +55,11 @@ class LLM:
         """返回 dict: {content: str, tool_call: {name, args} | None}."""
         if self.mock:
             return self._mock_next()
+        # 用实例级 timeout（而非 client 默认值）：辅助模型能在网关慢时设成 30s
+        # 快速降级到规则，主循环仍保留 240s，二者互不拖累。
         resp = self.client.chat.completions.create(
             model=self.model, messages=messages, tools=tools, temperature=temperature,
+            timeout=self.timeout,
         )
         msg = resp.choices[0].message
         tc = None
@@ -69,7 +88,7 @@ class LLM:
         try:
             stream = self.client.chat.completions.create(
                 model=self.model, messages=messages, tools=tools,
-                temperature=temperature, stream=True,
+                temperature=temperature, stream=True, timeout=self.timeout,
             )
             pieces, calls = [], {}
             for chunk in stream:

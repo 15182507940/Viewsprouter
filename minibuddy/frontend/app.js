@@ -1032,6 +1032,80 @@
   /* 采集/导入完成后自动续跑用户那句话：对话模式不该让用户再点一次「继续」。
      pendingAgentTask 只在「说了话但还没数据」这段窗口里存在。 */
   let pendingAgentTask = "";
+  /* 【范围即参数，不是门槛】用户一句话里就把范围说清楚（「近7天」「抖音」），
+     没说就用上次的选择/全部历史，立刻开跑。对话里只留一条极轻的状态小卡，
+     想改再点开完整选择卡重跑——这样「一句话出成果」和「可控范围」二者兼得。 */
+  let pendingScopeText = "";     // 点「改范围」时记住原话，重跑用
+  let scopePlatform = "bili";    // bili | dy
+  let scopeDays = 0;             // 0 / 7 / 30 / 90
+  let scopeLocked = false;       // 已经出现过状态小卡，后续不重复刷屏
+  let scopeForceReport = false;  // 点过「开始/按新范围重跑」= 明确要报告
+  let pendingScopeChange = null; // 运行中改了范围：完成后按新范围再跑一次
+  let quickPlatform = "bili";    // 快捷问题区当前平台
+  try {
+    const _pp = localStorage.getItem("vw_scope_platform");
+    const _pd = parseInt(localStorage.getItem("vw_scope_days"), 10);
+    if (_pp === "dy" || _pp === "bili") scopePlatform = _pp;
+    if (!isNaN(_pd) && [0, 7, 30, 90].indexOf(_pd) >= 0) scopeDays = _pd;
+  } catch (e) {}
+  quickPlatform = scopePlatform;
+  function saveScopePref(plat, days) {
+    scopePlatform = plat; scopeDays = days; biliDays = days;
+    try {
+      localStorage.setItem("vw_scope_platform", plat);
+      localStorage.setItem("vw_scope_days", String(days));
+    } catch (e) {}
+  }
+  function scopeDayLabel(d) {
+    return d === 7 ? "近7天" : d === 30 ? "近30天" : d === 90 ? "近90天" : "全部历史";
+  }
+  /* 从同一句话里解析平台/范围；没写就用已记住的偏好。
+     返回 explicit 标记：只有用户点名了才触发「换平台重采」。 */
+  function inferScope(t) {
+    const s = String(t || "");
+    let days = null;
+    if (/全部历史|所有历史|不限时间|全部时间|全量|从头到尾/.test(s)) days = 0;
+    else if (/(近|最近|过去)?\s*(7|七)\s*天|一周|这周|上周|上个?周/.test(s)) days = 7;
+    else if (/(近|最近|过去)?\s*(30|三十)\s*天|一个月|这月|本月|近月/.test(s)) days = 30;
+    else if (/(近|最近|过去)?\s*(90|九十)\s*天|三个月|近三月|这个季度/.test(s)) days = 90;
+    let plat = null;
+    if (/抖音|douyin|\bdy\b/i.test(s)) plat = "dy";
+    else if (/B站|b站|哔哩|bilibili|\bbili\b/i.test(s)) plat = "bili";
+    return { days: days, plat: plat, explicitDays: days !== null, explicitPlat: !!plat };
+  }
+  /* 手头这份数据是不是用户要的平台：B站直采是 bilibili；抖音采集/导入是
+     imported + 标签含「抖音」。只有明确不匹配才重采，避免一句话被不必要的采集拖慢。 */
+  function scopeMatchesData(plat) {
+    if (!dataReady) return false;
+    const label = lastImportedLabel || "";
+    if (plat === "dy") return currentSample === "imported" && /抖音|douyin/i.test(label);
+    return currentSample === "bilibili" ||
+           (currentSample === "imported" && !/抖音|douyin/i.test(label));
+  }
+  /* 按给定平台/范围真正执行：平台换了就重采，同平台只按新 days 重跑。
+     采集函数成功后会自己续跑 pendingAgentTask，不用在这里等。 */
+  async function runWithScope(t, plat, days, force) {
+    const text = String(t || currentTaskText || "").trim();
+    saveScopePref(plat, days);
+    scopeLocked = true;
+    if (force) scopeForceReport = true;
+    if (plat === "dy") { douyinBtn.classList.add("active"); biliBtn.classList.remove("active"); }
+    else { biliBtn.classList.add("active"); douyinBtn.classList.remove("active"); }
+    const mismatch = dataReady && !scopeMatchesData(plat);
+    if (!dataReady || mismatch) {
+      queueAgentTask(text);
+      if (plat === "dy") { await discardPreviousData(); douyinStart(days); }
+      else { biliGoLive.click(); }
+    } else if (text) {
+      currentTaskText = text;
+      await runLive(false, false);
+    }
+    const hint = $("startHint");
+    if (hint) hint.textContent = "按你选的范围执行中";
+  }
+  // 检测类诉求才显示状态卡；纯导出/闲聊不打扰。
+  const SCOPE_HINT = /检测|分析|报告|破茧|诊断|体检|画像|统计|算一?下|看看我|我是不是|我的.{0,8}(习惯|圈子|话题|偏好|内容|数据|标签)|推荐|找.{0,8}(博主|方向|入口)|换一批|生成|出一份|到底|规律|连刷|几点|时段|短片|长的|茧房|视野/;
+  const SCOPE_SKIP = /导出|存档|下载|Word|word|转成|翻译|复制|你好|谢谢|再见/;
   function queueAgentTask(t) {
     pendingAgentTask = String(t || "").trim();
     currentTaskText = pendingAgentTask;
@@ -1159,6 +1233,76 @@
       card.appendChild(acts);
       card.title = "点开右侧报告栏预览 " + (p.rid || "");
       card.onclick = () => openDrawer(p.rid);
+    } else if (kind === "scope-inline") {
+      /* 一句话已经开跑了：这里只留一条状态小卡，不拦路。想改再点开完整选择卡。 */
+      card.classList.add("ac-scope-inline");
+      card.appendChild(_acNode("div", "ac-inline-scope",
+        "按 " + (p.platform === "dy" ? "抖音" : "B站") + " · " + scopeDayLabel(p.days) + " 执行"));
+      const inlineActs = _acNode("div", "ac-actions ac-inline-acts");
+      const edit = _acNode("button", "ac-btn ac-inline-edit", "改范围 / 平台");
+      edit.type = "button";
+      edit.onclick = () => {
+        pendingScopeText = p.text || currentTaskText || "";
+        pushCard("scope", { platform: p.platform, days: p.days,
+                            text: pendingScopeText, changeMode: true });
+      };
+      inlineActs.appendChild(edit);
+      card.appendChild(inlineActs);
+    } else if (kind === "scope") {
+      /* 对话式范围卡：平台（B站/抖音）+ 时间范围（全部/7/30/90天），选完点开始。
+         复刻用户选择的 days → 写进 biliDays，平台 → 写进 currentSample，
+         然后走和弹窗完全一致的采集/分析链路，不另起一套。 */
+      card.appendChild(_acHead("选一下", p.title || "采哪边 · 看多久", "选完我马上开始"));
+      card.appendChild(_acNode("div", "ac-foot", "范围越小越快；选全部历史最全。之后随时能改。"));
+      let pickPlat = p.platform || "bili";
+      let pickDays = p.days != null ? p.days : 0;
+
+      const platRow = _acNode("div", "ac-actions ac-scope-row");
+      platRow.appendChild(_acNode("span", "ac-scope-label", "平台"));
+      const platBtns = {};
+      [["bili", "B站"], ["dy", "抖音"]].forEach(([key, label]) => {
+        const b = _acNode("button", "ac-btn ac-seg" + (key === pickPlat ? " on" : ""), label);
+        b.type = "button";
+        b.onclick = () => {
+          pickPlat = key;
+          Object.keys(platBtns).forEach(k => platBtns[k].classList.toggle("on", k === pickPlat));
+        };
+        platBtns[key] = b;
+        platRow.appendChild(b);
+      });
+      card.appendChild(platRow);
+
+      const dayRow = _acNode("div", "ac-actions ac-scope-row");
+      dayRow.appendChild(_acNode("span", "ac-scope-label", "范围"));
+      const dayBtns = {};
+      [[0, "全部历史"], [7, "近7天"], [30, "近30天"], [90, "近90天"]].forEach(([v, label]) => {
+        const b = _acNode("button", "ac-btn ac-seg" + (v === pickDays ? " on" : ""), label);
+        b.type = "button";
+        b.onclick = () => {
+          pickDays = v;
+          Object.keys(dayBtns).forEach(k => dayBtns[k].classList.toggle("on", Number(k) === pickDays));
+        };
+        dayBtns[v] = b;
+        dayRow.appendChild(b);
+      });
+      card.appendChild(dayRow);
+
+      const acts = _acNode("div", "ac-actions");
+      const go = _acNode("button", "ac-btn ac-go", p.changeMode ? "按新范围重跑 →" : "用这个范围开始 →");
+      go.type = "button";
+      go.onclick = async () => {
+        const t = pendingScopeText || p.text || "";
+        pendingScopeText = "";
+        if (running) {
+          pendingScopeChange = { text: t, plat: pickPlat, days: pickDays };
+          saveScopePref(pickPlat, pickDays);
+          pushMsg("agent", "这次还在跑，新范围我先记下，结束后按它再出一份。");
+          return;
+        }
+        await runWithScope(t, pickPlat, pickDays, true);
+      };
+      acts.appendChild(go);
+      card.appendChild(acts);
     } else if (kind === "action") {
       card.appendChild(_acHead("需要你", p.title || AGENT_TALK.actionTitle, ""));
       card.appendChild(_acNode("div", "ac-foot", p.subtitle || AGENT_TALK.actionSub));
@@ -1615,7 +1759,7 @@
   const biliMask = $("biliMask"), biliRangeGrid = $("biliRangeGrid");
   const biliGoLive = $("biliGoLive"), biliCancel = $("biliCancel");
   const biliGoDy = $("biliGoDy");
-  let biliDays = 0;         // 弹窗里当前选中的范围（0 = 全部历史）
+  let biliDays = scopeDays; // 当前范围（0 = 全部历史）；初值取上次记住的选择
   let rangeSource = "bili"; // 当前弹窗为谁服务："bili" | "dy"
 
   function biliDaysLabel() {
@@ -2492,6 +2636,35 @@
     agentHistory.push({ role: "user", content: text });
     currentTaskText = text;
     if (running) { pushMsg("agent", AGENT_TALK.busy); return; }
+
+    /* 【范围即参数，不是门槛】同一句话里解析「平台 + 时间范围」，没说就用记住的偏好，
+       立刻开跑，不弹卡拦人。只在对话里留一条状态小卡，想改再点开完整选择卡。 */
+    const NEW_ANALYSIS_X = /重新检测|重新分析|再检测|再分析|再出一份|再生成一份|重新生成|换一批|换一组|重做|从头|重新来/;
+    // 明确带新平台/新时间范围的话 = 新一次检测，不是对旧报告的追问。
+    const inf = inferScope(text);
+    const isFollowX = !!(lastReportId && !NEW_ANALYSIS_X.test(text)
+                         && !inf.explicitDays && !inf.explicitPlat);
+    if (agentMode && !isFollowX &&
+        (SCOPE_HINT.test(text) || inf.explicitDays || inf.explicitPlat) &&
+        !SCOPE_SKIP.test(text)) {
+      const plat = inf.plat || scopePlatform;
+      const days = inf.days != null ? inf.days : scopeDays;
+      saveScopePref(plat, days);
+      scopeForceReport = true;   // 一句话就明确了检测/分析/报告类诉求，别再靠猜
+      if (plat === "dy") { douyinBtn.classList.add("active"); biliBtn.classList.remove("active"); }
+      else { biliBtn.classList.add("active"); douyinBtn.classList.remove("active"); }
+      if (!scopeLocked || inf.explicitDays || inf.explicitPlat) {
+        pushCard("scope-inline", { platform: plat, days: days, text: text }, true);
+      }
+      scopeLocked = true;
+      // 用户点名了另一个平台，而手头是另一边的数据 → 先按新平台重采，再分析。
+      const mismatch = inf.explicitPlat && dataReady && !scopeMatchesData(plat);
+      if (mismatch) { await runWithScope(text, plat, days, true); return; }
+      // 任务文本带平台关键词，后端才能选对采集工具；天数走 biliDays 注入 days 提示。
+      if (plat === "dy" && !/抖音|douyin/i.test(text)) currentTaskText = "用抖音数据：" + text;
+      else currentTaskText = text;
+    }
+
     const forcePlatform = collectTargetOf(text);
     if (forcePlatform) {
       // 不让上一轮的平台/数据状态继续冒充这一轮的数据源
@@ -2704,6 +2877,9 @@
           identity, task: buildTaskText(), sample: currentSample,
           // 没数据也允许后端跑：模型会先调 collect_bilibili 采回来
           allow_collect: !!allowNoData || (agentMode && !dataReady),
+          // 手动模式点「开始检测」= 一定要报告。任务文本取自自述短语，不含
+          // 「检测/报告」字样，不显式告诉后端就会被意图判定当闲聊、只回文字不出报告。
+          force_report: scopeForceReport || (!agentMode && !isFollowup),
           // 检测前对话的完整往返（含 AI 回复）：报告要逐条回应这里提出的问题和要求。
           // 以前只发 buildTaskText() 拼的最后 3 句用户原话，多轮上下文和 AI 的
           // 追问澄清全丢——这就是「报告跟我的对话基本没关联」的根因之一。
@@ -2913,6 +3089,7 @@
 
     es.addEventListener("done", async (ev) => {
       stopReportWatch();
+      scopeForceReport = false;   // 范围卡那一次的强制标记用完即清，别污染下一轮追问
       clearPendingTask();
       stopMirror();
       const d = JSON.parse(ev.data);
@@ -2977,10 +3154,18 @@
       if (ONLINE && !agentMode && (currentSample === "bilibili" || currentSample === "imported")) {
         await autoCleanupAfterReport();
       }
+      // 运行时改过范围：这一轮已经结束，按新范围再跑一次（不用用户再点）。
+      if (pendingScopeChange) {
+        const c = pendingScopeChange;
+        pendingScopeChange = null;
+        await runWithScope(c.text, c.plat, c.days, true);
+      }
     });
 
     es.addEventListener("failed", (ev) => {
       stopReportWatch();
+      scopeForceReport = false;
+      pendingScopeChange = null;
       clearPendingTask();
       stopMirror();
       es.close();
@@ -3669,13 +3854,38 @@
       }
     }
     box.innerHTML = "";
+    /* 【平台指向】快捷问题区顶部一行 B站/抖音 切换：点哪边，下面的问题就
+       默认查哪边的记录；chip 上也带平台标签，用户一眼知道会分析谁。 */
+    if (agentMode) {
+      const bar = document.createElement("div");
+      bar.className = "quick-platbar";
+      bar.appendChild(_acNode("span", "quick-plat-label", "查这个平台"));
+      [["bili", "B站"], ["dy", "抖音"]].forEach(([key, label]) => {
+        const pb = _acNode("button", "quick-plat-btn" + (key === quickPlatform ? " on" : ""), label);
+        pb.type = "button";
+        pb.onclick = () => { quickPlatform = key; renderQuick(); };
+        bar.appendChild(pb);
+      });
+      box.appendChild(bar);
+    }
     items.forEach((t) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "quick-chip";
-      b.textContent = t;
+      if (agentMode) {
+        const tag = _acNode("span", "quick-plat-tag", quickPlatform === "dy" ? "抖音" : "B站");
+        b.appendChild(tag);
+        b.appendChild(document.createTextNode(t));
+      } else {
+        b.textContent = t;
+      }
       b.addEventListener("click", () => {
-        if (agentMode) { agentSend(t); return; }
+        if (agentMode) {
+          // 把平台写进诉求文本，这样范围卡和后端采集都能识别，不用用户再猜
+          const prefix = quickPlatform === "dy" ? "用抖音数据：" : "用B站数据：";
+          agentSend(prefix + t);
+          return;
+        }
         if (intakeBusy) return;
         pushMsg("user", t);
         sendIntake(t);
