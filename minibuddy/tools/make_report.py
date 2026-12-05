@@ -220,6 +220,111 @@ function openPoster(a){
 }
 """
 
+# 【2026-12-05】七大板块分界 + 阅读定位：
+# 不碰 HTML 里七个 <h4> 的文本和标签——进度卡/时间轴靠精确字符串注入、
+# 评审靠 <h4> 正则抓章节名，动它们会断链。改为纯 CSS/JS 在浏览器端增强：
+#   ① 给每个章节标题套一层带序号徽标+分隔线的章节条；
+#   ② 顶部生成固定导航（第 N 节·共 M 节），滚动高亮当前章节，点击平滑跳转；
+#   ③ 全部标注 no-print，打印/PDF 时导航隐藏，章节条退化为普通加粗标题。
+SECTION_CSS = """
+/* —— 章节分界与阅读定位（JS 动态加 .sec-head / .sec-nav）—— */
+.sec-head{display:flex;align-items:center;gap:12px;position:relative;
+  margin:38px 0 18px;padding:13px 16px 13px 0;border-top:1px solid var(--line)}
+.sec-head:first-of-type{border-top:0}
+.sec-no{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+  min-width:40px;height:40px;padding:0 9px;border-radius:11px;
+  background:linear-gradient(135deg,var(--teal),var(--teal-ink));
+  color:#fff;font-size:15px;font-weight:800;letter-spacing:.5px;
+  box-shadow:0 4px 12px rgba(15,143,126,.18)}
+.sec-no small{display:block;font-size:9px;font-weight:600;opacity:.85;letter-spacing:1px}
+.sec-title{flex:1 1 auto;font-size:var(--fs-h2);font-weight:700;color:var(--body-strong);
+  line-height:1.35;margin:0}
+.sec-of{flex:0 0 auto;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;
+  white-space:nowrap}
+.sec-head h4{margin:0;padding:0;border:0;font-size:inherit;font-weight:inherit;color:inherit}
+.sec-nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:6px;
+  margin:-8px 0 14px;padding:9px 10px;border:1px solid var(--line);
+  border-radius:12px;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);
+  box-shadow:0 6px 20px rgba(15,23,42,.06);overflow-x:auto;scrollbar-width:none}
+.sec-nav::-webkit-scrollbar{display:none}
+.sec-nav-tag{flex:0 0 auto;font-size:10px;font-weight:700;color:var(--muted);
+  letter-spacing:.6px;padding-right:6px;border-right:1px solid var(--line);margin-right:2px}
+.sec-nav a{flex:0 0 auto;font-size:12px;color:var(--muted);text-decoration:none;
+  padding:6px 11px;border-radius:8px;white-space:nowrap;transition:.15s}
+.sec-nav a:hover{background:#f1f5f9;color:var(--ink)}
+.sec-nav a.on{background:var(--teal-ink);color:#fff;font-weight:700}
+@media print{.sec-nav{display:none!important}.sec-head{margin:14px 0 8px;padding:6px 0;border-top:1px solid #ddd}
+  .sec-no{background:#eee;color:#111;box-shadow:none;min-width:30px;height:30px;font-size:12px}
+  .sec-of{display:none}}
+@media(max-width:640px){.sec-head{gap:9px}.sec-no{min-width:34px;height:34px;font-size:13px}
+  .sec-title{font-size:16px}.sec-of{display:none}}
+"""
+
+SECTION_JS = r"""
+(function(){
+  var sheet = document.querySelector('.sheet');
+  if(!sheet) return;
+  // 章节标题 = 直接位于 .sheet 下的 h4，文本以「一、二、…」开头
+  var heads = [];
+  Array.prototype.forEach.call(sheet.children, function(el){
+    if(el.tagName !== 'H4') return;
+    var t = (el.textContent||'').trim();
+    if(!/^[一二三四五六七八九十]+、/.test(t)) return;
+    heads.push(el);
+  });
+  if(!heads.length) return;
+  var total = heads.length;
+  var zh = ['一','二','三','四','五','六','七','八','九','十'];
+  // ① 给每个标题套章节条
+  heads.forEach(function(h,i){
+    var full = (h.textContent||'').trim();
+    var m = full.match(/^[一二三四五六七八九十]+、(.*)$/);
+    var rest = m ? m[1] : full;
+    h.setAttribute('id','sec-'+(i+1));
+    // 保留 core-tag 等内联标签：把「序号、」从第一个文本节点里剥掉
+    var inner = h.innerHTML;
+    inner = inner.replace(/^[一二三四五六七八九十]+、\s*/, '');
+    var wrap = document.createElement('div');
+    wrap.className = 'sec-head no-print';
+    wrap.innerHTML = '<span class="sec-no"><small>SECTION</small>'+(zh[i]||(i+1))+'</span>'
+      + '<h4 id="sec-'+(i+1)+'">'+inner+'</h4>'
+      + '<span class="sec-of">第 '+(i+1)+' / '+total+' 节</span>';
+    h.parentNode.replaceChild(wrap, h);
+  });
+  // ② 顶部导航
+  var nav = document.createElement('nav');
+  nav.className = 'sec-nav no-print';
+  nav.innerHTML = '<span class="sec-nav-tag">目录</span>'
+    + heads.map(function(h,i){
+        var title = (h.textContent||'').trim().replace(/^[一二三四五六七八九十]+、\s*/,'')
+                     .replace(/核心$/,'').slice(0,10);
+        return '<a href="#sec-'+(i+1)+'" data-sec="'+(i+1)+'">'+(zh[i]||(i+1))+'·'+title+'</a>';
+      }).join('');
+  sheet.insertBefore(nav, sheet.firstChild);
+  // ③ 滚动高亮 + 平滑跳转
+  var links = nav.querySelectorAll('a');
+  Array.prototype.forEach.call(links, function(a){
+    a.addEventListener('click', function(e){
+      e.preventDefault();
+      var el = document.getElementById(a.getAttribute('href').slice(1));
+      if(el) el.scrollIntoView({behavior:'smooth',block:'start'});
+    });
+  });
+  function sync(){
+    var cur = 1, y = window.scrollY + 130;
+    for(var i=1;i<=total;i++){
+      var el = document.getElementById('sec-'+i);
+      if(el && el.getBoundingClientRect().top + window.scrollY <= y) cur = i;
+    }
+    Array.prototype.forEach.call(links, function(a){
+      a.classList.toggle('on', a.getAttribute('data-sec') === String(cur));
+    });
+  }
+  window.addEventListener('scroll', sync, {passive:true});
+  sync();
+})();
+"""
+
 
 def parse_psych(text):
     """把 TYPE: / FINDING: / COST: / MISMATCH: / TURN: 解析成 dict。
@@ -1953,7 +2058,7 @@ class MakeReport(Tool):
           .hero h1{font-size:26px} .hero-score{font-size:38px}
           h4{font-size:17px} .cl-name{font-size:16px}
         }
-        """
+        """ + SECTION_CSS
 
         ident_parts = [x.strip() for x in (identity or "").split("；") if x.strip()]
         has_self = any(("自评" in x or "目标" in x) for x in ident_parts)
@@ -2051,6 +2156,7 @@ class MakeReport(Tool):
 <script>{ZONE_JS}</script>
 <script>{FEEDBACK_JS}</script>
 <script>{POSTER_JS}</script>
+<script>{SECTION_JS}</script>
 </body></html>""", meta, poster
 
 

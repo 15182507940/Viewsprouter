@@ -126,6 +126,23 @@ def main():
     check("绿底白字背景加深", "background:var(--teal-ink);color:#fff" in rep)
     check("浅灰底上的灰字加深", "background:#f1f5f9;color:#526071" in rep)
 
+    print("\n[12] 2026-12-05 三处修复")
+    # ① 报告章节分界与阅读定位
+    check("章节条 CSS 与脚本常量存在", "SECTION_CSS" in rep and "SECTION_JS = r" in rep)
+    check("章节序号徽标与第 N/M 节", "sec-no" in rep and "第 '+(i+1)+' / '+total+' 节" in rep)
+    check("顶部固定目录 + 滚动高亮", "sec-nav" in rep and "a.classList.toggle('on'" in rep)
+    check("章节增强不打印", "@media print" in rep and ".sec-nav{display:none!important}" in rep)
+    check("章节脚本已注入 HTML", "{SECTION_JS}" in rep and '""" + SECTION_CSS' in rep)
+    # ② 多智能体第三卡不卡住
+    check("评审员异常也发 done", '"note": "评审跳过"' in loop and "_emit_role(\"reviewer\", \"done\"" in loop)
+    check("前端任务收尾收敛角色状态", "function finish()" in js and "window.__vwAgentsFinish" in js)
+    check("done/failed/error 均调用 finish", js.count("__vwAgentsFinish") >= 4)
+    # ③ 插件池试跑注入真实依赖
+    check("技能试跑注入默认数据路径", '"default_path": _chat_data_path({})' in app)
+    check("技能试跑注入双采集器", '"collector": _make_agent_collector' in app
+          and '"douyin_collector": _make_agent_douyin_collector' in app)
+    check("缺依赖给人话提示", "缺少运行条件" in app)
+
     print("\n结果：%d 通过 / %d 失败" % (ok, fail))
     return 0 if fail == 0 else 1
 
