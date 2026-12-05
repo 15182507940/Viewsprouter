@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viewsprouter · 本地管理页 - 数据管理</title>
+<style>
+  :root{
+    --bg:#F6F8F7; --card:#FFFFFF; --ink:#22302B; --sub:#6B7A74; --line:#E3EAE6;
+    --green:#0E8A76; --green-soft:#EAFBF1; --warn:#B45309; --danger:#B42318;
+    --radius:14px;
+  }
+  html{overflow-y:scroll}  /* 始终留滚动条槽，切页时内容不左右跳 */
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-size:14px}
+  .wrap{max-width:1080px;margin:0 auto;padding:24px 20px 60px}
+  header{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+  h1{font-size:22px;margin:0}
+  .muted{color:var(--sub)}
+  .topline{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 22px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+        padding:12px 18px;min-width:130px}
+  .stat b{font-size:20px;display:block}
+  .stat span{color:var(--sub);font-size:12px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+          padding:18px 20px;margin-bottom:18px}
+  section h2{font-size:16px;margin:0 0 4px}
+  section .hint{color:var(--sub);font-size:12px;margin-bottom:12px}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{color:var(--sub);font-weight:600;font-size:12px;white-space:nowrap}
+  td{font-size:13px}
+  tr:last-child td{border-bottom:none}
+  button{border:1px solid var(--line);background:#fff;border-radius:8px;
+         padding:4px 10px;cursor:pointer;font-size:12px;color:var(--ink)}
+  button:hover{border-color:var(--green);color:var(--green)}
+  button.del{color:var(--danger)}
+  button.del:hover{border-color:var(--danger)}
+  button.primary{background:var(--green);color:#fff;border-color:var(--green)}
+  button.primary:hover{color:#fff;opacity:.88}
+  button:disabled{opacity:.42;cursor:not-allowed}
+  button:disabled:hover{border-color:var(--line);color:var(--ink)}
+  input{border:1px solid var(--line);background:#fff;border-radius:8px;
+        padding:6px 9px;font-size:12px;color:var(--ink);max-width:190px}
+  input:focus{outline:none;border-color:var(--green)}
+  .form-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .form-row label{font-size:12px;color:var(--sub)}
+  .empty{color:var(--sub);padding:14px 4px}
+  .tag{display:inline-block;background:var(--green-soft);color:var(--green);
+       border-radius:6px;padding:1px 8px;font-size:12px;margin-left:6px}
+  .tag.mine{background:#FFF4E5;color:var(--warn)}
+  .current{color:var(--green);font-weight:600}
+  pre{background:#0F1B17;color:#CFE8DF;border-radius:10px;padding:14px;
+      font-size:12px;line-height:1.55;max-height:420px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
+         background:#22302B;color:#fff;border-radius:10px;padding:9px 18px;font-size:13px;
+         opacity:0;transition:opacity .25s;pointer-events:none}
+  .toast.show{opacity:.95}
+  .locked{background:#FFF7ED;border:1px solid #F5C98A;color:var(--warn);
+          border-radius:var(--radius);padding:14px 18px;margin-bottom:18px;display:none}
+  .privacy{background:var(--green-soft);border:1px solid #BDEBD6;border-radius:10px;
+           padding:8px 12px;font-size:12px;color:#0B6B5B;margin:8px 0}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#CBD5D1;margin-right:6px}
+  .dot.on{background:#16A34A}
+
+  .adm-nav{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px}
+  .adm-nav a{display:inline-block;padding:6px 12px;border:1px solid var(--line);
+    border-radius:99px;background:#fff;color:var(--sub);text-decoration:none;font-size:12px}
+  .adm-nav a.on{background:var(--green);border-color:var(--green);color:#fff}
+  .adm-nav a:hover{border-color:var(--green)}
+
+  /* 加载中先隐藏数据区，避免空表格让日志黑条闪到屏幕中间 */
+  body.booting #stats, body.booting section { opacity:0; }
+  #stats, section { transition:opacity .22s ease; }
+  .boot-hint{color:var(--sub);font-size:13px;padding:26px 4px}
+</style>
+</head>
+<body class="booting">
+<div class="wrap">
+  <header><h1>本地数据管理</h1><span class="muted">报告 / 对话 / 缓存 / 日志 · 全部落在本机工作区</span></header>
+  <nav class="adm-nav">
+    <a href="/admin-data" class="on">本地数据管理</a>
+    <a href="/admin-users" class="">切换使用者</a>
+    <a href="/admin-team" class="">团队台账</a>
+  </nav>
+  <div class="boot-hint" id="bootHint">正在读取本机数据…</div>
+  <div class="locked" id="locked">软件处于锁定状态：请先在主页放入钥匙解锁，再刷新本页。</div>
+  <div class="topline" id="stats"></div>
+  <section>
+    <h2>报告档案 <span class="muted" id="reportSize"></span></h2>
+    <div class="hint">每份报告含主文件、A4 海报与元数据；删除不可恢复。</div>
+    <div id="reportBox"></div>
+  </section>
+  <section>
+    <h2>对话数据</h2>
+    <div class="hint">每条对话自己的采集/导入 CSV。删掉这条对话的数据后，它需要重新采集才能再出报告；报告档案不受影响。</div>
+    <div id="sessionBox"></div>
+  </section>
+  <section>
+    <h2>缓存与数据文件</h2>
+    <div class="hint">推荐记忆、抓取缓存、使用者档案、会话状态等。删掉后软件会自动重建，只是下轮推荐少了「最近推过谁」的记忆。</div>
+    <div id="cacheBox"></div>
+  </section>
+  <section>
+    <h2>运行日志 <span class="muted" id="logPath"></span></h2>
+    <div class="hint">只读，展示最后 150 行。</div>
+    <pre id="logBox">（加载中…）</pre>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let DATA = null;
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2400);
+}
+function _authH(){
+  try { const t = localStorage.getItem("vp_admin_token"); return t ? {"X-Admin-Token": t} : {}; }
+  catch(e){ return {}; }
+}
+async function jget(url){
+  const r = await fetch(url, {headers:_authH()});
+  if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
+  if (r.status === 401) { toast("管理员 token 缺失或过期，请重新认证"); throw new Error("unauthorized"); }
+  return r.json();
+}
+async function jpost(url, body){
+  const r = await fetch(url, {method:"POST", headers:Object.assign({"Content-Type":"application/json"}, _authH()),
+                              body: JSON.stringify(body)});
+  if (r.status === 403) { $("locked").style.display = "block"; throw new Error("locked"); }
+  if (r.status === 401) { toast("管理员 token 缺失或过期，请重新认证"); throw new Error("unauthorized"); }
+  return r.json();
+}
+function esc(s){
+  return String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function when(ts){
+  if (!ts) return "—";
+  try { return new Date(ts * 1000).toLocaleString("zh-CN", {hour12:false}); }
+  catch (e) { return "—"; }
+}
+function renderStats(d){
+  const boxes = [
+    ["使用者", d.user_count != null ? d.user_count + " 位" : "—", "当前：" + (d.active_name || "—")],
+    ["报告档案", d.reports.length + " 份", d.report_size_text],
+    ["对话数据", d.sessions.length + " 条", ""],
+    ["缓存文件", d.cache.length + " 个", ""],
+    ["工作区占用", d.workspace_size_text, ""],
+    ["本次启动", d.boot_label, "PID " + d.pid],
+  ];
+  $("stats").innerHTML = boxes.map(([t, v, s]) =>
+    `<div class="stat"><b>${esc(v)}</b><span>${esc(t)}${s ? " · " + esc(s) : ""}</span></div>`).join("");
+}
+
+function renderReports(d){
+  $("reportSize").textContent = "· " + d.report_size_text;
+  const rows = d.reports.map(r => `
+    <tr>
+      <td>${esc(r.label)}</td>
+      <td><code>${esc(r.rid)}</code>${r.has_poster ? '<span class="tag">含海报</span>' : ""}</td>
+      <td>${r.score != null ? esc(r.score) + " 分 " + esc(r.grade) : "—"}</td>
+      <td>${esc(r.user_name || "—")}</td>
+      <td>${esc(r.session_id || "（无会话标记）")}</td>
+      <td>${esc(r.size_text)}</td>
+      <td>
+        <button onclick="window.open('/api/artifact/${esc(r.rid)}.html')">打开</button>
+        <button class="del" data-kind="report" data-id="${esc(r.rid)}">删除</button>
+      </td>
+    </tr>`).join("");
+  $("reportBox").innerHTML = rows
+    ? `<table><tr><th>生成时间</th><th>报告 ID</th><th>评分</th><th>所属使用者</th><th>所属对话</th><th>占用</th><th></th></tr>${rows}</table>`
+    : `<div class="empty">还没有报告。回主页做一次检测就会出现在这里。</div>`;
+}
+
+function renderSessions(d){
+  const rows = d.sessions.map(s => `
+    <tr>
+      <td><code>${esc(s.sid)}</code></td>
+      <td>${esc(s.user_name || "—")}</td>
+      <td>${esc(s.label || "—")}</td>
+      <td>${s.files} 个文件</td>
+      <td>${esc((s.size / 1024).toFixed(0))} KB</td>
+      <td><button class="del" data-kind="session" data-id="${esc(s.sid)}">删除数据</button></td>
+    </tr>`).join("");
+  $("sessionBox").innerHTML = rows
+    ? `<table><tr><th>对话 ID</th><th>所属使用者</th><th>最近活动</th><th>文件</th><th>占用</th><th></th></tr>${rows}</table>`
+    : `<div class="empty">还没有独立对话的数据目录（旧数据都在根目录，走「缓存与数据文件」区）。</div>`;
+}
+
+function renderCache(d){
+  const rows = d.cache.map(c => `
+    <tr>
+      <td><code>${esc(c.name)}</code></td>
+      <td>${esc(new Date(c.mtime * 1000).toLocaleString("zh-CN", {hour12: false}))}</td>
+      <td>${esc((c.size / 1024).toFixed(c.size > 102400 ? 0 : 1))} KB</td>
+      <td><button class="del" data-kind="cache" data-id="${esc(c.name)}">删除</button></td>
+    </tr>`).join("");
+  $("cacheBox").innerHTML = rows
+    ? `<table><tr><th>文件</th><th>修改时间</th><th>大小</th><th></th></tr>${rows}</table>`
+    : `<div class="empty">工作区根目录没有缓存文件。</div>`;
+}
+
+
+async function load(){
+  try { DATA = await jget("/api/admin/overview"); }
+  catch (e) { if (e.message === "locked") return; toast("加载失败：" + e.message);
+  document.body.classList.remove("booting");
+  const bh = $("bootHint"); if (bh) bh.hidden = true; return; }
+  $("locked").style.display = "none";
+  const bh = $("bootHint"); if (bh) bh.hidden = true;
+  document.body.classList.remove("booting");
+  const cur = (DATA.users || []).find(u => u.uid === DATA.active_user);
+  DATA.active_name = cur ? cur.name : "—";
+  renderStats(DATA); renderReports(DATA); renderSessions(DATA); renderCache(DATA);
+  try {
+    const lg = await jget("/api/admin/log?lines=150");
+    $("logPath").textContent = "· " + (lg.note || lg.path || "");
+    $("logBox").textContent = (lg.lines && lg.lines.length) ? lg.lines.join("\n") : "（日志为空）";
+  } catch (e) { $("logBox").textContent = "（日志读取失败）"; }
+}
+
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button.del");
+  if (!btn) return;
+  const kind = btn.dataset.kind, id = btn.dataset.id;
+  const what = kind === "report" ? `报告 ${id}（含海报与元数据）`
+             : kind === "session" ? `对话 ${id} 的全部采集数据`
+             : `文件 ${id}`;
+  if (!confirm(`确定删除${what}？删除后不可恢复。`)) return;
+  try {
+    const r = await fetch("/api/admin/delete", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({kind, id}),
+    });
+    const d = await r.json();
+    if (d.ok && d.removed.length) toast("已删除：" + d.removed.join("、"));
+    else toast(d.error || "没有可删除的文件");
+  } catch (e) { toast("删除失败：" + e.message); }
+  load();
+});
+load();
+</script>
+</body>
+</html>

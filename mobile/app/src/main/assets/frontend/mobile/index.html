@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#f6f8fa" />
+  <title>Viewsprouter</title>
+  <link rel="stylesheet" href="/mobile/mobile.css" />
+</head>
+<body>
+  <div class="bg-aura" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <span class="brand-name">Viewsprouter</span>
+      <span class="brand-sub">信息破茧</span>
+    </div>
+    <div id="statusDot" class="dot" title="状态"></div>
+  </header>
+
+  <div id="progressWrap" class="progress-wrap hidden">
+    <div class="progress-track">
+      <div id="progressBar" class="progress-bar" style="width:0%"></div>
+    </div>
+    <div id="progressText" class="progress-text"></div>
+  </div>
+
+  <main id="chat" class="chat"></main>
+
+  <section id="composer" class="composer">
+    <div class="quick">
+      <button id="btnCollectBili" class="chip"><span class="chip-ico">▶</span>采集B站</button>
+      <button id="btnCollectDouyin" class="chip"><span class="chip-ico">♪</span>采集抖音</button>
+      <button id="btnImport" class="chip"><span class="chip-ico">⤓</span>导入记录</button>
+    </div>
+    <div class="inputrow">
+      <input id="msg" type="text" placeholder="说一句话开始，如：帮我做个 B 站信息茧房体检" />
+      <button id="btnSend" class="send" aria-label="发送">↑</button>
+    </div>
+  </section>
+
+  <div id="lock" class="overlay hidden">
+    <div class="card">
+      <div class="card-kicker">VIEWSPROUTER</div>
+      <h2>没有接入 API</h2>
+      <p>本软件需要大模型 API key，未检测到钥匙时功能锁定。</p>
+      <label>服务商</label>
+      <select id="provider">
+        <option value="deepseek">DeepSeek 官方</option>
+        <option value="bupt">北邮 AI 网关（校内）</option>
+        <option value="custom">自定义（OpenAI 兼容）</option>
+      </select>
+      <div id="customFields" class="hidden">
+        <input id="baseUrl" type="text" placeholder="API 地址，如 https://xxx/v1" />
+        <input id="modelName" type="text" placeholder="模型名" />
+      </div>
+      <label>API Key</label>
+      <input id="keyInput" type="text" placeholder="sk-..." autocomplete="off" />
+      <button id="btnActivate" class="send wide">验证并激活</button>
+      <div id="lockMsg" class="lockmsg"></div>
+    </div>
+  </div>
+
+  <div id="reportOverlay" class="overlay hidden">
+    <div class="reportbar">
+      <button id="btnCloseReport" class="chip">‹ 返回</button>
+      <a id="btnWord" class="chip" href="#" target="_blank">下载 Word</a>
+    </div>
+    <iframe id="reportFrame" class="reportframe"></iframe>
+  </div>
+
+  <script src="/mobile/mobile.js"></script>
+</body>
+</html>

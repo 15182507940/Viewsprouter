@@ -1,0 +1,6 @@
+{
+  "url": "https://viewsprouter-team-roster.app.workbuddy.host",
+  "sharecode": "请填入发布平台 sharecode",
+  "invite": "请填入团队邀请码",
+  "_说明": "示例配置，可进仓库。真实 team_config.json 只保留在本机，已加入 .gitignore，不进仓库也不进提交包。运行时也可改用环境变量 VP_CLOUD_URL / VP_SHARECODE / VP_INVITE_CODE。"
+}

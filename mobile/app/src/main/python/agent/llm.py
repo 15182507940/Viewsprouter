@@ -1,0 +1,125 @@
+"""大模型封装（OpenAI 兼容 SDK，默认 DeepSeek）。
+
+只负责发请求收 JSON，不碰编排逻辑。支持 MOCK_MODE 降级跑通流程。
+"""
+import os
+import json
+
+
+def _openai_class():
+    """按需导入 openai。
+
+    为什么不在模块顶层导入：openai 的 types 树有上千个子模块，单独导入就要
+    0.88 秒 —— 占 app.py 全部启动导入耗时（1.31 秒）的 67%。而只有真要建
+    客户端时才需要它，MOCK 模式、只读工具、界面刷新一律用不上。
+    把它挪到函数里，就只在「真正要连大模型」的那一次付这笔钱。
+    """
+    from openai import OpenAI
+    return OpenAI
+
+
+class LLM:
+    def __init__(self, mock=False, api_key=None, base_url=None, model=None):
+        self.mock = mock
+        self.model = model or "deepseek-chat"
+        if not mock:
+            try:
+                OpenAI = _openai_class()
+            except ImportError:
+                raise RuntimeError("openai 包未安装，请 pip install openai 或启用 MOCK_MODE")
+            self.client = OpenAI(
+                api_key=api_key or os.getenv("DEEPSEEK_API_KEY"),
+                base_url=base_url or os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+                timeout=40.0,   # 关键：SDK 默认 600 秒，模型慢/网络挂起时会无限卡住
+                max_retries=1,  # 关键：SDK 默认自动重试 2 次，429 限流时会反复退避等待
+            )
+        self._mock_steps = iter([])
+
+    def chat(self, messages, tools=None, temperature=0.3):
+        """返回 dict: {content: str, tool_call: {name, args} | None}."""
+        if self.mock:
+            return self._mock_next()
+        resp = self.client.chat.completions.create(
+            model=self.model, messages=messages, tools=tools, temperature=temperature,
+        )
+        msg = resp.choices[0].message
+        tc = None
+        if msg.tool_calls:
+            call = msg.tool_calls[0]
+            try:
+                args = json.loads(call.function.arguments)
+            except (json.JSONDecodeError, TypeError):
+                args = {}
+            tc = {"name": call.function.name, "args": args}
+        return {"content": msg.content or "", "tool_call": tc}
+
+    def chat_stream(self, messages, tools=None, temperature=0.3, on_delta=None):
+        """流式版 chat：边收边调 on_delta(text)，返回值与 chat() 完全一致。
+
+        为什么要返回同样的结构：上层（规划/执行/工具循环）不用区分流式与非流式，
+        只有「要不要实时显示文字」这一点不同。流式传输中途失败时退回非流式再试一次，
+        避免网络抖动让整轮对话直接失败。
+        """
+        if self.mock or on_delta is None:
+            r = self.chat(messages, tools=tools, temperature=temperature)
+            if on_delta and r.get("content"):
+                on_delta(r["content"])
+            return r
+
+        try:
+            stream = self.client.chat.completions.create(
+                model=self.model, messages=messages, tools=tools,
+                temperature=temperature, stream=True,
+            )
+            pieces, calls = [], {}
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+                text = getattr(delta, "content", None)
+                if text:
+                    pieces.append(text)
+                    try:
+                        on_delta(text)
+                    except Exception:
+                        pass          # 前端断开不该影响后端把话说完
+                for tcd in (getattr(delta, "tool_calls", None) or []):
+                    idx = getattr(tcd, "index", 0) or 0
+                    slot = calls.setdefault(idx, {"name": "", "args": ""})
+                    fn = getattr(tcd, "function", None)
+                    if fn is not None:
+                        if getattr(fn, "name", None):
+                            slot["name"] += fn.name
+                        if getattr(fn, "arguments", None):
+                            slot["args"] += fn.arguments
+            tc = None
+            if calls:
+                first = calls[min(calls)]
+                if first["name"]:
+                    try:
+                        args = json.loads(first["args"]) if first["args"].strip() else {}
+                    except (json.JSONDecodeError, TypeError):
+                        args = {}
+                    tc = {"name": first["name"], "args": args}
+            return {"content": "".join(pieces), "tool_call": tc}
+        except Exception as e:
+            print(f"[LLM] 流式失败，退回非流式：{type(e).__name__}: {e}")
+            return self.chat(messages, tools=tools, temperature=temperature)
+
+    def set_mock_plan(self, steps):
+        """注入 mock 步骤序列：[{thought, tool, args}, ...]。
+        最后一个 tool 为 'finish' 时主循环结束。"""
+        self._mock_steps = iter(steps)
+
+    def _mock_next(self):
+        try:
+            s = next(self._mock_steps)
+        except StopIteration:
+            return {"content": "全部完成", "tool_call": {"name": "finish", "args": {}}}
+        return {
+            "content": s.get("thought", ""),
+            "tool_call": {"name": s["tool"], "args": s.get("args", {})} if s.get("tool") else None,
+        }

@@ -1,0 +1,149 @@
+:root{
+  --bg:#f6f8fa; --bg-2:#ffffff; --ink:#0f172a; --muted:#64748b; --faint:#94a3b8;
+  --line:rgba(15,23,42,.08); --line-soft:rgba(15,23,42,.05);
+  --card:#ffffff; --card-2:#ffffff;
+  --teal:#0d9488; --emerald:#10b981; --indigo:#6366f1;
+  --accent-grad:linear-gradient(135deg,#0d9488,#10b981);
+  --shadow-sm:0 1px 2px rgba(15,23,42,.06),0 1px 3px rgba(15,23,42,.04);
+  --shadow-md:0 6px 20px rgba(15,23,42,.08),0 2px 6px rgba(15,23,42,.05);
+  --shadow-lg:0 24px 60px rgba(15,23,42,.18);
+  --r:16px; --lh:1.6;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--ink);overscroll-behavior:none;-webkit-font-smoothing:antialiased}
+body{display:flex;flex-direction:column;position:relative;overflow:hidden}
+
+/* 柔和环境光（浅色） */
+.bg-aura{position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+   radial-gradient(55% 38% at 12% -8%, rgba(13,148,136,.10), transparent 62%),
+   radial-gradient(50% 42% at 106% 6%, rgba(99,102,241,.08), transparent 62%),
+   radial-gradient(60% 50% at 50% 118%, rgba(16,185,129,.07), transparent 62%);}
+
+/* 顶栏 */
+.topbar{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;
+  padding:calc(env(safe-area-inset-top) + 12px) 18px 12px;
+  background:rgba(255,255,255,.72);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border-bottom:1px solid var(--line-soft)}
+.brand{display:flex;align-items:center;gap:9px}
+.logo-dot{width:13px;height:13px;border-radius:5px;background:var(--accent-grad);
+  box-shadow:0 2px 8px rgba(13,148,136,.4);animation:breathe 3.6s ease-in-out infinite}
+.brand-name{font-size:16px;font-weight:750;letter-spacing:-.02em;color:var(--ink)}
+.brand-sub{font-size:11px;color:var(--teal);padding:2px 8px;border:1px solid rgba(13,148,136,.25);
+  background:rgba(13,148,136,.06);border-radius:99px;margin-left:2px;font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:#f59e0b;
+  box-shadow:0 0 0 4px rgba(245,158,11,.15);animation:pulse 2.2s ease-in-out infinite}
+.dot.ok{background:var(--emerald);box-shadow:0 0 0 4px rgba(16,185,129,.18)}
+.dot.lock{background:#ef4444;box-shadow:0 0 0 4px rgba(239,68,68,.15)}
+
+/* 进度条 */
+.progress-wrap{position:relative;z-index:2;display:flex;flex-direction:column;gap:7px;
+  padding:11px 18px 12px;background:rgba(255,255,255,.78);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line-soft)}
+.progress-wrap.hidden{display:none}
+.progress-track{position:relative;height:8px;border-radius:99px;background:#e7edf1;
+  overflow:hidden;box-shadow:inset 0 1px 2px rgba(15,23,42,.06)}
+.progress-bar{position:relative;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,#0d9488,#10b981,#22d3a6);background-size:220% 100%;
+  animation:progflow 2.2s linear infinite;box-shadow:0 0 10px rgba(16,185,129,.45);
+  transition:width .16s linear}
+.progress-bar::after{content:"";position:absolute;inset:0;border-radius:99px;
+  background:linear-gradient(100deg,transparent 15%,rgba(255,255,255,.85) 50%,transparent 85%);
+  transform:translateX(-120%);animation:progsweep 1.5s ease-in-out infinite}
+.progress-bar.done{box-shadow:0 0 16px rgba(16,185,129,.85)}
+.progress-bar.error{background:linear-gradient(90deg,#ef4444,#f97316);
+  box-shadow:0 0 10px rgba(239,68,68,.5);animation:none}
+.progress-bar.error::after{display:none}
+.progress-text{font-size:12px;color:var(--muted);letter-spacing:.01em;font-variant-numeric:tabular-nums}
+
+/* 聊天区 */
+.chat{position:relative;z-index:1;flex:1;overflow-y:auto;padding:16px 15px 8px;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none}
+.chat::-webkit-scrollbar{display:none}
+.bubble{max-width:85%;margin:9px 0;padding:11px 14px;border-radius:16px;line-height:var(--lh);
+  font-size:15px;word-break:break-word;animation:floatIn .32s cubic-bezier(.16,1,.3,1) both}
+.bubble.user{margin-left:auto;color:#fff;font-weight:600;background:var(--accent-grad);
+  border-bottom-right-radius:5px;box-shadow:0 6px 18px rgba(13,148,136,.28)}
+.bubble.agent{margin-right:auto;background:var(--card);border:1px solid var(--line);
+  border-bottom-left-radius:5px;box-shadow:var(--shadow-sm);color:var(--ink)}
+.bubble.step{margin-right:auto;background:#eef2f6;color:var(--muted);font-size:12.5px;
+  padding:7px 12px;border-radius:11px;border:1px solid var(--line-soft)}
+.bubble.fail{margin-right:auto;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}
+.bubble .tag{font-size:11px;opacity:.6;margin-bottom:3px;display:block}
+
+/* 报告文件卡 */
+.card-file{margin:11px 0;padding:14px 15px;border-radius:14px;display:flex;align-items:center;
+  justify-content:space-between;gap:12px;background:var(--card);border:1px solid var(--line);
+  box-shadow:var(--shadow-md);position:relative;overflow:hidden;
+  animation:floatIn .32s cubic-bezier(.16,1,.3,1) both}
+.card-file::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent-grad)}
+.card-file .meta{font-size:12.5px;color:var(--muted);line-height:1.5}
+.card-file .title{font-weight:750;color:var(--ink);margin-bottom:3px;font-size:13.5px}
+.card-file button{flex:none}
+
+/* 底部输入区 */
+.composer{position:relative;z-index:2;padding:10px 14px calc(env(safe-area-inset-bottom) + 12px);
+  background:rgba(255,255,255,.82);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border-top:1px solid var(--line-soft)}
+.quick{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px;scrollbar-width:none}
+.quick::-webkit-scrollbar{display:none}
+.chip{flex:none;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);
+  background:#fff;color:#334155;padding:8px 14px;border-radius:99px;font-size:13px;min-height:36px;
+  box-shadow:var(--shadow-sm);transition:transform .12s ease,box-shadow .2s ease,background .2s ease;
+  text-decoration:none}
+.chip:active{transform:scale(.96);background:#f1f5f9}
+.chip-ico{font-size:10px;color:var(--teal)}
+.inputrow{display:flex;gap:9px;align-items:center}
+.inputrow input{flex:1;padding:13px 16px;border-radius:26px;font-size:15px;outline:none;
+  color:var(--ink);background:#fff;border:1px solid var(--line);box-shadow:var(--shadow-sm)}
+.inputrow input::placeholder{color:var(--faint)}
+.inputrow input:focus{border-color:rgba(13,148,136,.55);box-shadow:0 0 0 3px rgba(13,148,136,.12)}
+.send{flex:none;width:48px;height:48px;border:none;border-radius:50%;font-size:22px;font-weight:800;
+  color:#fff;background:var(--accent-grad);box-shadow:0 6px 18px rgba(13,148,136,.32);
+  transition:transform .12s ease,box-shadow .2s ease}
+.send:active{transform:scale(.92)}
+.send:disabled{opacity:.45;box-shadow:none}
+.send.wide{width:100%;height:auto;border-radius:12px;padding:13px;margin-top:14px;font-size:15px}
+
+/* 遮罩弹窗：必须是 fixed 全屏 + 居中，绝不被其他规则覆盖 */
+.overlay{position:fixed;inset:0;z-index:50;background:rgba(15,23,42,.38);
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  display:flex;align-items:center;justify-content:center;padding:20px}
+.overlay.hidden,.hidden{display:none!important}
+.card{width:100%;max-width:420px;border-radius:20px;padding:24px 22px;background:#fff;
+  border:1px solid var(--line);box-shadow:var(--shadow-lg);animation:popIn .28s cubic-bezier(.16,1,.3,1) both}
+.card-kicker{font-size:11px;letter-spacing:.16em;color:var(--teal);font-weight:800;margin-bottom:10px}
+.card h2{margin:0 0 8px;font-size:20px;letter-spacing:-.02em;color:var(--ink)}
+.card p{color:var(--muted);font-size:14px;line-height:1.6}
+.card label{display:block;margin:14px 0 6px;font-size:13px;font-weight:600;color:#334155}
+.card select,.card input{width:100%;padding:11px 13px;border-radius:10px;font-size:14px;
+  background:#f8fafc;border:1px solid var(--line);color:var(--ink);margin-bottom:4px}
+.card select:focus,.card input:focus{outline:none;border-color:rgba(13,148,136,.55);background:#fff}
+.lockmsg{margin-top:12px;font-size:13px;color:#dc2626;word-break:break-word}
+
+/* 报告浮层 */
+/* .overlay 默认是 row（给单个卡片居中用的），报告浮层要「上按钮条 + 下 iframe」纵向堆叠，
+   不覆盖方向的话两块会并排，宽度相加超过屏宽 → 整体向两侧溢出、报告被切掉一大半。 */
+#reportOverlay{flex-direction:column;align-items:stretch;
+  justify-content:flex-start;padding:0}
+#reportOverlay .reportbar{flex:0 0 auto}
+#reportOverlay .reportframe{flex:1 1 auto;width:100%;height:100%;min-height:0;display:block}
+.reportbar{display:flex;gap:10px;align-items:center;
+  padding:calc(env(safe-area-inset-top) + 12px) 14px 12px;
+  background:rgba(255,255,255,.9);backdrop-filter:blur(16px);border-bottom:1px solid var(--line-soft)}
+.reportbar .chip{background:#fff}
+.reportframe{flex:1;border:none;width:100%;background:#fff}
+
+/* 动效 */
+@keyframes progflow{0%{background-position:0% 50%}100%{background-position:220% 50%}}
+@keyframes progsweep{0%{transform:translateX(-120%)}55%,100%{transform:translateX(120%)}}
+@keyframes breathe{0%,100%{box-shadow:0 2px 8px rgba(13,148,136,.35);transform:scale(1)}
+  50%{box-shadow:0 3px 16px rgba(13,148,136,.6);transform:scale(1.1)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+@keyframes floatIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes popIn{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media (prefers-reduced-motion: reduce){
+  *{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+}
