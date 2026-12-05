@@ -224,7 +224,7 @@ function openPoster(a){
 # 不碰 HTML 里七个 <h4> 的文本和标签——进度卡/时间轴靠精确字符串注入、
 # 评审靠 <h4> 正则抓章节名，动它们会断链。改为纯 CSS/JS 在浏览器端增强：
 #   ① 给每个章节标题套一层带序号徽标+分隔线的章节条；
-#   ② 顶部生成固定导航（第 N 节·共 M 节），滚动高亮当前章节，点击平滑跳转；
+#   ② 顶部生成固定导航（第 N 节·共 M 节），滚动时当前章节自动滚到导航正中，点击平滑跳转；
 #   ③ 全部标注 no-print，打印/PDF 时导航隐藏，章节条退化为普通加粗标题。
 SECTION_CSS = """
 /* —— 章节分界与阅读定位（JS 动态加 .sec-head / .sec-nav）—— */
@@ -253,6 +253,10 @@ SECTION_CSS = """
   padding:6px 11px;border-radius:8px;white-space:nowrap;transition:.15s}
 .sec-nav a:hover{background:#f1f5f9;color:var(--ink)}
 .sec-nav a.on{background:var(--teal-ink);color:#fff;font-weight:700}
+/* 左右留白：让第一/最后一节也能滚到导航正中间 */
+.sec-nav-pad{flex:0 0 auto;pointer-events:none}
+/* 点击目录跳转时，标题不被 sticky 导航盖住 */
+.sec-head h4{scroll-margin-top:96px}
 @media print{.sec-nav{display:none!important}.sec-head{margin:14px 0 8px;padding:6px 0;border-top:1px solid #ddd}
   .sec-no{background:#eee;color:#111;box-shadow:none;min-width:30px;height:30px;font-size:12px}
   .sec-of{display:none}}
@@ -291,37 +295,70 @@ SECTION_JS = r"""
       + '<span class="sec-of">第 '+(i+1)+' / '+total+' 节</span>';
     h.parentNode.replaceChild(wrap, h);
   });
-  // ② 顶部导航
+  // ② 顶部导航（左右留白让首尾章节也能滚到正中间）
   var nav = document.createElement('nav');
   nav.className = 'sec-nav no-print';
   nav.innerHTML = '<span class="sec-nav-tag">目录</span>'
+    + '<span class="sec-nav-pad"></span>'
     + heads.map(function(h,i){
         var title = (h.textContent||'').trim().replace(/^[一二三四五六七八九十]+、\s*/,'')
                      .replace(/核心$/,'').slice(0,10);
         return '<a href="#sec-'+(i+1)+'" data-sec="'+(i+1)+'">'+(zh[i]||(i+1))+'·'+title+'</a>';
-      }).join('');
+      }).join('')
+    + '<span class="sec-nav-pad"></span>';
   sheet.insertBefore(nav, sheet.firstChild);
-  // ③ 滚动高亮 + 平滑跳转
+  // ③ 自动追踪：当前章节始终滚到导航正中间
   var links = nav.querySelectorAll('a');
+  var pads = nav.querySelectorAll('.sec-nav-pad');
+  var tag = nav.querySelector('.sec-nav-tag');
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var cur = -1;
+  function sizePads(){
+    var w = nav.clientWidth;
+    if(!w || !links.length) return;
+    var firstW = links[0].offsetWidth;
+    var lastW = links[links.length-1].offsetWidth;
+    var tagW = tag ? tag.offsetWidth : 0;
+    pads[0].style.width = Math.max(0, Math.round((w-firstW)/2 - tagW - 16)) + 'px';
+    pads[1].style.width = Math.max(0, Math.round((w-lastW)/2 - 16)) + 'px';
+  }
+  function center(n, instant){
+    var a = links[n-1];
+    if(!a) return;
+    var lr = a.getBoundingClientRect(), nr = nav.getBoundingClientRect();
+    var delta = (lr.left + lr.width/2) - (nr.left + nr.width/2);
+    if(Math.abs(delta) < 2) return;
+    var max = Math.max(0, nav.scrollWidth - nav.clientWidth);
+    var left = Math.max(0, Math.min(max, nav.scrollLeft + delta));
+    try { nav.scrollTo({left:left, behavior:(instant||reduce) ? 'auto' : 'smooth'}); }
+    catch(e) { nav.scrollLeft = left; }
+  }
   Array.prototype.forEach.call(links, function(a){
     a.addEventListener('click', function(e){
       e.preventDefault();
-      var el = document.getElementById(a.getAttribute('href').slice(1));
-      if(el) el.scrollIntoView({behavior:'smooth',block:'start'});
+      var n = parseInt(a.getAttribute('data-sec'), 10);
+      var el = document.getElementById('sec-'+n);
+      if(el) el.scrollIntoView({behavior: reduce ? 'auto' : 'smooth', block:'start'});
+      center(n, false);
     });
   });
-  function sync(){
-    var cur = 1, y = window.scrollY + 130;
+  function sync(instant){
+    var next = 1, y = window.scrollY + 130;
     for(var i=1;i<=total;i++){
       var el = document.getElementById('sec-'+i);
-      if(el && el.getBoundingClientRect().top + window.scrollY <= y) cur = i;
+      if(el && el.getBoundingClientRect().top + window.scrollY <= y) next = i;
     }
+    if(next === cur) return;
+    cur = next;
     Array.prototype.forEach.call(links, function(a){
       a.classList.toggle('on', a.getAttribute('data-sec') === String(cur));
     });
+    center(cur, !!instant);
   }
-  window.addEventListener('scroll', sync, {passive:true});
-  sync();
+  window.addEventListener('scroll', function(){ sync(false); }, {passive:true});
+  window.addEventListener('resize', function(){ sizePads(); center(cur, true); });
+  sizePads();
+  sync(true);
 })();
 """
 
