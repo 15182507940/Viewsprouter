@@ -42,6 +42,10 @@ _exe_build/BUILD-INFO.txt
 *.7z
 *.msi
 
+# ===== 随包便携浏览器：约 78MB，仓库不带，生成办法见 README「四、给别人源码」 =====
+_browser/*.tar.xz
+_browser/chrome-win/
+
 # ===== 本机状态与用户数据 =====
 *.key
 *.pem

@@ -9,6 +9,18 @@
 
 ---
 
+## v2.0-win7ie — 2026-12-02 · Win7 + IE11 兼容版（内置浏览器）
+
+目标机器只有 IE11：前端全量降级到 ES5，采集端不能再依赖「用户自己去 Edge 勾远程调试」。
+
+- **前端 IE11 化**：`build_ie.py` 把 `ie_src/` 编译成 ES5（`const`/箭头函数 0 残留）、展开 CSS 变量与 `color-mix`、补 `gap`，产物写到 `minibuddy/frontend/`。
+- **随包便携 Chromium（新增 `portable_browser.py`）**：Chromium snapshot `1098351`（最后支持 Win7 的版本），裁掉测试二进制/PDB/locales 后压成 `_browser/chrome.tar.xz`（约 78MB），首次运行解压到 `%LOCALAPPDATA%\Viewsprouter\_browser\`，`--user-data-dir` 指向同目录 `profile`（登录态留本机）。
+- **采集链路改成三级**（`app.py::_bili_collect_raw` / `_douyin_collect_raw`）：① 内置浏览器（可扫码登录，唯一在 IE-only 机器上能完成登录的入口）→ ② 用户自己的 Edge/Chrome（CDP）→ ③ IE cookie 直连（`ie_cookie` + `bili_api` / `douyin_api`，DPAPI 解 HttpOnly）。
+- **不再用示例数据顶替**：抖音采集失败只给「登录 / 重试」出口，`pushDataCard` / `showDataFallback` 里抖音的示例数据入口已删除；采不到就如实报错。
+- **新增接口**：`POST /api/douyin/browser/open`（带 `platform=bilibili` 可打开 B站）、`GET /api/douyin/browser/status?platform=`、`/api/env-check` 增加 `builtin_browser` 与 `can_collect*`。
+- **去掉死路文案**：抖音不再提示「在 IE 里登录」（IE11 打开抖音是白屏）；B站 在只有 IE 时也改走内置浏览器。
+- **测试**：新增 `test_portable_browser.py`（路径解析 / 能被 `find_browsers` 看到 / 内置浏览器没登录时必须原样返回 `via=builtin`，B站 与抖音各一组）；全量 46 个测试通过。
+
 ## v1.9 — 2026-11-29 · 消除启动黑框
 
 - 根因：启动时为检测并结束旧实例，同步调用 `netstat` / `tasklist` / `taskkill` 三个控制台命令，每次闪三个黑框；这三个命令阻塞执行，也是"启动慢"的同一来源。

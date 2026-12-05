@@ -42,6 +42,14 @@ def find_browsers():
         if os.path.isdir(d):
             out.append({"id": b["id"], "label": b["label"], "dir": d,
                         "debugging": bool(read_endpoint(d))})
+    # 随包携带的便携 Chromium：只有 IE 的机器上，这是唯一能真正登录抖音的浏览器。
+    try:
+        import portable_browser
+        e = portable_browser.browser_entry()
+        if e:
+            out.append(e)
+    except Exception:
+        pass
     return out
 
 
@@ -77,6 +85,8 @@ def read_endpoint(profile_dir):
     # 这里不再请求 /json/version：该端点在这个授权端口上一律 404，而且每次
     # 请求都会占住「一次只服务一条连接」的调试端口，白白拉长后续握手时间。
     label = "Edge" if "Edge" in profile_dir else ("Chrome" if "Chrome" in profile_dir else "")
+    if "_browser" in profile_dir or "chrome-win" in profile_dir:
+        label = "Chromium（内置）"
     return {"url": "ws://127.0.0.1:%d%s" % (port, route),
             "port": port, "browser": label}
 
@@ -487,8 +497,18 @@ def drop_session():
 # 采集要十几秒到一分钟，界面靠轮询这个状态给用户画进度条。
 # B站 Cookie 方式的翻页（app.py）也写同一个状态，前端只认这一个接口。
 _PROGRESS = {"pct": 0, "stage": "", "detail": "", "ts": 0.0, "active": False,
-             "started": 0.0}   # started 给前端算「预计还需多久」
+             "started": 0.0, "platform": ""}   # started 给前端算「预计还需多久」
 _PROGRESS_LOCK = threading.Lock()
+
+
+def set_platform(name):
+    """标记这一轮采集是哪个平台（douyin / bilibili）。
+
+    前端要靠它决定失败时给什么出口：抖音没有「示例数据」这条路，
+    只有「去 IE 登录」和「重试」—— 拿示例数据顶替，出的报告和用户无关。
+    """
+    with _PROGRESS_LOCK:
+        _PROGRESS["platform"] = str(name or "")
 
 
 def set_progress(pct, stage, detail=""):

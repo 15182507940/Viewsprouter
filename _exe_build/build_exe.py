@@ -81,6 +81,19 @@ def data_files():
     team_cfg = os.path.join(MB, "team_config.json")
     if os.path.isfile(team_cfg):
         out.append((team_cfg, "minibuddy"))
+    # Win7 兼容层：Python 3.8 的 ucrtbase.dll 会导入 4 个 Win10 才内置的
+    # api-ms-win-* API set。这里把同签名转发 DLL 放进 _MEIPASS 根目录，
+    # 目标机就不必预装 Universal CRT / VC++ 运行库。
+    # 内置便携浏览器：抖音网页版在 IE11 里打不开（白屏），只有 IE 的机器
+    # 靠它真扫码登录、真采集。没这个包时功能自动退化，不影响启动。
+    chrome_pack = os.path.join(ROOT, "_browser", "chrome.tar.xz")
+    if os.path.isfile(chrome_pack):
+        out.append((chrome_pack, "_browser"))
+    apisets = os.path.join(HERE, "win7_apisets")
+    if os.path.isdir(apisets):
+        for fn in sorted(os.listdir(apisets)):
+            if fn.lower().endswith(".dll"):
+                out.append((os.path.join(apisets, fn), "."))
     return out
 
 
@@ -244,7 +257,10 @@ def main():
     hidden = (["runtime_paths", "app", "cloud_team", "sandbox", "session_store",
                "agent.loop", "agent.reviewer", "agent.scout", "agent.executor",
                "agent.memory", "agent.llm", "tools.base", "tools.registry",
-               "tools.cocoon_progress"]
+               "tools.cocoon_progress",
+               # 采集链路里在函数体内 import，且 exe 里必须能找到（只有 IE 的机器全靠它）
+               "bili_api", "bili_live", "douyin_api", "douyin_live", "ie_cookie",
+               "portable_browser", "cdp"]
               + ["tools." + n for n in names])
     excludes = ["tkinter", "matplotlib", "numpy", "PIL", "pytest", "IPython",
                 "jupyter", "scipy", "pandas", "PyQt5", "PySide2", "wx"]

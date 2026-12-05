@@ -4,6 +4,10 @@ import sys
 import tempfile
 HERE=os.path.dirname(os.path.abspath(__file__));ROOT=os.path.dirname(HERE)
 sys.path.insert(0,ROOT);os.environ.setdefault("DEEPSEEK_API_KEY","sk-test-not-real")
+# 兼容版源码来自 git archive，不含本机 team_config.json（真凭据有意不进仓库）。
+# 这里给一个无效地址让云端判定为「已启用」，心跳失败也会按既有逻辑返回 ok。
+os.environ.setdefault("VP_CLOUD_URL","https://example.invalid")
+os.environ.setdefault("VP_INVITE_CODE","test-invite")
 import app,cloud_team as C
 
 T=tempfile.mkdtemp(prefix="vw_consent_")

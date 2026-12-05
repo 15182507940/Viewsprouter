@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Viewsprouter · 信息茧房检测</title>
   <link rel="stylesheet" href="style.css?v=202611191900">
@@ -300,6 +301,7 @@
             <div class="cprog-detail" id="cprogDetail">准备中…</div>
             <div class="cprog-actions">
               <button type="button" class="ghost-btn cprog-btn" id="cprogCancelBtn" hidden>取消采集</button>
+              <button type="button" class="ghost-btn cprog-btn" id="cprogDemoBtn" hidden>用示例数据继续</button>
               <button type="button" class="ghost-btn cprog-btn" id="cprogRetryBtn" hidden>重试</button>
             </div>
           </div>
@@ -452,6 +454,7 @@
       </div>
 
       <div class="modal-actions">
+        <button type="button" class="modal-btn primary" id="dyLoginGo" hidden>在 IE 里打开抖音登录</button>
         <button type="button" class="modal-btn ghost" id="dyCancel">取消</button>
       </div>
     </div>
@@ -740,7 +743,8 @@ class MySkill(Tool):
     </div>
   </div>
 
+  <script src="ie-polyfills.js?v=20261202ie"></script>
   <script src="motion.js?v=202611092057"></script>
-  <script src="app.js?v=202611191916"></script>
+  <script src="app.js?v=202612021800"></script>
 </body>
 </html>

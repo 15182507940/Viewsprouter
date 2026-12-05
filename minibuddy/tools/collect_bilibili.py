@@ -64,11 +64,22 @@ class CollectBilibili(Tool):
 
         if not r.get("ok"):
             err = str(r.get("error") or "采集失败")
-            # 把「下一步用户该做什么」写成模型能直接复述的一句话
-            if r.get("need_debug") or "远程调试" in err:
+            # 把「下一步用户该做什么」写成模型能直接复述的一句话。
+            # 注意：只有 IE **不是**障碍 —— 本机只有 IE 时走 cookie 直连，缺的只是「登录过一次」。
+            if r.get("need_login") or "登录" in err:
+                if r.get("via") == "builtin":
+                    # 内置浏览器那条路：页面已经打开，只差用户在里面登录一次
+                    hint = ("程序已经把自带的浏览器打开在 B站 页面上了：请用户在那个窗口里"
+                            "登录一次（手机扫码或账号密码都行），回来说「登录好了」，再采一次；"
+                            "登录态留在本机，之后不用再登，也不需要装任何东西")
+                else:
+                    hint = ("下一步请用户在界面上点「在 IE 里登录 B站」，用 IE 登录一次后说「登录好了」；"
+                            "登录态会自动被取到，不需要装软件、不需要开远程调试")
+            elif r.get("need_debug") or "远程调试" in err:
                 hint = "下一步需要用户在浏览器里勾一次「允许远程调试」（地址在错误信息里），然后再说一次"
-            elif r.get("need_login") or "登录" in err:
-                hint = "下一步需要用户先在打开的那个 B站 标签页里登录一次，然后再说一次"
+            elif r.get("need_browser"):
+                hint = ("本机既没有可自动采集的浏览器，IE 里也还没有 B站 登录态；"
+                        "请让用户点「在 IE 里登录 B站」登录一次，或导入一份记录文件")
             elif "0 条" in err or "没采到" in err:
                 hint = "这个时间范围内没有观看历史，建议改成全部历史再试"
             else:

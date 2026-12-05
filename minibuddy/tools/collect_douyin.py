@@ -17,9 +17,10 @@ class CollectDouyin(Tool):
     category = "数据"
     needs = ("collector",)
     description = (
-        "去用户已登录的浏览器里采集一次抖音观看记录（含点赞），落成本机 CSV 并返回路径与条数。"
+        "采集一次抖音观看记录（含点赞），落成本机 CSV 并返回路径与条数。"
+        "有 Chromium 浏览器时连浏览器采；只有 IE 时改读 IE 里的登录态直连接口，同样能采。"
         "当用户要求检测/分析抖音数据、但本机还没有观看记录时，先调它；"
-        "采完用返回的 path 调 read_records。整个过程约 30–180 秒，会打开抖音标签页。"
+        "采完用返回的 path 调 read_records。整个过程约 30–180 秒。"
     )
     parameters = {
         "days": {
@@ -59,10 +60,17 @@ class CollectDouyin(Tool):
         if not r.get("ok"):
             err = str(r.get("error") or "采集失败")
             low = err.lower()
-            if "调试" in err or "devtools" in low:
+            if r.get("need_login") or "登录" in err:
+                # 只有 IE 不是障碍 —— 本机只有 IE 时走 IE cookie 直连，缺的只是「登录过一次」。
+                hint = ("下一步请用户在界面上点「在 IE 里登录抖音」，用 IE 登录一次后说「登录好了」；"
+                        "登录态会被自动读到，然后请重新调用本工具继续采集。"
+                        "注意：不要改用内置示例数据 —— 那份数据和用户账号无关，出了报告也没有意义")
+            elif "调试" in err or "devtools" in low:
                 hint = "下一步需要用户在浏览器的 edge://inspect 页面勾一次「允许远程调试」（地址在错误信息里），然后再说一次"
-            elif "登录" in err:
-                hint = "下一步需要用户先在打开的抖音标签页里登录一次，然后再说一次"
+            elif r.get("need_browser"):
+                hint = ("本机既没有可自动采集的浏览器，IE 里也还没有抖音登录态；"
+                        "请让用户点「在 IE 里登录抖音」登录一次，登录后重新调用本工具继续采集；"
+                        "不要用内置示例数据顶替")
             elif "0 条" in err or "没采到" in err:
                 hint = "这个时间范围内没有观看历史，建议改成全部历史再试"
             else:

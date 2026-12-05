@@ -48,7 +48,6 @@ a = Analysis(
     runtime_hooks=[],
     excludes=EXCLUDES,
     noarchive=False,
-    optimize=0,
 )
 pyz = PYZ(a.pure)
 exe = EXE(
@@ -85,7 +84,10 @@ def main():
 
     hidden = (["runtime_paths", "app", "cloud_team", "sandbox", "session_store",
                "agent.loop", "agent.reviewer", "tools.base", "tools.registry",
-               "tools.cocoon_progress"]
+               "tools.cocoon_progress",
+               # 采集链路里在函数体内 import，且 exe 里必须能找到（只有 IE 的机器全靠它）
+               "bili_api", "bili_live", "douyin_api", "douyin_live", "ie_cookie",
+               "portable_browser", "cdp"]
               + ["tools." + n for n in names])
     excludes = ["tkinter", "matplotlib", "numpy", "PIL", "pytest", "IPython",
                 "jupyter", "scipy", "pandas", "PyQt5", "PySide2", "wx"]

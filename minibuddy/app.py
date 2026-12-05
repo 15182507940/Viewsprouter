@@ -947,7 +947,56 @@ def api_clear_key():
     })
 
 
-tasks = {}  # task_id -> queue.Queue
+class _TaskChannel:
+    """一条任务的事件通道：SSE 推、轮询拉，两条路读同一份事件。
+
+    为什么要有轮询：IE11 没有 EventSource，前端只能靠定时 GET 取事件。
+    以前 tasks 里只放一个 queue.Queue，queue 被读一次就没了，轮询拿不到历史，
+    所以这里额外留一份带序号的列表（_items），两种读法各取所需、互不干扰。
+    """
+
+    def __init__(self):
+        self._q = queue.Queue()
+        self._items = []          # [(event, payload), ...] 全量事件，供轮询回放
+        self._lock = threading.Lock()
+        self.ended = False
+        self.created = time.time()
+
+    def put(self, item):
+        event = item[0] if isinstance(item, tuple) and item else ""
+        with self._lock:
+            self._items.append(item)
+            if event in ("done", "failed"):
+                self.ended = True
+        self._q.put(item)
+
+    def get(self, timeout=None):
+        """给 SSE 用：行为和原来的 queue.Queue.get 一致，空队列抛 queue.Empty。"""
+        return self._q.get(timeout=timeout)
+
+    def since(self, idx):
+        """给轮询用：返回 [(序号, 事件名, 数据), ...]，序号是全局稳定的。"""
+        with self._lock:
+            total = len(self._items)
+            start = max(0, min(idx, total))
+            return [(i, self._items[i][0], self._items[i][1])
+                    for i in range(start, total)]
+
+    @property
+    def size(self):
+        with self._lock:
+            return len(self._items)
+
+
+def _sweep_tasks(max_age=3 * 3600):
+    """清掉太老的通道，别让这个 dict 一直涨（一轮任务留 3 小时够前端回看）。"""
+    now = time.time()
+    for tid, ch in list(tasks.items()):
+        if now - getattr(ch, "created", now) > max_age:
+            tasks.pop(tid, None)
+
+
+tasks = {}  # task_id -> _TaskChannel（事件队列 + 可轮询的事件列表）
 chat_contexts = {}  # report_id -> {metrics, psych, resources, plan, identity}
 LAST_RUN = {"task": "", "summary": ""}  # 跨轮记忆：上一轮任务与结果摘要（多轮上下文）
 # 会话隔离：上一轮摘要也得分开放。以前只有一份全局的，新对话第一句就把上一条
@@ -1361,6 +1410,122 @@ def _rebind_data_path(tools, path):
         print(f"[采集] 已把 {n} 个工具的默认数据路径切到 {path}")
 
 
+def _bili_collect_raw(days=0, browser_id=None, mod=None):
+    """B站采集的三条路：内置浏览器 → 用户自己的浏览器(CDP) → IE 登录态直连。
+
+    为什么要内置浏览器优先：只有 IE 的机器上，IE11 打开 B站 同样是白屏/降级页，
+    「在 IE 里登录」只能让接口直连拿到 SESSDATA，用户根本没法在 IE 里完成扫码。
+    真正能完成「扫码登录 → 采到数据」闭环的，只有随包携带的那个 Chromium。
+    它登录一次就一直有效（登录态存在自己的 profile 里），所以先问它。
+
+    返回 (rows, err, info)，与 bili_live.collect 同签名，调用方不用关心走的是哪条路。
+    """
+    import douyin_live as dl
+
+    days_i = 0
+    try:
+        days_i = int(days or 0)
+    except (TypeError, ValueError):
+        days_i = 0
+
+    if mod is None:
+        import bili_live as mod
+
+    # 标记平台：前端失败时要靠这个决定出口文案（B站 给「登录 / 重试」）
+    try:
+        dl.set_platform("bilibili")
+    except Exception:
+        pass
+
+    has_chromium = False
+    try:
+        has_chromium = bool(dl.find_browsers())
+    except Exception:
+        pass
+
+    ok, why = _browser_probe()
+    rows, err, info = None, "", {}
+    builtin_fail = None          # (err, info)：内置浏览器给出的结论，优先级最高
+
+    # ① 内置浏览器优先（只有 IE 的机器上，这是唯一能扫码登录的地方）
+    try:
+        import portable_browser
+        if portable_browser.bundled():
+            # 第一次要解压（约 80MB → 200MB，10–30 秒），先把进度条说清楚
+            if not portable_browser.installed():
+                dl.set_progress(2, "connect", "正在准备内置浏览器（首次约需十几秒）…")
+            b_ok, b_msg = portable_browser.ensure_running("https://www.bilibili.com/")
+            print(f"[Agent·B站] 内置浏览器：{b_msg}")
+            if b_ok:
+                dl.set_progress(3, "connect", "正在用内置浏览器读取…")
+                try:
+                    rows, err, info = mod.collect("builtin", days=days_i)
+                except Exception as e:
+                    print(f"[Agent·B站] 内置浏览器采集异常：{e}")
+                    rows, err, info = None, f"采集异常：{e}", {}
+                if rows is None:
+                    builtin_fail = (err, dict(info or {}))
+    except Exception as e:
+        print(f"[Agent·B站] 内置浏览器不可用：{e}")
+
+    # ② 用户自己装着的 Edge/Chrome（并且已经勾了「允许远程调试」）
+    #    内置浏览器已经给过结论就不再试：那是平台级的结论（没登录/风控），
+    #    换一个浏览器也只会回同一句，白等几十秒还多一句让人困惑的报错。
+    cdp_err = ""
+    if rows is None and ok and builtin_fail is None:
+        dl.set_progress(3, "connect", "正在连接浏览器…")
+        try:
+            rows, err, info = mod.collect(browser_id, days=days_i)
+            if rows is None:
+                cdp_err = err
+        except Exception as e:
+            print(f"[Agent·B站] CDP 路径异常：{e}")
+            rows, err, info = None, f"采集异常：{e}", {}
+            cdp_err = err
+    elif rows is None and builtin_fail is None:
+        print(f"[Agent·B站] CDP 不可用（{why}）")
+
+    if rows is None and builtin_fail is not None:
+        # 内置浏览器已经给过结论（没登录 / 风控 / 其它）：以它为准，
+        # 别再用「IE 没登录」把更贴近本机的事实盖掉。
+        b_err, b_info = builtin_fail
+        out = dict(b_info)
+        out["via"] = "builtin"
+        out.setdefault("login_url", "https://passport.bilibili.com/login")
+        if cdp_err:
+            out["cdp_error"] = cdp_err
+        return None, b_err or "内置浏览器没能读到数据", out
+
+    # ③ IE 登录态直连：完全不碰浏览器自动化，只有 IE 的机器照样能采
+    if rows is None:
+        try:
+            import bili_api
+            import ie_cookie
+            print(f"[Agent·B站] {ie_cookie.describe()}")
+            dl.set_progress(5, "connect", "正在从 IE 读取 B站 登录态…")
+            _r2, _e2, _i2 = bili_api.collect(days=days_i)
+        except Exception as e:
+            print(f"[Agent·B站] IE 直连异常：{e}")
+            _r2, _e2, _i2 = None, f"读取 IE 登录态失败：{e}", {}
+        if _r2 is not None:
+            rows, err, info = _r2, "", _i2
+        elif ok and err:
+            # CDP 真跑过、并且给了明确失败原因（没登录 / 没数据 / 被风控）。
+            # IE 只是兜底，兜底也失败时不该用它把更准确的诊断盖掉。
+            pass
+        elif not rows:
+            if has_chromium and not ok:
+                err = ("浏览器在，但还没开远程调试：在 Edge 地址栏打开 "
+                       "edge://inspect/#remote-debugging，勾上「允许远程调试」，再点一次采集")
+                info = {"need_debug": True, "reason": why}
+            else:
+                err = _e2 or err
+                info = dict(_i2 or {})
+                info.setdefault("login_url", "https://passport.bilibili.com/login")
+                info.setdefault("via", "ie_cookie")
+    return rows, err, info
+
+
 def _make_agent_collector(box, session_id=None):
     """给 collect_bilibili 工具用的采集入口（真正的活在 app.py 里）。
 
@@ -1378,16 +1543,9 @@ def _make_agent_collector(box, session_id=None):
         except Exception as _e:
             print(f"[Agent·采集] 重载采集模块失败（继续用已加载版本）：{_e}")
 
-        douyin_live.set_progress(3, "connect", "正在连接浏览器…")
-        info = {}
-        try:
-            rows, err, info = bili_live.collect(None, days=int(days or 0))
-        except Exception as e:
-            print(f"[Agent·采集] 异常：{e}")
-            douyin_live.finish_progress(False, f"采集异常：{e}")
-            return {"ok": False, "error": f"采集异常：{e}"}
+        rows, err, info = _bili_collect_raw(days, mod=bili_live)
 
-        if err:
+        if rows is None and err:
             print(f"[Agent·采集] 失败：{err}")
             douyin_live.finish_progress(False, err)
             payload = {"ok": False, "error": err}
@@ -1419,25 +1577,143 @@ def _make_agent_collector(box, session_id=None):
     return collect
 
 
+def _douyin_collect_raw(days=0, browser_id=None):
+    """抖音采集的两条路：CDP 驱动浏览器 → 读 IE 登录态直连接口。
+
+    和 B站 的 _make_agent_collector 一个套路，理由也一样：本机没有可被 CDP 驱动的
+    浏览器（只有 IE）时，「采不到」不是事实，只是「登录态拿不到」——而 IE 里登录过
+    抖音之后，sessionid 就躺在 IE 的 cookie 库里，读出来直连接口即可。
+
+    返回 (payload, err, info)，与 douyin_live.collect 同签名，调用方不用关心走的是哪条路。
+    """
+    import douyin_live as dl
+
+    days_i = 0
+    try:
+        days_i = int(days or 0)
+    except (TypeError, ValueError):
+        days_i = 0
+
+    # 标记平台：前端失败时要靠这个决定出口（抖音只给「登录 / 重试」，不给示例数据）
+    try:
+        dl.set_platform("douyin")
+    except Exception:
+        pass
+
+    has_chromium = False
+    try:
+        import douyin_live as _dl
+        has_chromium = bool(_dl.find_browsers())
+    except Exception:
+        pass
+
+    ok, why = _browser_probe()
+    payload, err, info = None, "", {}
+    builtin_fail = None          # (err, info)：内置浏览器给出的结论，优先级最高
+
+    # ① 内置浏览器优先：抖音网页版是现代前端，IE11 打开是白屏，用户能扫码登录的
+    #    只有这个「程序自带的浏览器」。它登录过一次就一直有效，所以先问它。
+    try:
+        import portable_browser
+        if portable_browser.bundled():
+            if not portable_browser.installed():
+                dl.set_progress(2, "connect", "正在准备内置浏览器（首次约需十几秒）…")
+            b_ok, b_msg = portable_browser.ensure_running()
+            print(f"[Agent·抖音] 内置浏览器：{b_msg}")
+            if b_ok:
+                dl.set_progress(3, "connect", "正在用内置浏览器读取…")
+                try:
+                    payload, err, info = dl.collect("builtin", days=days_i)
+                except Exception as e:
+                    print(f"[Agent·抖音] 内置浏览器采集异常：{e}")
+                    payload, err, info = None, f"采集异常：{e}", {}
+                if payload is None:
+                    builtin_fail = (err, dict(info or {}))
+    except Exception as e:
+        print(f"[Agent·抖音] 内置浏览器不可用：{e}")
+
+    # ② 用户自己装着的 Edge/Chrome（并且已经勾了「允许远程调试」）
+    #    内置浏览器已经给过结论（没登录 / 风控）就不再试：结论是平台级的，
+    #    换一个浏览器也只是同一句「没登录」，白等 40 秒还多一句让人困惑的报错。
+    cdp_err = ""
+    if payload is None and ok and builtin_fail is None:
+        dl.set_progress(3, "connect", "正在连接浏览器…")
+        try:
+            payload, err, info = dl.collect(browser_id, days=days_i)
+            if payload is None:
+                cdp_err = err
+        except Exception as e:
+            print(f"[Agent·抖音] CDP 路径异常：{e}")
+            payload, err, info = None, f"采集异常：{e}", {}
+            cdp_err = err
+    elif payload is None and builtin_fail is None:
+        print(f"[Agent·抖音] CDP 不可用（{why}）")
+
+    if payload is None and builtin_fail is not None:
+        # 内置浏览器这条路已经给过结论了（需要登录 / 风控 / 其它）：以它为准，
+        # 不再往 IE cookie 那条死路（IE 根本登不上抖音）上绕。
+        b_err, b_info = builtin_fail
+        out = dict(b_info)
+        out["via"] = "builtin"
+        out.setdefault("login_url", "https://www.douyin.com/")
+        if cdp_err:
+            out["cdp_error"] = cdp_err
+        return None, b_err or "内置浏览器没能读到数据", out
+
+    if payload is None:
+        try:
+            import douyin_api
+            print(f"[Agent·抖音] {douyin_api.describe()}")
+            _p2, _e2, _i2 = douyin_api.collect(days=days_i)
+        except Exception as e:
+            print(f"[Agent·抖音] IE 直连异常：{e}")
+            _p2, _e2, _i2 = None, f"读取 IE 登录态失败：{e}", {}
+        if _p2 is not None:
+            payload, err, info = _p2, "", _i2
+        elif _i2.get("need_login"):
+            # 登录是唯一硬前置：IE 里没有抖音登录态时，不管 CDP 那边报什么，
+            # 先把「去登录」这条可执行的路摆在前面（CDP 的原因放进 cdp_error，
+            # 前端弹窗的备用方案里还能看到「勾一次允许远程调试」）。
+            _cdp_err = err
+            err = _e2 or "抖音还没登录"
+            info = dict(_i2 or {})
+            info.setdefault("login_url", "https://www.douyin.com/")
+            info.setdefault("via", "ie_cookie")
+            if ok and _cdp_err:
+                info["cdp_error"] = _cdp_err
+        elif ok and err:
+            # CDP 真跑过并给了原因，别被 IE 兜底的报错盖掉
+            pass
+        elif has_chromium and not ok:
+            err = ("浏览器在，但还没开远程调试：在 Edge 地址栏打开 "
+                   "edge://inspect/#remote-debugging，勾上「允许远程调试」，再点一次采集")
+            info = {"need_debug": True, "reason": why}
+        else:
+            err = _e2 or err
+            info = dict(_i2 or {})
+            info.setdefault("login_url", "https://www.douyin.com/")
+            info.setdefault("via", "ie_cookie")
+    return payload, err, info
+
+
 def _make_agent_douyin_collector(box, session_id=None):
     """抖音采集回调：与界面「采集抖音观看记录」按钮走同一条代码路径。
 
     B站在 _make_agent_collector 里是 bili_live → _bili_rows → _write_bili_csv；
-    抖音这里是 douyin_live → _ingest（同一套 CSV 列）→ 注册样本 → 回灌路径。
+    抖音这里是「CDP 或 IE 直连」→ _ingest（同一套 CSV 列）→ 注册样本 → 回灌路径。
     两边最后都落到「本会话的 CSV + 工具默认路径」，所以后续报告链路完全一致。
     """
     def collect(days=0):
         import json
         import douyin_live
 
-        douyin_live.set_progress(3, "connect", "正在连接浏览器…")
-        payload, err, info = douyin_live.collect(None, days=int(days or 0))
+        payload, err, info = _douyin_collect_raw(days)
         if err:
             print(f"[Agent·抖音] 失败：{err}")
             douyin_live.finish_progress(False, err)
             return {"ok": False, "error": err, **(info or {})}
         _rows, err2, stats = _ingest(json.dumps(payload, ensure_ascii=False),
-                                     "抖音浏览器采集（Agent）", session_id)
+                                     "抖音采集（Agent）", session_id)
         if err2:
             douyin_live.finish_progress(False, str(err2)[:120])
             return {"ok": False, "error": err2, **(info or {})}
@@ -1562,6 +1838,30 @@ def _explicit_collect_platform(text):
 
 
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
+              session_id="default", report_id="", uid="", force_report=False):
+    """后台线程入口：把整条链路包起来，**任何**异常都必须变成前端看得见的事件。
+
+    为什么需要这层包装（12-02 验收机器实测）：原来只有主循环那一小段在 try 里，
+    它前面的「建 LLM / 装配工具 / 裁剪时间范围」如果抛错，线程会静默死掉——
+    前端一个事件都收不到，界面永远停在「正在准备采集 0%」，
+    用户只能判断成"卡死了"。现在前置步骤出错也会推 failed，界面会当场说明原因。
+    """
+    try:
+        return _run_agent_impl(task_id, user_task, identity, sample, q, days, dialog,
+                               session_id, report_id, uid, force_report)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        msg = ("这一轮没跑起来：%s: %s" % (type(e).__name__, str(e)[:160]))
+        try:
+            q.put(("failed", {"message": msg + "。可以点右下角「用示例数据继续」先把流程跑通；"
+                                         "把这段提示截图发回来能定位到具体位置。"}))
+        except Exception:
+            pass
+        return None
+
+
+def _run_agent_impl(task_id, user_task, identity, sample, q, days=0, dialog=None,
               session_id="default", report_id="", uid="", force_report=False):
     """后台线程：跑主循环，事件推入 queue。
 
@@ -2091,7 +2391,8 @@ def create_task():
         else:
             return jsonify({"error": "未知数据源"}), 400
     task_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
-    q = queue.Queue()
+    _sweep_tasks()
+    q = _TaskChannel()
     tasks[task_id] = q
     # 【范围】用户界面上选的时间范围（近 N 天），0/缺省 = 全部历史
     try:
@@ -2163,14 +2464,47 @@ def _sse_safe(obj):
 
 @app.route("/api/stream/<task_id>")
 def stream(task_id):
+    """同一个地址两种读法。
+
+    · 不带 poll：SSE 长连接，现代浏览器用（推得即时）。
+    · 带 poll=1&from=N：返回从第 N 条开始的增量事件，IE11 用（它没有 EventSource）。
+    两种读法都从 _TaskChannel 拿同一份事件，互不消耗。
+    """
+    ch = tasks.get(task_id)
+
+    if "poll" in request.args:
+        # —— IE11 轮询分支 ——
+        try:
+            frm = int(request.args.get("from") or 0)
+        except (TypeError, ValueError):
+            frm = 0
+        if ch is None:
+            return jsonify({"items": [{"i": 0, "event": "failed",
+                                       "data": {"message": "任务不存在或已结束，请重新提交"}}],
+                            "ended": True, "next": 1})
+        items = []
+        for idx, event, payload in ch.since(frm):
+            try:
+                body = json.dumps(payload, ensure_ascii=False, default=_sse_safe)
+                data = json.loads(body)          # 过一遍，保证能安全再序列化回去
+            except Exception as ex:
+                print(f"[轮询] 事件数据异常，已跳过明细：{type(ex).__name__}: {ex}")
+                data = {"message": "这一步的数据明细格式异常，已跳过明细",
+                        "error": str(ex)[:120]}
+            items.append({"i": idx, "event": event, "data": data})
+        next_idx = items[-1]["i"] + 1 if items else frm
+        # 任务已结束、且这次把剩下的事件都给出去了，才告诉前端可以停
+        return jsonify({"items": items,
+                        "ended": bool(ch.ended and next_idx >= ch.size),
+                        "next": next_idx})
+
     def gen():
-        q = tasks.get(task_id)
-        if not q:
+        if ch is None:
             yield "event: failed\ndata: {\"message\":\"任务不存在或已结束，请重新提交\"}\n\n"
             return
         while True:
             try:
-                event, payload = q.get(timeout=30)
+                event, payload = ch.get(timeout=30)
                 try:
                     body = json.dumps(payload, ensure_ascii=False, default=_sse_safe)
                 except Exception as ex:
@@ -2183,7 +2517,6 @@ def stream(task_id):
                     break
             except queue.Empty:
                 yield ": keepalive\n\n"
-        tasks.pop(task_id, None)
     return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -2767,7 +3100,9 @@ def bilibili_live_collect():
 
     douyin_live.set_progress(3, "connect", "正在连接浏览器…")
     try:
-        rows, err, info = bili_live.collect(body.get("browser"), days=days)
+        # 和 Agent 侧共用同一条采集链路（内置浏览器 → 用户浏览器 → IE 直连），
+        # 这样「点按钮采的」和「Agent 采的」不会给出两种不同的诊断。
+        rows, err, info = _bili_collect_raw(days, body.get("browser"), mod=bili_live)
     except Exception as e:
         print(f"[B站·直采] 异常：{e}")
         douyin_live.finish_progress(False, f"采集异常：{e}")
@@ -3054,7 +3389,7 @@ def douyin_live_collect():
         days = max(0, int(d.get("days") or 0))
     except (TypeError, ValueError):
         days = 0
-    payload, err, info = douyin_live.collect(browser_id, days=days)
+    payload, err, info = _douyin_collect_raw(days, browser_id)
     # 把逐页诊断落盘：翻页游标、每页条数、interface 返回的字段名都在里面。
     # 出问题（比如点赞只抓到一页）时不用让用户重采一遍，直接看这个文件就行。
     try:
@@ -3100,6 +3435,250 @@ def resource_feedback_api():
 def collect_progress():
     """采集进度：前端在等待采集返回期间轮询这个接口画进度条。"""
     return jsonify(douyin_live.get_progress())
+
+
+# ---------------------------------------------------------------------------
+# 内置示例数据：机器上只有 IE、没有可驱动的浏览器时的兜底数据源。
+#
+# 为什么需要它：自动采集靠 CDP 驱动用户自己的 Chromium 浏览器（Edge / Chrome），
+# 只有 IE 的机器上根本连不上，采集必然失败。此时给用户一条「一键载入示例数据」的
+# 路，整条检测/报告链路就能当场跑完，而不是卡在采集那一步。
+# 明确标注为「示例数据」，不冒充用户本人的观看记录。
+# ---------------------------------------------------------------------------
+DEMO_FILES = {
+    "cocoon": ("demo_cocoon.csv", "茧房型示例（同类内容反复推送）"),
+    "balanced": ("demo_balanced.csv", "均衡型示例（话题比较分散）"),
+}
+
+
+def _bundled_sample_dir():
+    """内置示例数据目录：开发态在仓库根 samples/，打包后在 exe 解包根 samples/。"""
+    cands = []
+    base = getattr(sys, "_MEIPASS", "") or ""
+    if base:
+        cands.append(os.path.join(base, "samples"))
+    cands.append(os.path.join(os.path.dirname(HERE), "samples"))
+    cands.append(os.path.join(HERE, "samples"))
+    for d in cands:
+        if d and os.path.isdir(d):
+            return d
+    return ""
+
+
+def _browser_probe():
+    """本机有没有「能被 CDP 驱动」的浏览器 —— 只用来决定走哪条采集路。
+
+    注意：这**不是**「能不能采集」的判定。返回 False 只代表「浏览器自动化那条路
+    不通」，采集会改走 bili_api（从 IE 的 cookie 库取登录态直连接口）。
+    只有在两条路都不通时，才轮到提示用户去登录。
+
+    返回 (ok, 人话原因)。
+    """
+    try:
+        import douyin_live as _dl
+        browsers = _dl.find_browsers()
+    except Exception as e:                                    # 探测本身出错也不该拖住任务
+        return False, "浏览器探测失败（%s）" % str(e)[:60]
+    if not browsers:
+        return False, "没找到 Edge / Chrome（本机只有 IE）"
+    if not any(b.get("debugging") for b in browsers):
+        return False, "浏览器没打开远程调试（edge://inspect 里勾「允许远程调试」）"
+    return True, ""
+
+
+@app.route("/api/demo/load", methods=["POST"])
+def demo_load():
+    """把内置示例数据入库，注册成当前会话的数据源。
+
+    走的是和「导入 CSV」完全相同的 _ingest 链路（同一份解析、同一份落盘、同一套统计），
+    所以示例数据能跑通的东西，真实导入的数据一定也能跑通。
+    """
+    body = request.get_json(silent=True) or {}
+    sid = _sid(body.get("session_id") or request.args.get("session_id"))
+    kind = str(body.get("kind") or "cocoon").lower()
+    fname, label = DEMO_FILES.get(kind, DEMO_FILES["cocoon"])
+    folder = _bundled_sample_dir()
+    if not folder:
+        return jsonify({"ok": False,
+                        "error": "这个安装包里没有内置示例数据（samples 目录缺失）"}), 404
+    path = os.path.join(folder, fname)
+    if not os.path.isfile(path):
+        return jsonify({"ok": False, "error": "示例数据文件缺失：%s" % fname}), 404
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except Exception as e:
+        return jsonify({"ok": False, "error": "示例数据读取失败：%s" % e}), 500
+    payload, err, stats = _ingest(text, "内置示例数据", sid)
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    payload.update({"ok": True, "sample": "imported", "kind": kind, "label": label})
+    print("[示例] 已载入 %s：%s 条（会话 %s）" % (fname, stats.get("count"), sid))
+    return jsonify(payload)
+
+
+@app.route("/api/env-check")
+def env_check():
+    """给我自己看的体检：本机能不能自动采集、有没有现成数据、示例数据在不在。
+
+    前端拿它决定「要不要在一开始就提示用示例数据」，省得用户盯着进度条猜。
+    现在还要回答一个新问题：**只有 IE 的机器能不能采** —— 能，只要 IE 里登录过。
+    """
+    ok_browser, why = _browser_probe()
+    sid = _sid(request.args.get("session_id"))
+    table = samples_for(sid)
+    has_data = any(os.path.exists(p) and os.path.getsize(p) > 0 for p in table.values())
+    folder = _bundled_sample_dir()
+    demo = bool(folder) and all(
+        os.path.isfile(os.path.join(folder, fn)) for fn, _ in DEMO_FILES.values())
+
+    # IE 登录态：有浏览器自动化就不必问；没有才需要这条路兜底
+    ie_login = False
+    dy_login = False
+    try:
+        import ie_cookie
+        ie_login = ie_cookie.has_bili_login()
+    except Exception as e:
+        print(f"[env-check] 读 IE cookie 失败：{e}")
+    try:
+        import douyin_api
+        dy_login = douyin_api.has_login()
+    except Exception as e:
+        print(f"[env-check] 读 IE 里的抖音登录态失败：{e}")
+
+    # 内置浏览器：只有 IE 的机器靠它「真登录、真采集」，所以体检里要说清楚它在不在
+    builtin = {"bundled": False, "installed": False, "running": False,
+               "bili_login": False, "douyin_login": False}
+    try:
+        import portable_browser
+        builtin["bundled"] = bool(portable_browser.bundled())
+        builtin["installed"] = bool(portable_browser.installed())
+        if builtin["installed"] and portable_browser.running():
+            builtin["running"] = True
+            builtin["bili_login"] = bool(portable_browser.bili_logged_in())
+            builtin["douyin_login"] = bool(portable_browser.douyin_logged_in())
+    except Exception as e:
+        print(f"[env-check] 内置浏览器状态读取失败：{e}")
+
+    return jsonify({"ok": True, "has_chromium": bool(ok_browser), "browser_reason": why,
+                    "ie_login": bool(ie_login),
+                    "douyin_login": bool(dy_login),
+                    "builtin_browser": builtin,
+                    "can_collect": bool(ok_browser) or bool(ie_login) or builtin["bundled"],
+                    "can_collect_douyin": (bool(ok_browser) or bool(dy_login)
+                                           or builtin["bundled"]),
+                    "has_data": has_data, "demo_available": demo,
+                    "login_url": "https://passport.bilibili.com/login",
+                    "douyin_login_url": "https://www.douyin.com/"})
+
+
+@app.route("/api/douyin/browser/open", methods=["POST"])
+def douyin_browser_open():
+    """启动随包携带的便携 Chromium，让用户在里面扫码登录。
+
+    为什么不用 IE：抖音/B站 网页版都是现代前端，IE11 打开是白屏，在 IE 里根本登不上。
+    所以「只有 IE 的机器」要真采，只能把浏览器一起带上——浏览器由程序带着走，
+    登录态存在它自己的 profile 里，下次不用再扫。首次需要解压（约 80MB，10–30 秒）。
+
+    body.platform 决定打开哪个站：douyin（默认）/ bilibili。
+    """
+    body = request.get_json(silent=True) or {}
+    plat = str(body.get("platform") or request.args.get("platform") or "douyin").lower()
+    is_bili = plat.startswith("bili")
+    url = "https://www.bilibili.com/" if is_bili else "https://www.douyin.com/"
+    try:
+        import portable_browser
+        if not portable_browser.bundled():
+            return jsonify({"ok": False,
+                            "error": "安装包里没有内置浏览器（_browser/chrome.tar.xz 缺失）"}), 404
+        ok, msg = portable_browser.ensure_running(url)
+        print(f"[内置浏览器] {msg}")
+        if not ok:
+            return jsonify({"ok": False, "error": msg}), 500
+        # 用户点了平台按钮，窗口必须到最前面 —— 否则 IE 全屏挡着，看起来像没反应
+        portable_browser.focus_page()
+        return jsonify({"ok": True, "running": True, "platform": plat,
+                        "logged_in": bool(portable_browser.logged_in(plat)),
+                        "detail": portable_browser.describe()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "启动内置浏览器失败：%s" % e}), 500
+
+
+@app.route("/api/douyin/browser/status")
+def douyin_browser_status():
+    """前端轮询：内置浏览器起来没、对应平台登录了没（登录后自动开始采集）。
+
+    ?platform=bilibili 时查 B站 的登录态（SESSDATA），默认查抖音。
+    """
+    plat = str(request.args.get("platform") or "douyin").lower()
+    try:
+        import portable_browser
+        running = bool(portable_browser.running())
+        return jsonify({"ok": True, "platform": plat,
+                        "bundled": bool(portable_browser.bundled()),
+                        "installed": bool(portable_browser.installed()),
+                        "running": running,
+                        "logged_in": bool(portable_browser.logged_in(plat)) if running else False,
+                        "detail": portable_browser.describe(),
+                        "extract": portable_browser.extract_state()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/ie-login/open", methods=["POST"])
+def ie_login_open():
+    """用 IE 打开登录页 —— 只有 IE 的机器上，这是拿到登录态的唯一入口。
+
+    不需要用户理解 cookie、不需要远程调试：在 IE 里登录一次，SESSDATA / sessionid
+    就会落到 IE 自己的 cookie 库里，采集端读出来直接用。platform 支持 bilibili / douyin。
+    """
+    try:
+        import ie_cookie
+        body = request.get_json(silent=True) or {}
+        plat = str(body.get("platform") or "bilibili").lower()
+        default_url = ("https://www.douyin.com/" if plat == "douyin"
+                       else "https://passport.bilibili.com/login")
+        url = body.get("url") or default_url
+        launched = ie_cookie.open_ie(url)
+        print(f"[IE登录] 打开 {url} → {'成功' if launched else '失败'}")
+        if not launched:
+            return jsonify({"ok": False, "error": "没能启动 IE，请手动打开浏览器访问 %s" % url}), 500
+        return jsonify({"ok": True, "url": url, "platform": plat})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "启动 IE 失败：%s" % e}), 500
+
+
+@app.route("/api/ie-login/check")
+def ie_login_check():
+    """用户说「我登录好了」之后，确认登录态是否真的落到 IE 的 cookie 库里。
+
+    两个平台都查：前端只问一次就能知道该开哪条采集路（不用让用户为两个平台各点一遍）。
+    """
+    try:
+        import ie_cookie
+        ck = ie_cookie.bili_cookies()
+        names = sorted(ck)
+        dy_ck, dy_names, dy_detail = {}, [], ""
+        try:
+            import douyin_api
+            dy_ck = douyin_api.cookies()
+            dy_names = sorted(dy_ck)
+            dy_detail = douyin_api.describe()
+        except Exception as e:
+            print(f"[IE登录] 抖音登录态检查失败：{e}")
+        print(f"[IE登录] 检查结果：B站 {names or '无'} / 抖音 {dy_names or '无'}")
+        plat = str(request.args.get("platform") or "").lower()
+        if plat == "douyin":
+            logged = bool(dy_ck)
+            return jsonify({"ok": True, "logged_in": logged, "names": dy_names,
+                            "platform": "douyin", "detail": dy_detail or ie_cookie.describe(),
+                            "bilibili_logged_in": bool(ck), "douyin_logged_in": bool(dy_ck)})
+        return jsonify({"ok": True, "logged_in": bool(ck), "names": names,
+                        "detail": ie_cookie.describe(),
+                        "bilibili_logged_in": bool(ck), "douyin_logged_in": bool(dy_ck),
+                        "douyin_names": dy_names})
+    except Exception as e:
+        return jsonify({"ok": False, "error": "检查登录态失败：%s" % e}), 500
 
 
 @app.route("/api/collect/cancel", methods=["POST"])
