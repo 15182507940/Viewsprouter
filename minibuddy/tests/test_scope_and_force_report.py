@@ -133,6 +133,13 @@ def main():
     check("顶部固定目录 + 滚动高亮", "sec-nav" in rep and "a.classList.toggle('on'" in rep)
     check("章节增强不打印", "@media print" in rep and ".sec-nav{display:none!important}" in rep)
     check("章节脚本已注入 HTML", "{SECTION_JS}" in rep and '""" + SECTION_CSS' in rep)
+    check("当前章节自动滚到导航正中", "function center(n, instant)" in rep
+          and "nav.scrollTo({left:left" in rep and "center(cur, !!instant)" in rep)
+    check("首尾章节也能居中（左右留白）", "sec-nav-pad" in rep
+          and "pads[0].style.width" in rep and "pads[1].style.width" in rep)
+    check("目录点击跳转后立即居中", "center(n, false)" in rep)
+    check("窗口尺寸变化重算留白", "addEventListener('resize'" in rep)
+    check("跳转标题不被固定导航遮挡", "scroll-margin-top:96px" in rep)
     # ② 多智能体第三卡不卡住
     check("评审员异常也发 done", '"note": "评审跳过"' in loop and "_emit_role(\"reviewer\", \"done\"" in loop)
     check("前端任务收尾收敛角色状态", "function finish()" in js and "window.__vwAgentsFinish" in js)
