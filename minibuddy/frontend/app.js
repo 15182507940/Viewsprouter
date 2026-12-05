@@ -4457,6 +4457,27 @@
       }, 240);
     }
 
+    /* 首页功能卡（检测信息茧 / 破茧路线）：先走「新对话」那条完整路径，再把预设问题
+       填进输入框，不自动发送。这样进到的页面和点「新对话」一模一样——新会话 id、
+       不沿用上一条对话的数据和报告、对话流清空；用户按回车或点发送才开跑。
+       之前这里直接 runTask()，会拿旧会话的数据立刻跑起来，页面状态与新对话对不上。 */
+    function runFreshEntry(text) {
+      const t = String(text || "").trim();
+      if (!t) return;
+      closeHome();
+      setTimeout(() => {
+        const ns = $("newSessionBtn");
+        if (ns && !ns.hidden) ns.click();   // 与左栏「＋ 新对话」同一个处理器，不另写一套重置
+        markRail("home");
+        setTimeout(() => {
+          if (el.identityInput) {
+            el.identityInput.value = t;
+            el.identityInput.focus();
+          }
+        }, 150);
+      }, 300);
+    }
+
     const hInput = $("homeInput");
     const hSend = $("homeSendBtn");
     if (hSend) hSend.addEventListener("click", () => runTask(hInput && hInput.value));
@@ -4476,7 +4497,7 @@
     Array.prototype.forEach.call(document.querySelectorAll(".home-entry"), (card) => {
       card.addEventListener("click", () => {
         const go = card.getAttribute("data-go");
-        if (go === "detect" || go === "route") { markRail(go); runTask(ENTRY_TASKS[go]); return; }
+        if (go === "detect" || go === "route") { runFreshEntry(ENTRY_TASKS[go]); return; }
         if (go === "history") {
           closeHome(); markRail("history");
           setTimeout(() => { if (el.historyBtn) el.historyBtn.click(); }, 300);
