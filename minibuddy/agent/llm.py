@@ -51,7 +51,17 @@ class LLM:
             )
             self._OpenAI = OpenAI
             self._need_http_client = False   # 版本坑：必须自造 http_client 才能构造
-            self._ipv4_locked = False        # 已确认 IPv6 走不通，本进程后续一律 IPv4
+            # 线路策略：先 IPv4，连不上再退回系统解析（含 IPv6）。理由见 _switch_line。
+            self._conn_mode = "ipv4"
+            self._conn_switches = 0
+            # 单次请求的超时。连通超时（connect）必须单独压短：一次握手失败要尽快
+            # 换下一条线路，不能跟着 240/40 秒的整体超时一起干等——12-08 实测，
+            # 不改这个的话，IPv6 握手卡住会让「发送」静默卡好几分钟。
+            try:
+                import httpx
+                self._req_timeout = httpx.Timeout(timeout, connect=min(8.0, timeout))
+            except Exception:
+                self._req_timeout = timeout
             self.client = self._build_client()
         self._mock_steps = iter([])
 
@@ -61,16 +71,16 @@ class LLM:
         """自造 httpx 客户端。
 
         ipv4_only=True 借 local_address="0.0.0.0" 强制 AF_INET —— 这是 httpx 里
-        唯一「只走 IPv4」的开关。connect 单独给 8 秒：一次握手失败要尽快换下一条
-        线路，不能跟着整体 timeout 一起干等几十秒。
+        唯一「只走 IPv4」的开关。connect 单独给 8 秒，理由见 __init__。
         """
         import httpx
         transport = httpx.HTTPTransport(local_address="0.0.0.0") if ipv4_only else None
-        return httpx.Client(timeout=httpx.Timeout(self.timeout, connect=8.0),
+        return httpx.Client(timeout=httpx.Timeout(self.timeout, connect=min(8.0, self.timeout)),
                             transport=transport)
 
-    def _build_client(self, ipv4_only=False):
-        want_custom = ipv4_only or self._need_http_client
+    def _build_client(self, mode=None):
+        mode = mode or self._conn_mode
+        want_custom = mode == "ipv4" or self._need_http_client
         if not want_custom:
             try:
                 return self._OpenAI(**self._kw)
@@ -83,31 +93,35 @@ class LLM:
                     raise
                 print("[LLM] openai 与 httpx 版本不兼容（proxies 参数已移除），改用自带 http_client")
                 self._need_http_client = True
-        return self._OpenAI(http_client=self._http_client(ipv4_only), **self._kw)
+        return self._OpenAI(http_client=self._http_client(mode == "ipv4"), **self._kw)
 
-    def _switch_ipv4(self):
-        """IPv6 线路握手被掐时切到 IPv4，并在本进程内锁死这个选择。
+    def _switch_line(self):
+        """换一条线路再试一次（IPv4 ↔ 系统解析），每个实例最多换一次。
 
-        12-08 实测：api.deepseek.com 的 9 条 AAAA 记录 TCP 都通，但 TLS 握手一律
-        EOF → openai 报 APIConnectionError('Connection error.') 且 2 秒就失败，
-        界面显示「网络超时」，其实网是通的，只是 IPv6 走不过去。curl 有
-        happy-eyeballs 会自动落回 IPv4，所以命令行能连、Python 直连却连不上。
-        切一次就够了，没必要每次请求都先失败一遍。
+        12-08 实测：api.deepseek.com 的 9 条 AAAA 记录 TCP 443 全通（0.02~0.06s），
+        但 TLS 握手一律 EOF → openai 报 APIConnectionError('Connection error.')。
+        curl 有 happy-eyeballs 会自动落回 IPv4，所以命令行能连、Python 直连不能。
+
+        为什么默认就先走 IPv4 而不是「失败了再换」：IPv6 握手不总是快速报错，
+        也可能是长时间挂住，让用户面对一个「没有任何反应」的界面（最坏几分钟）。
+        IPv4 走不通时通常是立刻 ENETUNREACH，代价可忽略，所以把快的那条放前面。
         """
-        if self._ipv4_locked:
+        if self._conn_switches >= 1:
             return False
-        self._ipv4_locked = True
+        self._conn_switches += 1
+        self._conn_mode = "auto" if self._conn_mode == "ipv4" else "ipv4"
         old = self.client
         try:
-            self.client = self._build_client(ipv4_only=True)
+            self.client = self._build_client(self._conn_mode)
         except Exception as e:
-            print("[LLM] 切换 IPv4 失败：%s: %s" % (type(e).__name__, e))
+            print("[LLM] 切换线路失败：%s: %s" % (type(e).__name__, e))
             return False
         try:
             old.close()
         except Exception:
             pass
-        print("[LLM] 已改为 IPv4 直连（IPv6 线路 TLS 握手失败）")
+        print("[LLM] 已切换线路 → %s" % ("IPv4 直连" if self._conn_mode == "ipv4"
+                                        else "系统解析（含 IPv6）"))
         return True
 
     @staticmethod
@@ -125,14 +139,14 @@ class LLM:
                                       "name resolution"))
 
     def _create(self, **kw):
-        """所有请求的统一出口：连接类错误自动改走 IPv4 重试一次。"""
+        """所有请求的统一出口：连接类错误自动换线路重试一次。"""
         try:
             return self.client.chat.completions.create(**kw)
         except Exception as e:
-            if self._ipv4_locked or not self._is_conn_error(e):
+            if not self._is_conn_error(e):
                 raise
-            print("[LLM] 连接失败（%s: %s），改走 IPv4 重试" % (type(e).__name__, str(e)[:100]))
-            if not self._switch_ipv4():
+            print("[LLM] 连接失败（%s: %s），换线路重试" % (type(e).__name__, str(e)[:100]))
+            if not self._switch_line():
                 raise
             return self.client.chat.completions.create(**kw)
 
@@ -144,7 +158,7 @@ class LLM:
         # 快速降级到规则，主循环仍保留 240s，二者互不拖累。
         resp = self._create(
             model=self.model, messages=messages, tools=tools, temperature=temperature,
-            timeout=self.timeout,
+            timeout=self._req_timeout,
         )
         msg = resp.choices[0].message
         tc = None
@@ -173,7 +187,7 @@ class LLM:
         try:
             stream = self._create(
                 model=self.model, messages=messages, tools=tools,
-                temperature=temperature, stream=True, timeout=self.timeout,
+                temperature=temperature, stream=True, timeout=self._req_timeout,
             )
             pieces, calls = [], {}
             for chunk in stream:

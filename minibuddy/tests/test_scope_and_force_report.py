@@ -108,7 +108,8 @@ def main():
     check("浅底硬编码灰也提亮", "#9aa4b2" not in rep and "#8a94a3" not in rep)
     check("标签不再是浅绿字浅绿底", "background:#10b98133" not in rep)
     check("辅助模型第三方网关 12s 降级", "aux_llm.timeout = min(aux_llm.timeout, 12.0)" in app)
-    check("每次请求使用实例级 timeout", "timeout=self.timeout" in llm)
+    check("每次请求使用实例级 timeout", "timeout=self._req_timeout" in llm)
+    check("请求级超时的 connect 单独压短", "connect=min(8.0" in llm)
 
     print("\n[8] 慢网关快速通道 + 报告可读性")
     check("存在固定流水线快速通道函数", "def _run_fast_track(" in app)

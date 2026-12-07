@@ -1725,6 +1725,12 @@ def _run_agent_impl(task_id, user_task, identity, sample, q, days=0, dialog=None
     # 主循环仍保留 240s；官方 DeepSeek key 不受影响。
     if aux_llm is not llm and "api.deepseek.com" not in (llm_base_url() or "").lower():
         aux_llm.timeout = min(aux_llm.timeout, 12.0)
+        try:                      # 请求级超时也得同步，否则只有 client 默认值变了
+            import httpx
+            aux_llm._req_timeout = httpx.Timeout(aux_llm.timeout,
+                                                connect=min(8.0, aux_llm.timeout))
+        except Exception:
+            aux_llm._req_timeout = aux_llm.timeout
         try:
             aux_llm.client.max_retries = 0
         except Exception:
