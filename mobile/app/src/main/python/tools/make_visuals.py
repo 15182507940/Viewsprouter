@@ -17,8 +17,14 @@ TOKENS = """
 :root{
   --ink:#0f172a; --ink-2:#1e293b; --on-dark:#e2e8f0; --on-dark-2:#f1f5f9;
   --body:#374151; --body-strong:#1f2937; --muted:#4b5563; --muted-2:#6b7280;
-  --faint:#94a3b8; --line:#e5e7eb; --line-soft:#eef1f4;
+  /* 浅底辅助字不能太淡：#94a3b8 在白卡上只有 2.5:1，投影/打印几乎看不见。
+     提到 #64748b（约 4.8:1）；深色卡片上另用 --faint-dark 保留原来的亮灰。 */
+  --faint:#64748b; --faint-dark:#94a3b8; --line:#e5e7eb; --line-soft:#eef1f4;
   --teal:#0f8f7e; --green:#059669; --mint:#6ee7b7; --amber:#d97706;
+  /* 浅底上的绿字必须用更深的墨绿：#0f8f7e 压白卡只有 3.9:1，
+     小字会糊成一团（用户实测反馈）；#0b6b5c 约 6.3:1，仍保持绿调。
+     --teal 保留给背景/边框/深色卡片，--mint 保留给深色 hero。 */
+  --teal-ink:#0b6b5c;
   --amber-ink:#b45309; --bg:#f3f4f6; --card:#fff; --surface:#f8fafc;
   --surface-2:#fcfdfc; --fs-title:22px; --fs-h4:15px; --fs-body:14.5px;
   --fs-small:12.5px; --fs-tiny:11px; --sp:14px; --r:10px; --r-lg:12px;
