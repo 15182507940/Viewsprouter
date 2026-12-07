@@ -12,6 +12,30 @@ def _read(rel):
         return f.read()
 
 
+def _check_frontend(check):
+    js = _read("frontend/app.js")
+    check("同一句话解析范围", "function inferScope(t)" in js)
+    check("识别近7/30/90天", "近7天" in js and "近30天" in js and "近90天" in js)
+    check("识别抖音/B站", "抖音|douyin" in js and "B站|b站|哔哩|bilibili" in js)
+    check("显式平台/范围也算检测诉求", "inf.explicitDays || inf.explicitPlat" in js)
+    check("不再前置弹范围卡拦路",
+          'pushCard("scope", { platform: plat, days: biliDays || 0, text: text })' not in js)
+    check("只留轻量状态卡", 'kind === "scope-inline"' in js)
+    check("完整卡只在点「改」时展开", 'pushCard("scope", { platform: p.platform, days: p.days' in js)
+    check("范围偏好持久化", 'localStorage.setItem("vw_scope_days"' in js)
+    check("运行中改范围完成后重跑", "pendingScopeChange" in js and "await runWithScope(c.text" in js)
+    check("快捷问题带平台前缀", "用抖音数据：" in js and "用B站数据：" in js)
+    check("force_report 传给后端", "force_report: scopeForceReport" in js)
+
+
+def _check_style(check):
+    print("\n[4] 样式")
+    css = _read("frontend/style.css")
+    check("范围卡选中态样式", ".ac-btn.ac-seg.on" in css)
+    check("轻量状态条样式", ".ac-scope-inline" in css and ".ac-inline-scope" in css)
+    check("平台切换样式", ".quick-plat-btn.on" in css)
+
+
 def main():
     ok = 0
     fail = 0
@@ -40,25 +64,16 @@ def main():
     check("loop 调用传入 force_report", "force_report=force_report" in app)
 
     print("\n[3] 前端：范围即参数，一句话直接跑")
-    js = _read("frontend/app.js")
-    check("同一句话解析范围", "function inferScope(t)" in js)
-    check("识别近7/30/90天", "近7天" in js and "近30天" in js and "近90天" in js)
-    check("识别抖音/B站", "抖音|douyin" in js and "B站|b站|哔哩|bilibili" in js)
-    check("显式平台/范围也算检测诉求", "inf.explicitDays || inf.explicitPlat" in js)
-    check("不再前置弹范围卡拦路",
-          'pushCard("scope", { platform: plat, days: biliDays || 0, text: text })' not in js)
-    check("只留轻量状态卡", 'kind === "scope-inline"' in js)
-    check("完整卡只在点「改」时展开", 'pushCard("scope", { platform: p.platform, days: p.days' in js)
-    check("范围偏好持久化", 'localStorage.setItem("vw_scope_days"' in js)
-    check("运行中改范围完成后重跑", "pendingScopeChange" in js and "await runWithScope(c.text" in js)
-    check("快捷问题带平台前缀", "用抖音数据：" in js and "用B站数据：" in js)
-    check("force_report 传给后端", "force_report: scopeForceReport" in js)
-
-    print("\n[4] 样式")
-    css = _read("frontend/style.css")
-    check("范围卡选中态样式", ".ac-btn.ac-seg.on" in css)
-    check("轻量状态条样式", ".ac-scope-inline" in css and ".ac-inline-scope" in css)
-    check("平台切换样式", ".quick-plat-btn.on" in css)
+    # win7-compat 分支的前端是 IE11 重写版，没有「范围卡 / 快捷问题」这套 UI，
+    # 这两节断言的是现代前端实现。按 index.html 是否加载 ie-polyfills 判断当前是哪个前端：
+    # 是 IE11 版就明确跳过并说明原因，不让它伪装成失败；主线照旧全量校验。
+    _ie11 = "ie-polyfills" in _read("frontend/index.html")
+    if _ie11:
+        print("  - 跳过：当前是 IE11 前端（无范围卡 UI，兼容版有意未实现）")
+        print("  - 跳过：[4] 样式（同上，范围卡样式只在现代前端存在）")
+    else:
+        _check_frontend(check)
+        _check_style(check)
 
     print("\n[5] 超时修复：工具内部走快模型")
     llm = _read("agent/llm.py")
@@ -142,6 +157,8 @@ def main():
     check("跳转标题不被固定导航遮挡", "scroll-margin-top:96px" in rep)
     # ② 多智能体第三卡不卡住
     check("评审员异常也发 done", '"note": "评审跳过"' in loop and "_emit_role(\"reviewer\", \"done\"" in loop)
+    # 前端这两条与范围卡无关（IE11 版也已实现），所以单独取一次 js，不依赖 [3] 的跳过分支
+    js = _read("frontend/app.js")
     check("前端任务收尾收敛角色状态", "function finish()" in js and "window.__vwAgentsFinish" in js)
     check("done/failed/error 均调用 finish", js.count("__vwAgentsFinish") >= 4)
     # ③ 插件池试跑注入真实依赖
