@@ -106,6 +106,45 @@ def main():
     finally:
         app_mod._run_agent_impl = orig_impl
 
+    print("[3] ai_ready 必须是真探针，不能再是「有钥匙就算就绪」")
+    orig_mock = app_mod.MOCK_MODE
+    orig_key = app_mod.api_key
+    orig_build = app_mod.build_llm
+    app_mod.MOCK_MODE = False
+    app_mod.api_key = lambda: "sk-fake-for-test"
+    calls = {"n": 0}
+
+    def bad_build(model=None):
+        calls["n"] += 1
+        raise TypeError("BaseClient.__init__() got an unexpected keyword argument 'proxies'")
+
+    app_mod.build_llm = bad_build
+    try:
+        ok1, why1 = app_mod.probe_llm(force=True)
+        check("构造失败时 ai_ready 为 False", ok1 is False)
+        check("失败原因里带异常类型", "TypeError" in why1, why1)
+        check("ai_ready() 读到同一结论", app_mod.ai_ready() is False)
+        check("结论有缓存、不重复构造", calls["n"] == 1, str(calls["n"]))
+        app_mod.probe_llm(force=True)
+        check("force=True 会重测", calls["n"] == 2, str(calls["n"]))
+
+        def good_build(model=None):
+            calls["n"] += 1
+            return object()
+
+        app_mod.build_llm = good_build
+        ok2, why2 = app_mod.probe_llm(force=True)
+        check("构造成功后 ai_ready 为 True", ok2 is True and why2 == "", why2)
+
+        app_mod.api_key = lambda: ""
+        ok3, why3 = app_mod.probe_llm(force=True)
+        check("没钥匙时不再调用 build_llm", ok3 is False and "钥匙" in why3, why3)
+    finally:
+        app_mod.MOCK_MODE = orig_mock
+        app_mod.api_key = orig_key
+        app_mod.build_llm = orig_build
+        app_mod.probe_llm(force=True)
+
     print("\n结果：%d 通过 / %d 失败" % (ok, fail))
     return 0 if fail == 0 else 1
 

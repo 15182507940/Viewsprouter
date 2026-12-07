@@ -157,9 +157,47 @@ def api_key():
     return k
 
 
+_LLM_PROBE = {"done": False, "ok": False, "err": ""}
+
+
+def probe_llm(force=False):
+    """真造一次客户端，确认 key / base_url / openai×httpx 版本都没问题。
+
+    12-08 教训：原来 ai_ready() 只判断有没有 key，于是启动照样打印「AI 已就绪」，
+    可一点发送 build_llm() 就抛 TypeError（openai 1.35 内部还传 proxies=，
+    httpx 0.28 已删掉该参数），界面永远 0%。这叫假绿灯，比锁死更坑——
+    用户以为在等模型，其实后台线程早就死了。
+
+    这里只「构造」不发请求（断网也能过），结果缓存：
+    不会每来一次 /api/ai-status 就付一次 openai 的 0.9 秒导入开销。
+    改了 key / 服务商之后要 force=True 重测，否则读到的还是旧结论。
+    """
+    if _LLM_PROBE["done"] and not force:
+        return _LLM_PROBE["ok"], _LLM_PROBE["err"]
+    if MOCK_MODE:
+        _LLM_PROBE.update(done=True, ok=True, err="")
+        return True, ""
+    if not api_key():
+        _LLM_PROBE.update(done=True, ok=False, err="没有可用的大模型钥匙")
+        return False, "没有可用的大模型钥匙"
+    try:
+        build_llm()
+    except Exception as e:
+        err = "%s: %s" % (type(e).__name__, str(e)[:120])
+        print("[自检] 大模型客户端建不起来：%s" % err)
+        _LLM_PROBE.update(done=True, ok=False, err=err)
+        return False, err
+    _LLM_PROBE.update(done=True, ok=True, err="")
+    return True, ""
+
+
 def ai_ready():
-    """有没有可用的大模型凭据——决定软件是「可用」还是「全锁死」。"""
-    return bool(api_key())
+    """有没有可用的大模型——决定软件是「可用」还是「全锁死」。
+
+    12-08 起不再只查钥匙：宁可启动多花 0.9 秒，也不给一个连客户端都
+    建不出来的假「AI 已就绪」。
+    """
+    return probe_llm()[0]
 
 
 _load_key_file()
@@ -800,7 +838,7 @@ def api_activate_key():
     os.environ["LLM_PROVIDER"] = provider
     os.environ["LLM_BASE_URL"] = base_final
     os.environ["LLM_MODEL"] = model_final
-    ready = ai_ready()
+    ready = probe_llm(force=True)[0]
     return jsonify({"ok": True, "verified": True, "ai_ready": ready,
                     "message": "验证通过，已解锁" if ready else "验证通过但解锁失败，请重启软件"})
 
@@ -838,9 +876,14 @@ def api_reload_key():
         for var in ("DEEPSEEK_API_KEY", "LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL"):
             os.environ.pop(var, None)
     _load_key_file()
-    ready = ai_ready() or MOCK_MODE
+    ready, _why = probe_llm(force=True)
+    ready = ready or MOCK_MODE
     if ready:
         msg = "检测到钥匙，已解锁"
+    elif api_key():
+        # 钥匙读到了，但客户端造不出来（版本冲突 / base_url 不合法等）——
+        # 以前这里会报「钥匙内容无效」，把人带到错误的排查方向。
+        msg = "钥匙读到了，但大模型客户端建不起来：%s" % _why
     elif os.path.isfile(KEY_FILE):
         msg = ("钥匙文件存在但内容无效：用记事本打开 key.env，"
                "确认 DEEPSEEK_API_KEY= 后面是 sk- 开头的真实 key（不能是占位文字）")
@@ -4588,6 +4631,9 @@ def main():
         _state = "AI 已就绪"
     elif MOCK_MODE:
         _state = "开发测试模式（MOCK，仅本地源码树可用）"
+    elif api_key():
+        # 钥匙有，但客户端造不出来 —— 报真话，别让用户以为「在等模型」
+        _state = "大模型不可用：%s（详见后端日志）" % probe_llm()[1][:90]
     else:
         _state = "未接入 API：所有功能已锁定，请放入钥匙文件后重启"
     print(f"Viewsprouter 启动 → http://127.0.0.1:{port}  ({_state})")
