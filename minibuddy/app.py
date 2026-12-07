@@ -2266,6 +2266,10 @@ def _run_agent_impl(task_id, user_task, identity, sample, q, days=0, dialog=None
                                         "steps": result.get("steps", 0), "report_id": report_id}))
                     break
     except Exception as e:
+        raw = "%s: %s" % (type(e).__name__, str(e))
+        # 先留原始异常：前端只给一句人话，但日志里必须能看见到底哪一层断的。
+        # 12-08 那次「网络超时」真实原因是 IPv6 TLS 握手 EOF，翻译把线索吃掉了。
+        print("[Agent] 任务失败（原始）：%s" % raw[:400])
         msg = str(e)
         low = msg.lower()
         # 把常见的配置类错误翻译成人能看懂的话
@@ -2273,8 +2277,11 @@ def _run_agent_impl(task_id, user_task, identity, sample, q, days=0, dialog=None
             msg = "API key 无效或已过期，请点左栏底部「API 钥匙」换成有效的 key 后重试"
         elif "insufficient" in low or "quota" in low or "balance" in low:
             msg = "账户额度不足，请充值（或确认学校网关额度）后重试"
-        elif "timeout" in low or "timed out" in low or "connection" in low:
-            msg = "连接大模型失败（网络超时），请检查网络或代理后重试"
+        elif "timeout" in low or "timed out" in low:
+            msg = "连接大模型失败（响应超时），请检查网络或代理后重试。原始错误：%s" % raw[:120]
+        elif "connection" in low or "connect" in low or "ssl" in low or "eof" in low:
+            msg = ("连接大模型失败（网络或代理不通，已自动改走 IPv4 重试仍失败）。"
+                   "原始错误：%s" % raw[:120])
         print(f"[Agent] 任务失败: {msg}")
         q.put(("failed", {"message": msg}))
 
