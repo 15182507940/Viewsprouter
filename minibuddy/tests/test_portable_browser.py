@@ -35,8 +35,13 @@ def check(name, cond, extra=""):
 
 def case_paths():
     print("\n【1】路径解析")
-    check("包内压缩包路径以 chrome.tar.xz 结尾", PB.archive_path().endswith("chrome.tar.xz") or not PB.bundled(),
-          PB.archive_path())
+    # 断言的是「有压缩包时文件名必须是它」，不是「压缩包必须存在」：
+    # bundled() 还有另一个为真的来源 —— 这台机器以前跑过 exe，浏览器已经解压到
+    # %LOCALAPPDATA%\Viewsprouter\_browser\ 了。源码树里没有 _browser/ 时
+    # archive_path() 本来就会返回空串，原来那样写会让「执行过 exe 的机器」上
+    # 这条用例假失败（12-08 实测：46/47 通过，就它红）。
+    _arc = PB.archive_path()
+    check("有压缩包时路径以 chrome.tar.xz 结尾", (not _arc) or _arc.endswith("chrome.tar.xz"), _arc)
     check("解压目录里有 chrome-win/chrome.exe", PB.chrome_exe().replace("\\", "/").endswith("chrome-win/chrome.exe"),
           PB.chrome_exe())
     check("profile 目录叫 profile", os.path.basename(PB.profile_dir()) == "profile", PB.profile_dir())
