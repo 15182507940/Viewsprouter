@@ -14,6 +14,11 @@
     断言 LLM 会自己造 httpx.Client 传进去，而不是把异常抛出去。
 [2] run_agent 必须兜底：前置步骤（建 LLM / 装配工具）抛错时，
     后台线程要往队列里推一个 failed 事件，让界面当场说明原因。
+[3] 启动自检（probe_llm）必须是真构造，不能只看有没有钥匙。
+[4] 连接类失败要自动改走 IPv4：12-08 又碰到一版「发送即失败」，日志里是
+    APIConnectionError('Connection error.')，真实原因是 api.deepseek.com 的
+    IPv6 线路 TLS 握手一律 EOF（TCP 通、握手断），curl 因为有 happy-eyeballs
+    自动落回 IPv4 才连得上。超时则不算连接错，不许拿换线路去掩盖。
 """
 import os
 import queue
@@ -144,6 +149,96 @@ def main():
         app_mod.api_key = orig_key
         app_mod.build_llm = orig_build
         app_mod.probe_llm(force=True)
+
+    print("[4] 连接类失败要自动改走 IPv4（12-08 实测：IPv6 TLS 握手 EOF）")
+
+    class ConnErr(Exception):
+        pass
+
+    class TimeoutErr(Exception):
+        pass
+
+    built_flags = []
+    built_clients = []
+    calls_list = []
+    orig_openai_cls = llm_mod._openai_class
+    orig_build_client = llm_mod.LLM._build_client
+
+    class FakeCompletions:
+        def __init__(self, ipv4):
+            self.ipv4 = ipv4
+
+        def create(self, **kw):
+            calls_list.append({"ipv4": self.ipv4, "n": len(calls_list) + 1})
+            if kw.get("_raise") == "timeout":
+                raise TimeoutErr("Request timed out.")
+            if not self.ipv4:
+                raise ConnErr("Connection error.")
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(
+                message=types.SimpleNamespace(content="收到", tool_calls=None))])
+
+    class FakeClient:
+        def __init__(self, ipv4):
+            self.ipv4 = ipv4
+            self.chat = types.SimpleNamespace(completions=FakeCompletions(ipv4))
+
+        def close(self):
+            self.closed = True
+
+    def fake_build_client(self, ipv4_only=False):
+        built_flags.append(ipv4_only)
+        c = FakeClient(ipv4_only)
+        built_clients.append(c)
+        return c
+
+    llm_mod._openai_class = lambda: object          # 不真导入 openai
+    llm_mod.LLM._build_client = fake_build_client
+    try:
+        llm2 = llm_mod.LLM(api_key="sk-test", base_url="https://api.deepseek.com")
+        check("初始客户端走系统解析（不限 IPv4）", built_flags == [False], str(built_flags))
+        r = llm2.chat([{"role": "user", "content": "只回两个字：收到"}])
+        check("IPv6 失败后本次请求仍然拿到结果", r.get("content") == "收到", str(r.get("content"))[:40])
+        check("失败一次后重建为 IPv4 客户端", built_flags == [False, True], str(built_flags))
+        check("旧客户端被关掉", getattr(built_clients[0], "closed", False) is True)
+        check("ipv4 已锁定", llm2._ipv4_locked is True)
+
+        # 第二次请求直接走 IPv4，不再先失败一遍
+        before = len(calls_list)
+        llm2.chat([{"role": "user", "content": "再来一次"}])
+        check("第二次请求没有多余重建", built_flags == [False, True], str(built_flags))
+        check("第二次请求只有 1 次调用", len(calls_list) - before == 1, str(len(calls_list) - before))
+        check("第二次调用跑在 IPv4 客户端上", calls_list[-1]["ipv4"] is True)
+
+        # 超时不能被当成「IPv6 的锅」——换线路救不了，白等一轮
+        built_flags.clear()
+        calls_list.clear()
+        llm3 = llm_mod.LLM(api_key="sk-test", base_url="https://api.deepseek.com")
+        llm3.client.chat.completions.create = \
+            lambda **kw: (_ for _ in ()).throw(TimeoutErr("Request timed out."))
+        raised = ""
+        try:
+            llm3.chat([{"role": "user", "content": "x"}])
+        except TimeoutErr as e:
+            raised = str(e)
+        check("超时异常原样抛出", "timed out" in raised, raised)
+        check("超时不触发 IPv4 重建", built_flags == [False], str(built_flags))
+
+        check("_is_conn_error 认连接错",
+              llm_mod.LLM._is_conn_error(ConnErr("Connection error.")) is True)
+        check("_is_conn_error 不认超时",
+              llm_mod.LLM._is_conn_error(TimeoutErr("Request timed out.")) is False)
+
+        # 真造一个 IPv4 传输，确认 local_address 真的被设成 0.0.0.0
+        real = llm2._http_client(ipv4_only=True)
+        pool = getattr(getattr(real, "_transport", None), "_pool", None)
+        check("IPv4 传输的 local_address 是 0.0.0.0",
+              getattr(pool, "_local_address", "") == "0.0.0.0",
+              str(getattr(pool, "_local_address", "<none>")))
+        check("connect 超时被单独压到 8 秒", real.timeout.connect == 8.0, str(real.timeout))
+        real.close()
+    finally:
+        llm_mod._openai_class = orig_openai_cls
+        llm_mod.LLM._build_client = orig_build_client
 
     print("\n结果：%d 通过 / %d 失败" % (ok, fail))
     return 0 if fail == 0 else 1
