@@ -1381,9 +1381,25 @@ def api_skill_try():
                     if getattr(c, "name", "") == name), None)
         if cls is None:
             return jsonify({"ok": False, "summary": "技能加载失败"})
-        deps = {"llm": build_llm(), "workspace": WORKSPACE, "default_path": None}
+        # 【2026-12-05 修复】把真实依赖都备齐，避免采集类技能「试一下」必然报
+        # collector 未注入、读记录类拿不到数据路径。默认路径取最近一次样本，
+        # 采集回调用与界面按钮完全相同的代码路径（只是试跑不写会话上下文）。
+        box = {"tools": {}}
+        deps = {
+            "llm": build_llm(),
+            "workspace": WORKSPACE,
+            "default_path": _chat_data_path({}),
+            "collector": _make_agent_collector(box, session_id=None),
+            "douyin_collector": _make_agent_douyin_collector(box, session_id=None),
+        }
         need = tuple(getattr(cls, "needs", ()) or ())
-        inst = cls(**{k: deps[k] for k in need if k in deps})
+        # 缺依赖的技能给一句人话说明，而不是抛 AttributeError
+        missing = [k for k in need if k not in deps]
+        if missing:
+            return jsonify({"ok": False,
+                            "summary": "这个技能缺少运行条件：" + "、".join(missing)
+                                       + "，请在完整检测流程里使用。"})
+        inst = cls(**{k: deps[k] for k in need})
         result = inst.run(**args)
         if not isinstance(result, dict):
             result = {"ok": True, "summary": str(result), "data": {}}

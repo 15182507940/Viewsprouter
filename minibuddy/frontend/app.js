@@ -1028,10 +1028,28 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
     function markRunning(role) {
       if (!(role in states)) return;
       states[role] = "running";
-      // 执行员是最长的一段：侦察一开始就点亮执行员，串起连续视觉链
-      if (role === "scout" && states.executor === "idle") states.executor = "running";
-      if (role === "executor" && states.planner === "idle") states.planner = "done";
+      // 后端只推 scout/reviewer 两种角色事件，拆解员/执行员没有独立的 start/done。
+      // 这里按流水线顺序推断，但绝不把任何角色留在「进行中」：
+      // 侦察员开工 = 拆解已完成、执行员接手；其余收尾由 finish() 统一收敛。
+      if (role === "scout") {
+        if (states.planner === "idle") states.planner = "done";
+        if (states.executor === "idle") states.executor = "running";
+      }
       paint();
+    }
+
+    // 任务结束（done/failed/error）时把所有还亮着的角色收敛掉，
+    // 避免「执行员」这类没有独立完成事件的角色永远停在「进行中」。
+    // 已经在手的交接记录保留，只改状态标签。
+    function finish() {
+      var changed = false;
+      Object.keys(states).forEach(function (r) {
+        if (states[r] === "running") {
+          states[r] = "done";
+          changed = true;
+        }
+      });
+      if (changed) paint();
     }
     function addHandoff(role, payload) {
       if (!(role in states)) return;
@@ -1117,7 +1135,8 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
       close: close,
       isOpen: isOpen,
       onEvent: onEvent,
-      reset: reset
+      reset: reset,
+      finish: finish
     };
   }();
   window.__vwAgentsOpen = function () {
@@ -1131,6 +1150,9 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
   };
   window.__vwAgentEvent = function (d) {
     agentPanel.onEvent(d);
+  };
+  window.__vwAgentsFinish = function () {
+    agentPanel.finish();
   };
   var el = {
     chatLog: $("chatLog"),
@@ -4843,6 +4865,7 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
                       stopReportWatch();
                       clearPendingTask();
                       stopMirror();
+                      if (typeof window.__vwAgentsFinish === "function") window.__vwAgentsFinish();
                       d = JSON.parse(ev.data);
                       es.close();
                       elapsed = ((performance.now() - t0) / 1000).toFixed(1); // 报告追问：答案已由 agent 事件推成对话气泡，这里只做收尾。
@@ -4920,6 +4943,7 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
               stopReportWatch();
               clearPendingTask();
               stopMirror();
+              if (typeof window.__vwAgentsFinish === "function") window.__vwAgentsFinish();
               es.close();
               var msg = "检测未完成";
               try {
@@ -4943,6 +4967,8 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
             });
             es.addEventListener("error", function () {
               es.close();
+              // 连接断了也把还亮着的角色收敛，避免协作面板永久停在「进行中」
+              if (typeof window.__vwAgentsFinish === "function") window.__vwAgentsFinish();
               // 后端任务线程不会随 SSE 断掉：切成「自动接回」模式，报告落盘后照样显示
               stopReportWatch();
               startReportWatch(startedAt, true);
@@ -6878,12 +6904,31 @@ function _asyncToGenerator(n) { return function () { var t = this, e = arguments
       detect: "帮我看看最近是不是一直在刷同一类内容，我想知道自己的信息茧长什么样",
       route: "给我一份能真正换换口味的破茧路线，最好是具体能看到的内容"
     };
+    /* 首页功能卡（检测信息茧 / 破茧路线）：先走「新对话」那条完整路径，再把预设问题
+       填进输入框，不自动发送。这样进到的页面和点「新对话」一模一样——新会话 id、
+       不沿用上一条对话的数据和报告、对话流清空；用户按回车或点发送才开跑。
+       之前这里直接 runTask()，会拿旧会话的数据立刻跑起来，页面状态与新对话对不上。 */
+    function runFreshEntry(text) {
+      var t = String(text || "").trim();
+      if (!t) return;
+      closeHome();
+      setTimeout(function () {
+        var ns = $("newSessionBtn");
+        if (ns && !ns.hidden) ns.click(); // 与左栏「＋ 新对话」同一个处理器，不另写一套重置
+        markRail("home");
+        setTimeout(function () {
+          if (el.identityInput) {
+            el.identityInput.value = t;
+            el.identityInput.focus();
+          }
+        }, 150);
+      }, 300);
+    }
     Array.prototype.forEach.call(document.querySelectorAll(".home-entry"), function (card) {
       card.addEventListener("click", function () {
         var go = card.getAttribute("data-go");
         if (go === "detect" || go === "route") {
-          markRail(go);
-          runTask(ENTRY_TASKS[go]);
+          runFreshEntry(ENTRY_TASKS[go]);
           return;
         }
         if (go === "history") {

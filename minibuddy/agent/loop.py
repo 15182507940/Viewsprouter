@@ -430,6 +430,16 @@ def run(task, identity, llm, executor, on_step=None, on_done=None, on_confirm=No
             except Exception as e:
                 # 评审只是加分项，绝不能让它把整次检测拖挂
                 print(f"[评审员] 自审跳过：{type(e).__name__}: {e}")
+                # 【2026-12-05 修复】start 已发，异常也必须发 done，
+                # 否则前端评审员卡永久停在「进行中」。与侦察员异常分支对称。
+                _emit_role("reviewer", "done", {
+                    "pass": True,
+                    "note": "评审跳过",
+                    "issues": [],
+                    "elapsed_ms": 0,
+                    "model": getattr(_rllm, "model", ""),
+                    "ok": False,
+                })
 
         # 【终止·对话类】answer_user 是终端工具。用户没明确要报告时，这就是合法结束：
         # 他说「你好」、问概念、追问结论，本来就该得到一句话回答，而不是一份报告。
