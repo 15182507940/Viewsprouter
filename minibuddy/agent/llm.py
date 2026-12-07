@@ -43,12 +43,25 @@ class LLM:
             except (TypeError, ValueError):
                 timeout = default_timeout
             self.timeout = timeout
-            self.client = OpenAI(
+            kw = dict(
                 api_key=api_key or os.getenv("DEEPSEEK_API_KEY"),
                 base_url=resolved_base,
                 timeout=timeout,  # SDK 默认 600 秒，模型慢/网络挂起时会无限卡住
                 max_retries=1,    # SDK 默认自动重试 2 次，429 限流时会反复退避等待
             )
+            try:
+                self.client = OpenAI(**kw)
+            except TypeError as e:
+                # 版本坑（12-02 在验收机器上踩到，12-08 又在 main 分支的安装包里复现）：
+                # openai<1.36 内部会调 httpx.Client(proxies=...)，而 httpx>=0.28 删掉了
+                # 这个参数，于是构造客户端就抛 TypeError。异常发生在后台线程里、
+                # 主循环之前，前端一个事件都收不到，看起来就是「永远 0%、卡住」。
+                # 这里自己造一个 http_client 传给 SDK，它会跳过那段过期分支。
+                if "proxies" not in str(e):
+                    raise
+                print("[LLM] openai 与 httpx 版本不兼容（proxies 参数已移除），改用自带 http_client")
+                import httpx
+                self.client = OpenAI(http_client=httpx.Client(timeout=timeout), **kw)
         self._mock_steps = iter([])
 
     def chat(self, messages, tools=None, temperature=0.3):

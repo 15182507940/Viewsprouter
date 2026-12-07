@@ -1579,6 +1579,31 @@ def _explicit_collect_platform(text):
 
 def run_agent(task_id, user_task, identity, sample, q, days=0, dialog=None,
               session_id="default", report_id="", uid="", force_report=False):
+    """后台线程入口：把整条链路包起来，**任何**异常都必须变成前端看得见的事件。
+
+    为什么需要这层包装（12-08 实测）：原来只有主循环那一小段在 try 里，
+    它前面的「建 LLM / 装配工具 / 裁剪时间范围」如果抛错，线程会静默死掉——
+    前端一个事件都收不到，界面永远停在「任务已提交，等第一步结果… 0%」，
+    用户只能判断成"卡住了"。12-08 的 `openai`/`httpx` 版本冲突就是这样挂的。
+    现在前置步骤出错也会推 failed，界面会当场说明原因。
+    """
+    try:
+        return _run_agent_impl(task_id, user_task, identity, sample, q, days, dialog,
+                               session_id, report_id, uid, force_report)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        msg = ("这一轮没跑起来：%s: %s" % (type(e).__name__, str(e)[:160]))
+        try:
+            q.put(("failed", {"message": msg + "。可以点右下角「用示例数据继续」先把流程跑通；"
+                                         "把这段提示截图发回来能定位到具体位置。"}))
+        except Exception:
+            pass
+        return None
+
+
+def _run_agent_impl(task_id, user_task, identity, sample, q, days=0, dialog=None,
+              session_id="default", report_id="", uid="", force_report=False):
     """后台线程：跑主循环，事件推入 queue。
 
     user_task：用户原话（前端传入）。为空时回落到默认检测任务。
